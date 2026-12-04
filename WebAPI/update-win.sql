@@ -321,3 +321,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_qa_message_wecom_msg ON qa_message (wecom_m
 CREATE INDEX IF NOT EXISTS idx_qa_message_user_created ON qa_message (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_qa_message_session ON qa_message (session_id);
 
+-- 2026-12-04 企微设置/身份/agent配置
+-- 设计 §9.1（wecom_identity / wecom_setting）与 §9.3（agent_config）。
+-- agent_config 种子行由 agent_store._ensure_tables 按 5 个固定 key 补齐。
+-- 幂等：CREATE TABLE IF NOT EXISTS，可重复执行。
+CREATE TABLE IF NOT EXISTS wecom_identity (
+    user_id       INTEGER PRIMARY KEY REFERENCES app_user(id),
+    wecom_userid  VARCHAR NOT NULL,
+    chat_id       VARCHAR NOT NULL DEFAULT '',
+    display_name  VARCHAR NOT NULL DEFAULT '',
+    blocked       BOOLEAN NOT NULL DEFAULT FALSE,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_wecom_identity_userid UNIQUE (wecom_userid)
+);
+
+CREATE TABLE IF NOT EXISTS wecom_setting (
+    key        TEXT PRIMARY KEY,
+    value      JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS agent_config (
+    key           VARCHAR PRIMARY KEY,         -- registry key
+    name          VARCHAR NOT NULL,
+    system_prompt TEXT NOT NULL,               -- 为空串则用 registry 默认
+    enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
