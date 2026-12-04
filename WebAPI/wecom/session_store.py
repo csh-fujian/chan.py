@@ -213,11 +213,18 @@ def _json_or_none(value):
     return Json(value)
 
 
-def _is_unique_violation(exc: Exception) -> bool:
-    """是否唯一索引冲突（企微 MsgId 回调重发去重）。"""
+def _is_wecom_msg_conflict(exc: Exception) -> bool:
+    """是否仅因 uq_qa_message_wecom_msg 冲突（企微回调重发）。
+
+    只认该唯一索引；主键序列漂移或后续新增唯一索引造成的冲突必须上抛，
+    避免把真实写入失败静默当成"重复消息"丢弃。
+    """
     from psycopg2 import errors
 
-    return isinstance(exc, errors.UniqueViolation)
+    if not isinstance(exc, errors.UniqueViolation):
+        return False
+    diag = getattr(exc, "diag", None)
+    return diag is not None and diag.constraint_name == "uq_qa_message_wecom_msg"
 
 
 # ---- 会话 ----
@@ -370,7 +377,7 @@ def append_user_message(
                 row = cur.fetchone()
             except Exception as e:  # 唯一冲突 → 事务已中止，回滚后按去重返回
                 conn.rollback()
-                if _is_unique_violation(e):
+                if _is_wecom_msg_conflict(e):
                     log.info("企微消息去重: wecom_msg_id=%s", wecom_msg_id)
                     return None
                 raise

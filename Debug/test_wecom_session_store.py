@@ -19,11 +19,14 @@ os.environ.setdefault(
 import time
 
 import psycopg2
+from psycopg2 import errors as pg_errors
+from psycopg2 import sql
 
 from WebAPI import auth, system_store
 from WebAPI.wecom import session_store
 
 USERNAME = "wecom_smoke_user"
+GUARD_INDEX = "tmp_uq_qa_message_guard_smoke"
 
 
 def _conn():
@@ -31,17 +34,53 @@ def _conn():
     return psycopg2.connect(os.environ["PG_DSN"])
 
 
+def _ensure_user_id_sequence() -> None:
+    """临时用户前置：app_user 序列只升不降，落后时告警（不静默修复环境）。
+
+    本机 app_user 附着的序列可能落后于存量 id（历史导入未校正），新建用户会撞
+    主键。这里仅在 nextval 会落在 MAX(id) 以内时上调到 MAX(id) 并打印 WARN，
+    保留"目标环境 create_user 是否可用"的真实信号。
+    """
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_get_serial_sequence('app_user', 'id')")
+            seq = cur.fetchone()[0]
+            assert seq, "app_user 缺少自增序列"
+            seq_ref = sql.SQL(".").join(
+                sql.Identifier(part) for part in seq.split(".")
+            )
+            cur.execute(
+                sql.SQL("SELECT last_value, is_called FROM {}").format(seq_ref)
+            )
+            last_value, is_called = cur.fetchone()
+            next_id = last_value + 1 if is_called else last_value
+            cur.execute("SELECT COALESCE(MAX(id), 0) FROM app_user")
+            max_id = cur.fetchone()[0]
+            if next_id <= max_id:
+                # 单语句内取 GREATEST(序列当前值, MAX(id))，并发 nextval 也不会回退。
+                cur.execute(
+                    sql.SQL(
+                        "SELECT setval(%s::regclass, "
+                        "GREATEST((SELECT last_value FROM {}), %s), true)"
+                    ).format(seq_ref),
+                    (seq, max_id),
+                )
+                print(
+                    "[setup][WARN] app_user 序列落后: nextval=%s <= MAX(id)=%s，"
+                    "已上调到 %s（仅冒烟测试；生产环境需单独修复）"
+                    % (next_id, max_id, max_id)
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _purge_leftover() -> None:
     """清掉上次失败运行可能残留的同名用户及其会话/消息。"""
     conn = _conn()
     try:
         with conn.cursor() as cur:
-            # 本机 app_user 序列可能落后于存量 id（历史导入后未校正），
-            # 先校正到 MAX(id)，否则新建临时用户会撞主键。
-            cur.execute(
-                "SELECT setval(pg_get_serial_sequence('app_user', 'id'), "
-                "GREATEST((SELECT COALESCE(MAX(id), 0) FROM app_user), 1), true)"
-            )
             cur.execute("SELECT id FROM app_user WHERE username = %s", (USERNAME,))
             row = cur.fetchone()
             if not row:
@@ -98,8 +137,44 @@ def _backdate_session(session_id: int, hours: int) -> None:
         conn.close()
 
 
+def _create_guard_index() -> None:
+    """建一个临时部分唯一索引，用于验证"非 MsgId 唯一冲突必须上抛"。
+
+    WHERE msg_type='guard-smoke' 排除既有行，测完在 finally 中 DROP。
+    """
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("DROP INDEX IF EXISTS {}").format(sql.Identifier(GUARD_INDEX))
+            )
+            cur.execute(
+                sql.SQL(
+                    "CREATE UNIQUE INDEX {} ON qa_message (session_id, msg_type) "
+                    "WHERE msg_type = 'guard-smoke'"
+                ).format(sql.Identifier(GUARD_INDEX))
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _drop_guard_index() -> None:
+    """删除临时唯一索引（断言失败也执行）。"""
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("DROP INDEX IF EXISTS {}").format(sql.Identifier(GUARD_INDEX))
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def main() -> None:
     _purge_leftover()
+    _ensure_user_id_sequence()
     user = None
     try:
         user = system_store.create_user(
@@ -235,6 +310,27 @@ def main() -> None:
         assert session_store.count_recent(uid, 60) == 1, "近 60 秒用户消息应为 1"
         assert session_store.count_today(uid) == 1, "今日用户消息应为 1"
         print("[7] count_recent / count_today ok")
+
+        # 7b) 非企微 MsgId 的唯一冲突必须上抛，不得被当作重发静默去重。
+        #     用临时部分唯一索引 (session_id, msg_type) WHERE msg_type='guard-smoke'
+        #     模拟"表上新增其它唯一约束"，测完 finally 删除，不留 schema 污染。
+        _create_guard_index()
+        try:
+            guard_first = session_store.append_user_message(
+                sid, uid, "wecom", "守卫消息一", "guard-smoke", "msg-guard-1", None
+            )
+            assert guard_first is not None, guard_first
+            try:
+                session_store.append_user_message(
+                    sid, uid, "wecom", "守卫消息二", "guard-smoke", "msg-guard-2", None
+                )
+            except pg_errors.UniqueViolation as e:
+                assert e.diag.constraint_name == GUARD_INDEX, e.diag.constraint_name
+            else:
+                raise AssertionError("非 MsgId 唯一冲突应上抛，不应返回 None")
+        finally:
+            _drop_guard_index()
+        print("[7b] 非 MsgId 唯一冲突上抛 ok")
 
         # 7) 关闭后 get_open_session 返回 None
         assert session_store.close_session(sid) is None
