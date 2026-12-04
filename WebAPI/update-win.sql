@@ -278,3 +278,46 @@ BEGIN
     END IF;
 END
 $$;
+
+-- 2026-12-04 企微问答会话与消息表
+-- 渠道无关的问答会话/消息（企微 + 后续 Web 问答并入，design §9.2）。
+-- 归属 app_user(id)；wecom_msg_id 部分唯一索引用于企微回调重发去重。
+-- 幂等：CREATE TABLE / INDEX IF NOT EXISTS，可重复执行。
+CREATE TABLE IF NOT EXISTS qa_session (
+    id            SERIAL PRIMARY KEY,
+    user_id       INTEGER NOT NULL REFERENCES app_user(id),
+    channel       VARCHAR NOT NULL,            -- 'wecom' | 'web'
+    status        VARCHAR NOT NULL DEFAULT 'open',   -- open | closed
+    last_code     VARCHAR,
+    last_period   VARCHAR,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_qa_session_user_open ON qa_session (user_id, channel, status);
+
+CREATE TABLE IF NOT EXISTS qa_message (
+    id            SERIAL PRIMARY KEY,
+    session_id    INTEGER NOT NULL REFERENCES qa_session(id),
+    user_id       INTEGER NOT NULL REFERENCES app_user(id),  -- 冗余，查询强制过滤
+    role          VARCHAR NOT NULL,            -- user | assistant
+    channel       VARCHAR NOT NULL,
+    msg_type      VARCHAR NOT NULL DEFAULT 'text',
+    content       TEXT NOT NULL,               -- 用户原文 / 最终回答
+    agent         VARCHAR,                     -- structure/market/monitor/helper/fallback/command
+    intent        VARCHAR,                     -- router 原始意图 / clarify / rate_limited / command
+    confidence    REAL,
+    entities      JSONB,                       -- {code, period}
+    tool_calls    JSONB,                       -- [{name, ok, ms}]（不含参数值里的敏感内容）
+    tokens_in     INTEGER,
+    tokens_out    INTEGER,
+    latency_ms    INTEGER,
+    status        VARCHAR NOT NULL DEFAULT 'ok',   -- ok | error | timeout | blocked | rate_limited
+    error         TEXT,
+    wecom_msg_id  VARCHAR,                     -- 企微 MsgId，去重
+    req_id        VARCHAR,                     -- 企微 req_id，串联日志
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_qa_message_wecom_msg ON qa_message (wecom_msg_id) WHERE wecom_msg_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_qa_message_user_created ON qa_message (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_qa_message_session ON qa_message (session_id);
+
