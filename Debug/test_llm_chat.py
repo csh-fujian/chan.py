@@ -64,6 +64,16 @@ def sse_text_lines():
     ]
 
 
+def sse_usage_only_lines():
+    """usage-only 最终 chunk：choices 为空，仅携带 usage（OpenAI include_usage）。"""
+    return [
+        sse({"choices": [{"delta": {"content": "ok"}}]}),
+        sse({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+        sse({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}),
+        "data: [DONE]",
+    ]
+
+
 def sse_tool_lines():
     """tool_calls 分片流：index 0 的 name/arguments 跨 chunk 拼接，另起 index 1。"""
     return [
@@ -133,6 +143,34 @@ def test_chat_stream_text():
     ]
     assert sum(1 for e in events if e["type"] == "done") == 1
     print("  事件序列与唯一 done 正确")
+
+
+def test_chat_stream_usage_only_chunk():
+    print("== chat_stream usage-only 最终 chunk ==")
+
+    def fake_post(cfg, payload, timeout, stream):
+        return FakeResponse(lines=sse_usage_only_lines())
+
+    orig = llm_client._post
+    llm_client._post = fake_post
+    try:
+        events = collect(llm_client.chat_stream(
+            [{"role": "user", "content": "hi"}],
+            config=CFG,
+        ))
+    finally:
+        llm_client._post = orig
+
+    assert events == [
+        {"type": "text", "text": "ok"},
+        {
+            "type": "done",
+            "finish_reason": "stop",
+            "tool_calls": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+        },
+    ]
+    print("  choices:[] 上的 usage 被保留")
 
 
 def test_chat_stream_tools():
@@ -294,6 +332,7 @@ def test_complete_stream_regression():
 def main():
     test_chat_non_stream()
     test_chat_stream_text()
+    test_chat_stream_usage_only_chunk()
     test_chat_stream_tools()
     test_chat_no_tools()
     test_complete_stream_regression()

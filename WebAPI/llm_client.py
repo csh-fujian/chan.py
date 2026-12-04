@@ -185,6 +185,10 @@ def chat_stream(
                 obj = json.loads(data)
             except json.JSONDecodeError:
                 continue
+            # usage 可能出现在 choices 为空的最终 chunk（OpenAI include_usage），
+            # 必须在空 choices 早退之前捕获
+            if "usage" in obj:
+                usage_raw = obj["usage"]
             choices = obj.get("choices") or []
             if not choices:
                 continue
@@ -210,8 +214,6 @@ def chat_stream(
 
             if choice.get("finish_reason"):
                 finish_reason = choice["finish_reason"]
-            if "usage" in obj:
-                usage_raw = obj["usage"]
     except requests.RequestException as e:
         # 读超时/连接中断：视为生成中断，交给上层发 error
         raise LLMError(f"LLM 流式中断: {e}") from e
