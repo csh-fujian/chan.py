@@ -5,6 +5,8 @@ LLM 客户端 — OpenAI 兼容 /chat/completions（kline-page-change design D5/
 仅依赖 requests（不引入 openai/httpx SDK）。
 - complete(system, prompt, timeout) -> str            非流式，供测试连接与内部调用
 - complete_stream(system, prompt, timeout) -> Iterator[str]   流式增量，ask SSE 消费
+- chat(messages, tools, tool_choice) -> dict          多轮非流式，供 Agent 工具调用
+- chat_stream(messages, tools, tool_choice) -> Iterator[dict] 多轮流式事件（见函数文档）
 
 config 参数可选（扩展自 design 的 3 参签名）：传入 {base_url, api_key, model} 可指定
 预设/临时配置（测试连接的 id/字段分支）；缺省走 llm_store.resolve_llm_config() 三层解析。
@@ -72,6 +74,156 @@ def _post(cfg: dict[str, Any], payload: dict[str, Any], timeout: float, stream: 
     # SSE/JSON 均为 UTF-8；requests 对 text/* 默认 ISO-8859-1，需显式指定
     resp.encoding = "utf-8"
     return resp
+
+
+def _usage_dict(raw: Any) -> dict[str, Optional[int]]:
+    """归一化 usage：仅保留 prompt/completion_tokens，缺失记为 None。"""
+    if not isinstance(raw, dict):
+        return {"prompt_tokens": None, "completion_tokens": None}
+    return {
+        "prompt_tokens": raw.get("prompt_tokens"),
+        "completion_tokens": raw.get("completion_tokens"),
+    }
+
+
+def _tool_call_list(raw: Any) -> list[dict[str, str]]:
+    """把非流式 message.tool_calls 归一化为 [{id, name, arguments}]。"""
+    result: list[dict[str, str]] = []
+    for tc in raw or []:
+        fn = tc.get("function") or {}
+        result.append(
+            {
+                "id": tc.get("id") or "",
+                "name": fn.get("name") or "",
+                "arguments": fn.get("arguments") or "",
+            }
+        )
+    return result
+
+
+def chat(
+    messages: list[dict[str, Any]],
+    tools: Optional[list[dict[str, Any]]] = None,
+    timeout: float = 60,
+    config: Optional[dict[str, Any]] = None,
+    tool_choice: Optional[dict[str, Any] | str] = None,
+) -> dict[str, Any]:
+    """多轮非流式对话，支持工具定义（OpenAI 兼容 /chat/completions）。
+
+    messages 由调用方构造并原样发送（含历史与 tool 角色），本函数不改写。
+    返回 {"content": str, "tool_calls": [{id, name, arguments}],
+          "finish_reason": str, "usage": {prompt_tokens, completion_tokens}}；
+    无工具调用时 tool_calls=[]；usage 缺失时两个字段均为 None。
+    """
+    cfg = _require_config(config)
+    payload: dict[str, Any] = {
+        "model": cfg["model"],
+        "messages": messages,
+        "stream": False,
+    }
+    if tools:
+        payload["tools"] = tools
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
+    resp = _post(cfg, payload, timeout, stream=False)
+    try:
+        data = resp.json()
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        return {
+            "content": message.get("content") or "",
+            "tool_calls": _tool_call_list(message.get("tool_calls")),
+            "finish_reason": choice.get("finish_reason") or "",
+            "usage": _usage_dict(data.get("usage")),
+        }
+    except Exception as e:
+        raise LLMError(f"LLM 响应解析失败: {e}") from e
+    finally:
+        resp.close()
+
+
+def chat_stream(
+    messages: list[dict[str, Any]],
+    tools: Optional[list[dict[str, Any]]] = None,
+    timeout: float = 60,
+    config: Optional[dict[str, Any]] = None,
+    tool_choice: Optional[dict[str, Any] | str] = None,
+) -> Iterator[dict[str, Any]]:
+    """多轮流式对话，按顺序 yield 事件：
+
+    - {"type": "text", "text": str}：文本增量（可有多个，空增量不产出）；
+    - 流末恰好一个 {"type": "done", "finish_reason": str,
+      "tool_calls": [{id, name, arguments}], "usage": {...}}。
+
+    tool_calls 按 delta 的 index 累积：name/arguments 逐片拼接，id 取首片；
+    完成后按 index 升序输出。usage 取流中最后一个携带 usage 的 chunk，
+    缺失时 {"prompt_tokens": None, "completion_tokens": None}。
+    """
+    cfg = _require_config(config)
+    payload: dict[str, Any] = {
+        "model": cfg["model"],
+        "messages": messages,
+        "stream": True,
+    }
+    if tools:
+        payload["tools"] = tools
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
+
+    resp = _post(cfg, payload, timeout, stream=True)
+    tool_calls: dict[int, dict[str, str]] = {}
+    finish_reason = ""
+    usage_raw: Any = None
+    try:
+        for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[len("data:"):].strip()
+            if data == "[DONE]":
+                break
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            choices = obj.get("choices") or []
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+
+            text = delta.get("content")
+            if text:
+                yield {"type": "text", "text": text}
+
+            for tc in delta.get("tool_calls") or []:
+                idx = tc.get("index") or 0
+                slot = tool_calls.setdefault(
+                    idx, {"id": "", "name": "", "arguments": ""}
+                )
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] += fn["name"]
+                if fn.get("arguments"):
+                    slot["arguments"] += fn["arguments"]
+
+            if choice.get("finish_reason"):
+                finish_reason = choice["finish_reason"]
+            if "usage" in obj:
+                usage_raw = obj["usage"]
+    except requests.RequestException as e:
+        # 读超时/连接中断：视为生成中断，交给上层发 error
+        raise LLMError(f"LLM 流式中断: {e}") from e
+    finally:
+        resp.close()
+
+    yield {
+        "type": "done",
+        "finish_reason": finish_reason,
+        "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
+        "usage": _usage_dict(usage_raw),
+    }
 
 
 def complete(
