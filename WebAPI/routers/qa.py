@@ -15,7 +15,6 @@ QA 路由 — 大模型问答 API（kline-page-change design D4/D5/D8）。
 import asyncio
 import json
 import threading
-from datetime import datetime
 from typing import Iterator, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,8 +22,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .. import qa_store
+from ..agents.tools.chan_structure import build_structure_context
 from ..auth import get_current_user
-from ..chan_service import get_serialized_chan
 from ..llm_client import complete_stream
 from ..llm_prompts import DEFAULT_SYSTEM_PROMPT
 from ..llm_store import resolve_llm_config
@@ -33,13 +32,6 @@ router = APIRouter(prefix="/api/qa", tags=["qa"])
 
 # ask 流式块间空闲超时（design D8.2：requests timeout=(5, 30)）
 STREAM_BLOCK_TIMEOUT = 30
-
-# 结构注入裁剪上限（design D8.4）
-CTX_KLINES = 20
-CTX_BI = 10
-CTX_SEG = 3
-CTX_ZS = 3
-CTX_BSP = 5
 
 
 # ---- 请求体 ----
@@ -70,88 +62,7 @@ def _sse(obj: dict) -> str:
     return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
 
-def _fmt_ts(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M")
-
-
-def _fmt_endpoints(item: dict) -> str:
-    return f"{_fmt_ts(item['begin']['t'])} {item['begin']['v']} → {_fmt_ts(item['end']['t'])} {item['end']['v']}"
-
-
-def _fmt_sure(item: dict) -> str:
-    return "" if item.get("is_sure") else "（未确认）"
-
-
-# ---- 结构注入裁剪层（design D8.4，失败静默跳过） ----
-
-def _build_structure_context(code: str, period: Optional[str]) -> str:
-    """
-    取 code/period 的缠论结构并裁剪拼成独立 context 段；任何失败静默返回空串。
-    裁剪：最近 20 K线（OHLC 摘要）/ 10 笔 / 3 段 / 3+3 中枢 / 5 买卖点；is_sure=false 标注「未确认」。
-    """
-    try:
-        data = get_serialized_chan(code, period or "1d")
-    except Exception:
-        return ""
-
-    try:
-        lines: list[str] = []
-        kl_lines = [
-            f"  {_fmt_ts(k['timestamp'])} O={k['open']} H={k['high']} L={k['low']} C={k['close']} V={k['volume']}"
-            for k in data.get("klines", [])[-CTX_KLINES:]
-        ]
-        if kl_lines:
-            lines.append("一、最近K线（OHLC 摘要）:")
-            lines.extend(kl_lines)
-
-        bi_lines = []
-        for i, bi in enumerate(data.get("bi", [])[-CTX_BI:], 1):
-            bi_lines.append(f"  {i}. {bi['dir']} {_fmt_endpoints(bi)} {_fmt_sure(bi)}")
-        if bi_lines:
-            lines.append("二、笔:")
-            lines.extend(bi_lines)
-
-        seg_lines = []
-        for i, seg in enumerate(data.get("seg", [])[-CTX_SEG:], 1):
-            seg_lines.append(f"  {i}. {seg['dir']} {_fmt_endpoints(seg)} {_fmt_sure(seg)}")
-        if seg_lines:
-            lines.append("三、线段:")
-            lines.extend(seg_lines)
-
-        zs_lines = [
-            f"  {i}. [{_fmt_ts(zs['begin_t'])} → {_fmt_ts(zs['end_t'])}] ZG={zs['high']} ZD={zs['low']} 中枢={zs['mid']}"
-            for i, zs in enumerate(data.get("zs", [])[-CTX_ZS:], 1)
-        ]
-        if zs_lines:
-            lines.append("四、笔中枢:")
-            lines.extend(zs_lines)
-
-        seg_zs_lines = [
-            f"  {i}. [{_fmt_ts(zs['begin_t'])} → {_fmt_ts(zs['end_t'])}] ZG={zs['high']} ZD={zs['low']} 中枢={zs['mid']}"
-            for i, zs in enumerate(data.get("seg_zs", [])[-CTX_ZS:], 1)
-        ]
-        if seg_zs_lines:
-            lines.append("五、线段中枢:")
-            lines.extend(seg_zs_lines)
-
-        bsp_lines = []
-        for i, bsp in enumerate(data.get("bsp", [])[-CTX_BSP:], 1):
-            kind = "买" if bsp["is_buy"] else "卖"
-            types = "/".join(bsp.get("types") or [])
-            bsp_lines.append(f"  {i}. {kind} {types} @{_fmt_ts(bsp['t'])} 价格={bsp['v']}")
-        if bsp_lines:
-            lines.append("六、买卖点:")
-            lines.extend(bsp_lines)
-
-        if not lines:
-            return ""
-        head = (
-            f"【缠论结构上下文】标的 {code} 周期 {period or '1d'}"
-            "（自动注入的最近片段，仅作分析参考；「未确认」为动态未完成结构）"
-        )
-        return head + "\n" + "\n".join(lines)
-    except Exception:
-        return ""
+# ---- 结构注入（实现见 agents/tools/chan_structure.py，与企微 agent 共用） ----
 
 
 # ---- 问答路由 ----
@@ -203,7 +114,7 @@ async def qa_ask(
 
     def event_stream() -> Iterator[str]:
         # 3. 结构注入（失败静默跳过，不注入则纯文本）
-        context = _build_structure_context(code, period) if code else ""
+        context = build_structure_context(code, period) if code else ""
         prompt = f"{context}\n\n【用户问题】\n{question}" if context else question
 
         chunks: list[str] = []

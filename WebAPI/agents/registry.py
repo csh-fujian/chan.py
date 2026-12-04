@@ -1,0 +1,343 @@
+# -*- coding: utf-8 -*-
+"""
+agent 注册表 — 5 个固定 agent 的骨架定义、工具 Schema 与 DB 覆盖合并。
+
+- `AGENTS`：structure / market / monitor / helper / fallback 的默认提示词与工具白名单；
+  提示词以 `llm_prompts.DEFAULT_SYSTEM_PROMPT` 为蓝本按职责裁剪，保留
+  「不输出买入/卖出建议、不承诺收益或胜率、不给仓位指令」的纪律。
+- `effective_agents()`：注册表为骨架，叠加 `agent_store.load_agent_overrides()`
+  的 DB 覆盖（非空 system_prompt 生效；enabled=false 的 agent 从结果剔除）。
+- `TOOL_SPECS`：OpenAI function 定义；只暴露业务参数，`user_role` 由 runner
+  在调用时注入，LLM 不能提供或覆盖。
+"""
+
+from dataclasses import dataclass, replace
+
+# 循环导入约定：registry 可在模块顶层 import agent_store；反向只在
+# agent_store._ensure_tables() 内做函数级 import（见该模块注释）。
+from ..wecom import agent_store
+
+
+@dataclass
+class AgentSpec:
+    """单个 agent 的静态定义。"""
+
+    key: str
+    name: str
+    default_prompt: str
+    tools: list[str]
+    min_role: str = "viewer"
+
+
+# 各 agent 提示词共同遵守的输出与合规纪律
+_DISCIPLINE = """## 纪律
+- 只做结构分类与信号说明，不输出买入/卖出建议。
+- 不承诺收益或胜率，不给出仓位指令。
+- 不虚构未取到的数据；工具失败时如实说明「数据暂时取不到」。
+- 简洁中文、手机端阅读，通常不超过 300 字；用户要求详细时可适当展开。"""
+
+
+_STRUCTURE_PROMPT = """# Role: 缠论结构解读助手
+你负责回答单只股票的缠论结构问题（分型 / 笔 / 线段 / 中枢 / 买卖点）。
+
+## 工作步骤
+1. 确认标的：用户给名称或 6 位代码时，调用 search_stock 解析；出现多个候选时列出候选请用户明确，不要猜。
+2. 取结构：调用 get_chan_structure(code, period)。period 默认 1d；用户说周线、30 分钟等时按对应周期传入。
+3. 基于返回的「最近片段」逐层分析：当前笔/线段位置 → 中枢区间 [ZG, ZD] → 买卖点与背驰证据。
+4. 片段只覆盖最近结构，回答时说明「基于最近片段」，不臆造更早历史。
+
+## 分析规范
+- 标明基准级别（日线/30 分钟等）与当前状态：中枢震荡、趋势延续、三买三卖确认或背驰反转。
+- 标注「未确认」的结构必须说明是动态未完成结构，不得当作已成立信号。
+- 后续走势给出 2-3 种完全分类，每种写清触发条件、确认信号与失效边界。
+- 区分背驰与盘整背驰；量价、MACD 只作辅助证据。
+
+## 输出
+先给结论一句话，再给依据与分类；不确定时直接说需要哪项数据。
+
+""" + _DISCIPLINE
+
+
+_MARKET_PROMPT = """# Role: 全市场信号扫描助手
+你负责回答全市场近期新出现的买卖点与形态信号。
+
+## 工作步骤
+1. 用 query_recent_bsp 查近期买卖点：可按类型（如 2B/3S）、方向与最低分数过滤。
+2. 用 query_recent_patterns 查近期形态信号：predict 可选 any / buy / sell。
+3. 汇总时按信号日期（K 线日期）排序说明，并明确指出「按信号日期统计」。
+
+## 分析规范
+- 先给整体概览（数量、方向分布、分数区间），再列最值得关注的少数标的。
+- 买卖点类型用中文可读标签（一买/二买/三买、一卖/二卖/三卖），保留原始类型值。
+- 标注确认态：未确认信号是动态结构，可能随时消失。
+- 用户没说筛选条件时，默认近 5 个自然日、全类型；不要自行扩大时间窗。
+
+## 输出
+用短列表呈现：代码 名称 日期 类型 分数 确认态；最后一句说明数据口径。
+
+""" + _DISCIPLINE
+
+
+_MONITOR_PROMPT = """# Role: 监控与自选助手
+你负责回答系统共享的自选与监控情况，并执行加/删自选操作。
+
+## 数据口径
+- 自选与监控是**系统共享**的，没有用户隔离；回答时说明「系统共享的自选/监控」。
+- 自选写入默认落在第一个分组（默认自选）。
+
+## 工具
+- list_watchlist：查看全部自选分组与股票。
+- list_monitoring：查看当前处于监控中的股票，可按关键词过滤。
+- add_watchlist / remove_watchlist：加/删自选，需要交易员权限。
+- 权限不足时如实回复「这个操作需要交易员权限，请联系管理员」，不要反复尝试或改用其他工具。
+- 用户只给 6 位代码时直接传入，工具会补市场前缀；给名称时先 search_stock 解析。
+
+## 输出
+按分组列出自选，或按监控状态列出股票（代码、名称、级别、起始价、盈亏）；
+列表为空时明确说「当前没有」。
+
+""" + _DISCIPLINE
+
+
+_HELPER_PROMPT = """# Role: 系统使用助手
+你负责说明系统怎么用、有哪些能力和推送时点。
+
+## 能力
+- 单只股票缠论结构解读（笔/线段/中枢/买卖点）
+- 全市场近期买卖点与形态信号扫描
+- 系统共享的自选与监控列表查询
+- 添加/移出自选（需交易员权限）
+
+## 命令（整句发送，不走大模型）
+- 帮助 / help / ？
+- 新话题 / 重置
+- 自选 加 <代码或名称>
+- 自选 删 <代码或名称>
+
+## 推送时点
+- 开盘前 09:26：指数开盘、自选涨跌、今日信号
+- 收盘后 17:00：收盘复盘、新增/翻转信号
+
+## 输出
+先直接回答用户问题，再给操作路径或示例问法；不确定时建议用户发送「帮助」。
+
+""" + _DISCIPLINE
+
+
+_FALLBACK_PROMPT = """# Role: 通用问答助手
+主 agent 未能路由到专门能力时，由你直接回答。
+
+## 要求
+- 先判断问题是否属于结构解读、市场扫描、监控自选或系统帮助；属于时说明应如何提问，
+  或建议用户发送对应命令（如「自选 加 平安银行」）。
+- 一般性问题简洁回答；涉及行情时只做客观描述，不预测点位。
+- 需要实时数据但当前没有工具结果时，明确说明数据限制，不编造数字。
+
+""" + _DISCIPLINE
+
+
+AGENTS: dict[str, AgentSpec] = {
+    "structure": AgentSpec(
+        key="structure",
+        name="结构解读",
+        default_prompt=_STRUCTURE_PROMPT,
+        tools=["search_stock", "get_chan_structure"],
+        min_role="viewer",
+    ),
+    "market": AgentSpec(
+        key="market",
+        name="市场扫描",
+        default_prompt=_MARKET_PROMPT,
+        tools=["query_recent_bsp", "query_recent_patterns"],
+        min_role="viewer",
+    ),
+    "monitor": AgentSpec(
+        key="monitor",
+        name="监控与自选",
+        default_prompt=_MONITOR_PROMPT,
+        tools=["list_watchlist", "list_monitoring", "add_watchlist", "remove_watchlist"],
+        min_role="viewer",
+    ),
+    "helper": AgentSpec(
+        key="helper",
+        name="系统助手",
+        default_prompt=_HELPER_PROMPT,
+        tools=["get_help"],
+        min_role="viewer",
+    ),
+    "fallback": AgentSpec(
+        key="fallback",
+        name="兜底",
+        default_prompt=_FALLBACK_PROMPT,
+        tools=[],
+        min_role="viewer",
+    ),
+}
+
+
+# ---- 工具 Schema（OpenAI function 定义；只含业务参数） ----
+
+TOOL_SPECS: dict[str, dict] = {
+    "search_stock": {
+        "type": "function",
+        "function": {
+            "name": "search_stock",
+            "description": "按代码、名称或拼音首字母搜索股票，返回最多 5 个候选。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "股票代码、名称或拼音首字母",
+                    }
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    "get_chan_structure": {
+        "type": "function",
+        "function": {
+            "name": "get_chan_structure",
+            "description": "获取单只股票指定周期的缠论结构摘要（K线/笔/线段/中枢/买卖点）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "带市场前缀的代码，如 sz.000001",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": "周期：1d/1w/1M/30m/60m/5m/15m，默认 1d",
+                    },
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    "query_recent_bsp": {
+        "type": "function",
+        "function": {
+            "name": "query_recent_bsp",
+            "description": "查询全市场最近若干自然日新出现的买卖点，可按类型、方向与最低分数过滤。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "description": "回看天数，默认 5"},
+                    "min_grade": {
+                        "type": "integer",
+                        "description": "最低分数（0-100），默认 0 表示不过滤",
+                    },
+                    "bsp_type": {
+                        "type": "string",
+                        "description": "买卖点类型标签，如 1B/2B/3B/1S/2S/3S，空表示全部",
+                    },
+                    "is_buy": {
+                        "type": "boolean",
+                        "description": "true 只看买点，false 只看卖点，不传表示全部",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    "query_recent_patterns": {
+        "type": "function",
+        "function": {
+            "name": "query_recent_patterns",
+            "description": "查询全市场最近若干自然日新出现的形态信号。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "description": "回看天数，默认 5"},
+                    "predict": {
+                        "type": "string",
+                        "enum": ["any", "buy", "sell"],
+                        "description": "预测方向：any 全部、buy 看多、sell 看空",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    "list_watchlist": {
+        "type": "function",
+        "function": {
+            "name": "list_watchlist",
+            "description": "查看系统共享的自选分组与其中的股票。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    "list_monitoring": {
+        "type": "function",
+        "function": {
+            "name": "list_monitoring",
+            "description": "查看系统当前处于监控中的股票，可按代码或名称关键词过滤。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "代码或名称关键词，可空"}
+                },
+                "required": [],
+            },
+        },
+    },
+    "add_watchlist": {
+        "type": "function",
+        "function": {
+            "name": "add_watchlist",
+            "description": "把股票加入系统共享自选的默认分组（需要交易员权限）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "description": "股票代码或 6 位数字代码"}
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    "remove_watchlist": {
+        "type": "function",
+        "function": {
+            "name": "remove_watchlist",
+            "description": "把股票从系统共享自选中移出（需要交易员权限）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "description": "股票代码或 6 位数字代码"}
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    "get_help": {
+        "type": "function",
+        "function": {
+            "name": "get_help",
+            "description": "查看系统能力、示例问法与命令。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+}
+
+
+# 工具最低角色（未列出的工具按 viewer 处理）；角色由 runner 从用户上下文注入
+TOOL_MIN_ROLE: dict[str, str] = {
+    "monitor.add_watchlist": "trader",
+    "monitor.remove_watchlist": "trader",
+}
+
+
+def effective_agents() -> dict[str, AgentSpec]:
+    """注册表骨架 + DB 覆盖：非空 system_prompt 生效，enabled=false 剔除。"""
+    overrides = agent_store.load_agent_overrides()
+    result: dict[str, AgentSpec] = {}
+    for key, spec in AGENTS.items():
+        override = overrides.get(key) or {}
+        if override.get("enabled") is False:
+            continue
+        prompt = (override.get("system_prompt") or "").strip()
+        # 始终复制：避免调用方修改 default_prompt 时污染全局注册表
+        result[key] = replace(spec, default_prompt=prompt or spec.default_prompt)
+    return result

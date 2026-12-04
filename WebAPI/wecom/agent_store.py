@@ -5,7 +5,8 @@ Agent 配置 DAO — agent_config（registry 骨架的 DB 覆盖，design §8.1 
 load_agent_overrides() 返回 {key: {"name", "system_prompt", "enabled"}}，
 由 agents 层与注册表合并（空 system_prompt 表示沿用注册表默认）。
 
-本任务先用固定 5 key 清单补种子行；Task 4 起改为从 agents.registry 导入。
+种子行的 key/name 从 agents.registry.AGENTS 导入（函数级 import 避免模块级循环：
+registry 顶层需要 import 本模块）。
 
 连接约定与 qa_store / session_store 一致：强依赖 PG——连接失败直接 503、
 不做内存回退；惰性建表 + 原生 SQL（psycopg2）。
@@ -19,15 +20,6 @@ from fastapi import HTTPException
 from ..config import PG_DSN
 
 log = logging.getLogger("wecom.agent_store")
-
-# 注册表 5 个固定 agent（design §8.1）；Task 4 改为从 registry 导入
-_AGENT_SEEDS = (
-    ("structure", "结构解读"),
-    ("market", "市场扫描"),
-    ("monitor", "监控与自选"),
-    ("helper", "系统助手"),
-    ("fallback", "兜底"),
-)
 
 
 def _get_pg_conn():
@@ -46,7 +38,10 @@ def _get_pg_conn():
 
 
 def _ensure_tables():
-    """惰性建表并按固定 key 补种子行（幂等）。"""
+    """惰性建表并按注册表 key 补种子行（幂等）。"""
+    # 函数级 import：registry 模块顶层 import 本模块，模块级反向 import 会成环
+    from ..agents.registry import AGENTS
+
     conn = _get_pg_conn()
     try:
         with conn.cursor() as cur:
@@ -61,12 +56,12 @@ def _ensure_tables():
                 )
                 """
             )
-            for key, name in _AGENT_SEEDS:
+            for key, spec in AGENTS.items():
                 cur.execute(
                     """INSERT INTO agent_config (key, name, system_prompt, enabled)
                        VALUES (%s, %s, '', TRUE)
                        ON CONFLICT (key) DO NOTHING""",
-                    (key, name),
+                    (key, spec.name),
                 )
         conn.commit()
     finally:
