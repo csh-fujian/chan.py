@@ -277,6 +277,10 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+        <!-- 企业微信（design §11.2）：manage 权限可见与操作 -->
+        <el-tab-pane v-if="canManage" lazy label="企业微信" name="wecom">
+          <WecomPanel />
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -377,11 +381,12 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import UserDialog from './UserDialog.vue'
 import RoleDialog from './RoleDialog.vue'
 import LlmProviderDialog from './LlmProviderDialog.vue'
+import WecomPanel from './WecomPanel.vue'
 import * as systemApi from '@/api/modules/system'
 import { useAuthStore } from '@/stores/auth'
 import type { User, Role, Permission, LlmProvider, LlmTestResult } from '@/api/types'
 
-const activeTab = ref<'users' | 'roles' | 'perm' | 'llm'>('users')
+const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'wecom'>('users')
 
 // manage 权限：LLM 供应商入口仅管理员可见（design D8.1 / 6.5）
 const auth = useAuthStore()
