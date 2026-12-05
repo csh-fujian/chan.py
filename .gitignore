@@ -28,6 +28,12 @@ Data/kl_store.duckdb.wal
 kl_store.duckdb
 *.duckdb
 
+# 第三方项目快照（中断的克隆，含嵌套 .git，约 267MB，不参与 git 同步）
+文件夹记录/第三方股票系统/
+
+# 本机私有凭证，勿提交
+文件夹记录/企业微信对接参数.txt
+
 # 灌数配置：各机器本地生成/维护，股票池规模不同，不参与 git 同步
 Data/ingest_config.all_stocks.json
 Data/ingest_config.minute.json
@@ -36,3 +42,7 @@ Data/ingest_config.all_stocks.json
 Data/ingest_config.example.json
 Data/ingest_config.minute.json
 kl_store.duckdb
+
+# 本机私有环境变量（含企微 Secret / 数据库口令，勿提交）
+Script/wecom_env.local.bat
+Script/wecom_env.local.sh

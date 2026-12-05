@@ -70,6 +70,9 @@ if not "!PORT_BUSY!"=="0" (
 REM PostgreSQL connection (override with PG_DSN env var)
 if "%PG_DSN%"=="" set "PG_DSN=host=127.0.0.1 port=5432 dbname=chan user=postgres password=postgres"
 
+REM 本机私有配置（企微 Secret / Webhook 等；文件不存在时跳过）
+if exist "%~dp0wecom_env.local.bat" call "%~dp0wecom_env.local.bat"
+
 echo [start_backend] 启动 FastAPI 服务: http://%HOST%:%PORT%
 "%PY%" -m uvicorn WebAPI.main:app --host %HOST% --port %PORT% %*
 endlocal

@@ -1,0 +1,91 @@
+# ---------------------------------------------------------------------------
+# 检测器 8：杯柄（任务 2.8）
+# ---------------------------------------------------------------------------
+
+def detect_cup_handle(candles, params: dict) -> List[PatternHit]:
+    """杯柄：圆 U 杯体（复用弧形拟合，深度 15%~30%）+ 柄部小幅回调 + 突破杯口高点。"""
+    hits: List[PatternHit] = []
+    n = len(candles)
+    for w in params["arc_windows"]:
+        if n < w + params["handle_max_bars"] + params["invalid_window"] + 5:
+            continue
+        for begin in range(0, n - w - params["handle_max_bars"] - params["invalid_window"], max(5, w // 6)):
+            end = begin + w - 1
+            ok, fit = _parabola_fit(_mid_prices(candles, begin, end))
+            if not ok:
+                continue
+            mids = _mid_prices(candles, begin, end)
+            v_pos = int(np.argmin(mids))            # 窗口内弧底位置
+            bottom_idx = begin + v_pos              # 全局下标
+            lip_high = max(float(candles[i].high) for i in range(begin, min(begin + w // 6, end)))
+            lip_low = float(candles[bottom_idx].low)
+            depth = (lip_high - lip_low) / max(lip_high, 1e-9)
+            d_lo, d_hi = params["cup_depth_band"]
+            if not (d_lo <= depth <= params["cup_depth_hard_max"]):
+                continue
+            # 柄部：杯口（回升至 lip 附近）之后的小幅回调
+            handle_begin = None
+            for i in range(bottom_idx, end + 1):
+                if float(candles[i].high) >= lip_high * 0.98:
+                    handle_begin = i
+                    break
+            if handle_begin is None or handle_begin >= end:
+                continue
+            handle_end = min(n - 1, handle_begin + params["handle_max_bars"])
+            handle_seg = candles[handle_begin:handle_end + 1]
+            if len(handle_seg) < 3:
+                continue
+            handle_low = min(float(c.low) for c in handle_seg)
+            handle_depth = (lip_high - handle_low) / max(lip_high - lip_low, 1e-9)
+            if handle_depth > params["handle_max_depth_ratio"]:
+                continue  # 「柄部回调不能超过杯体深度的 1/3」
+            if handle_low < lip_low + (lip_high - lip_low) * 0.5:
+                continue  # 「柄部必须出现在杯子的上半部分，不能跌回杯底区域」
+            b = confirm_breakout(candles, lambda i: lip_high, handle_begin,
+                                 handle_end + params["invalid_window"] + params["retest_window"], params)
+            handle_low_i = handle_begin + int(min(range(len(handle_seg)), key=lambda i: float(handle_seg[i].low)))
+            # 量价证据（2026-11-28）：杯底量能萎缩度 + 柄部缩量度
+            cup_vf = _vol_features(candles, begin, end, params)
+            handle_vf = _vol_features(candles, handle_begin, handle_end, params)
+            hit = PatternHit(
+                pattern_type="cup_handle",
+                struct_begin_idx=begin, struct_end_idx=handle_end,
+                ref_line=(lip_high, lip_high),
+                key_points=[
+                    {"role": "cup_lip_left", "idx": begin, "price": lip_high},
+                    {"role": "cup_bottom", "idx": bottom_idx, "price": lip_low},
+                    {"role": "handle_low", "idx": handle_low_i, "price": handle_low},
+                ],
+                breakout=b,
+                features={**fit, "cup_depth": depth, "handle_depth": handle_depth},
+            )
+            _score(
+                hit,
+                struct_items=[
+                    ("杯体圆U拟合", 3, ok),
+                    ("回撤深度15~30%", 3, d_lo <= depth <= d_hi),
+                    ("柄部上半区小幅回调", 3, handle_depth <= params["handle_max_depth_ratio"]),
+                    ("杯口大致平齐", 2, True),
+                ],
+                vol_items=[
+                    # 杯底段（弧底前后 1/4 窗口）均量萎缩度：全程均量的 70% 给满
+                    ("杯底量能最低", 2, _ramp(
+                        1 - cup_vf["avg_vol"] / max(
+                            (sum(_volume(candles[j]) for j in range(
+                                max(begin, bottom_idx - w // 4), min(end, bottom_idx + w // 4) + 1))
+                             / max(1, min(end, bottom_idx + w // 4) - max(begin, bottom_idx - w // 4) + 1)), 1e-9),
+                        0.0, 0.3)),
+                    # 柄部缩量：柄部均量 / 杯体右半段均量，缩 25% 给满
+                    ("柄部缩量", 2, _shrink_strength(handle_vf["avg_vol"], cup_vf["last_third_avg"])),
+                    ("突破杯口放量", 3, _vr_strength(b.volume_ratio, params["vol_ratio_k"]) if b.confirmed else 0.0),
+                ],
+                confirm_items=_confirm_items(hit, params),
+            )
+            # MACD 底背离附加分（方向一致才加，满分 20 封顶不破百）
+            if hit.breakout.confirm_idx is not None:
+                _apply_divergence_bonus(hit, candles, hit.breakout.confirm_idx)
+            attach_prediction(hit, candles, params)
+            hits.append(hit)
+    return _dedup(hits)
+
+

@@ -522,7 +522,7 @@ class WeComBot:
             try:
                 await client.send_message(
                     target,
-                    {"msgtype": "text", "text": {"content": str(text)}},
+                    {"msgtype": "markdown", "markdown": {"content": str(text)}},
                 )
                 sent += 1
             except Exception:
