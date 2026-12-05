@@ -511,3 +511,33 @@ FROM (VALUES
 WHERE NOT EXISTS (
     SELECT 1 FROM notify_route r WHERE r.event_type = v.event_type
 );
+
+-- 2026-12-06 信号中心 phase 1：统一信号台账（design D2/D13）。
+-- 各引擎产出由 WebAPI 进程内同步循环只读适配进本表；backfilled=true 为
+-- 首次启动的存量回填，不触发站内通知或外部推送。dedup_key 唯一，
+-- 再次出现只更新 last_seen_at/payload/grade_score。
+CREATE TABLE IF NOT EXISTS signal_event (
+    id            SERIAL PRIMARY KEY,
+    kind          VARCHAR NOT NULL,
+    market        VARCHAR NOT NULL DEFAULT 'cn',
+    code          VARCHAR NOT NULL,
+    kl_type       VARCHAR NOT NULL DEFAULT '',
+    type          VARCHAR NOT NULL,
+    direction     VARCHAR NOT NULL DEFAULT 'neutral',
+    time_key      VARCHAR NOT NULL,
+    dedup_key     VARCHAR NOT NULL UNIQUE,
+    grade_score   DOUBLE PRECISION,
+    payload       JSONB NOT NULL DEFAULT '{}',
+    source_ref    VARCHAR NOT NULL DEFAULT '',
+    status        VARCHAR NOT NULL DEFAULT 'active',
+    backfilled    BOOLEAN NOT NULL DEFAULT FALSE,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    closed_at     TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_signal_event_kind_status
+    ON signal_event (kind, status, first_seen_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_signal_event_code_kl
+    ON signal_event (code, kl_type);

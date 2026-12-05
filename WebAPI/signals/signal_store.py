@@ -1,0 +1,500 @@
+# ruff: noqa: BLE001
+"""signal_event 台账的 PG 持久化（design D2 / D13）。
+
+- 首次插入即「新信号」；再次出现只更新 ``last_seen_at`` / ``payload`` /
+  ``grade_score``，``status``、``first_seen_at``、``backfilled`` 不变。
+- 某 ``dedup_key`` 失效后再次出现仍保持 ``invalidated``：历史信号不因适配
+  批次抖动而被「复活」成新事件。
+- 首次同步整体 ``backfilled=True``，由调用方（``sync.sync_once``）在插入前
+  用 ``is_empty()`` 判定并显式传入，**不**由行里的 ``first_seen_at`` 推断。
+
+PG 不可达时与其它 store 同口径降级：查询返回空值，写入返回空结果，不抛异常。
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any, TypedDict
+
+import psycopg2
+from psycopg2.extras import execute_values
+
+from ..config import PG_DSN
+
+log = logging.getLogger("signals.store")
+
+
+class SignalRow(TypedDict):
+    """适配器产出的统一信号行（写入 ``signal_event`` 前的形态）。"""
+
+    kind: str
+    market: str
+    code: str
+    kl_type: str
+    type: str
+    direction: str
+    time_key: str
+    dedup_key: str
+    grade_score: float | None
+    payload: dict
+    source_ref: str
+
+
+_EVENT_COLS = (
+    "id, kind, market, code, kl_type, type, direction, time_key, dedup_key, "
+    "grade_score, payload, source_ref, status, backfilled, first_seen_at, "
+    "last_seen_at, closed_at"
+)
+
+_GROUP_COLS = {
+    "type": "type",
+    "kind": "kind",
+    "code": "code",
+    "kl_type": "kl_type",
+    "direction": "direction",
+    "source_ref": "source_ref",
+}
+
+
+def _get_pg_conn():
+    """获取 PG 连接；PG_DSN 未配置或不可达返回 None（降级）。"""
+    global _pg_down
+    if not PG_DSN:
+        return None
+    try:
+        conn = psycopg2.connect(PG_DSN)
+    except psycopg2.OperationalError as e:
+        if not _pg_down:
+            log.warning("PG 不可达，信号台账降级为只读空模式: %s", e)
+            _pg_down = True
+        return None
+    if _pg_down:
+        log.info("PG 连接已恢复")
+        _pg_down = False
+    return conn
+
+
+_pg_down = False
+
+
+def _ms(value) -> int | None:
+    """时间戳对外统一毫秒整数（与现有 ``_ms_epoch`` 口径一致）。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return int(value.timestamp() * 1000)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_to_event(row) -> dict:
+    (
+        event_id, kind, market, code, kl_type, type_, direction, time_key,
+        dedup_key, grade_score, payload, source_ref, status, backfilled,
+        first_seen_at, last_seen_at, closed_at,
+    ) = row
+    return {
+        "id": event_id,
+        "kind": kind,
+        "market": market,
+        "code": code,
+        "kl_type": kl_type,
+        "type": type_,
+        "direction": direction,
+        "time_key": time_key,
+        "dedup_key": dedup_key,
+        "grade_score": grade_score,
+        "payload": payload if isinstance(payload, dict) else {},
+        "source_ref": source_ref,
+        "status": status,
+        "backfilled": bool(backfilled),
+        "first_seen_at": _ms(first_seen_at),
+        "last_seen_at": _ms(last_seen_at),
+        "closed_at": _ms(closed_at),
+    }
+
+
+def _ensure_tables() -> None:
+    conn = _get_pg_conn()
+    if conn is None:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS signal_event (
+                    id            SERIAL PRIMARY KEY,
+                    kind          VARCHAR NOT NULL,
+                    market        VARCHAR NOT NULL DEFAULT 'cn',
+                    code          VARCHAR NOT NULL,
+                    kl_type       VARCHAR NOT NULL DEFAULT '',
+                    type          VARCHAR NOT NULL,
+                    direction     VARCHAR NOT NULL DEFAULT 'neutral',
+                    time_key      VARCHAR NOT NULL,
+                    dedup_key     VARCHAR NOT NULL UNIQUE,
+                    grade_score   DOUBLE PRECISION,
+                    payload       JSONB NOT NULL DEFAULT '{}',
+                    source_ref    VARCHAR NOT NULL DEFAULT '',
+                    status        VARCHAR NOT NULL DEFAULT 'active',
+                    backfilled    BOOLEAN NOT NULL DEFAULT FALSE,
+                    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    closed_at     TIMESTAMPTZ
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_signal_event_kind_status "
+                "ON signal_event (kind, status, first_seen_at DESC)"
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_signal_event_code_kl "
+                "ON signal_event (code, kl_type)"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_tables() -> None:
+    """惰性建表（对外入口；内部各函数也会先调用）。"""
+    _ensure_tables()
+
+
+def is_empty() -> bool:
+    """台账是否为空（首次同步判定回填用）。PG 不可达按「空」处理。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT NOT EXISTS (SELECT 1 FROM signal_event)")
+            return bool(cur.fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _dedup_rows(rows: list[SignalRow]) -> list[SignalRow]:
+    """同一批内同键只保留最后一条（ON CONFLICT 不能在一批里二次命中）。"""
+    seen: dict[str, SignalRow] = {}
+    for row in rows:
+        seen[str(row["dedup_key"])] = row
+    return list(seen.values())
+
+
+def upsert_many(
+    rows: list[SignalRow], backfilled: bool
+) -> dict[str, Any]:
+    """批量写入信号；返回 ``{"added": [新增事件], "updated": int}``。
+
+    冲突时只更新 ``last_seen_at`` / ``payload`` / ``grade_score``：
+    ``status``（含已失效）、``first_seen_at``、``backfilled`` 均保持原值。
+    """
+    result: dict[str, Any] = {"added": [], "updated": 0}
+    if not rows:
+        return result
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return result
+
+    sql = f"""
+        INSERT INTO signal_event
+            (kind, market, code, kl_type, type, direction, time_key,
+             dedup_key, grade_score, payload, source_ref, backfilled)
+        VALUES %s
+        ON CONFLICT (dedup_key) DO UPDATE SET
+            last_seen_at = NOW(),
+            payload      = EXCLUDED.payload,
+            grade_score  = EXCLUDED.grade_score
+        RETURNING {_EVENT_COLS}, (xmax = 0) AS inserted
+    """
+    template = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)"
+    values = [
+        (
+            row["kind"],
+            row.get("market") or "cn",
+            row["code"],
+            row.get("kl_type") or "",
+            row["type"],
+            row.get("direction") or "neutral",
+            str(row["time_key"]),
+            row["dedup_key"],
+            row.get("grade_score"),
+            _json(row.get("payload")),
+            row.get("source_ref") or "",
+            bool(backfilled),
+        )
+        for row in _dedup_rows(rows)
+    ]
+    try:
+        with conn.cursor() as cur:
+            fetched = execute_values(
+                cur, sql, values, template=template, fetch=True
+            )
+            for row in fetched:
+                event = _row_to_event(row[:-1])
+                if row[-1]:
+                    result["added"].append(event)
+                else:
+                    result["updated"] += 1
+        conn.commit()
+    except Exception as e:  # 台账写失败不能拖垮同步循环
+        conn.rollback()
+        log.warning("写入信号台账失败: %s", e)
+        return {"added": [], "updated": 0}
+    finally:
+        conn.close()
+    return result
+
+
+def active_keys(kind: str) -> set[str]:
+    """某类信号当前 ``active`` 的去重键集合。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return set()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT dedup_key FROM signal_event "
+                "WHERE kind = %s AND status = 'active'",
+                (kind,),
+            )
+            return {row[0] for row in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def invalidate_missing(kind: str, keep: set[str]) -> int:
+    """把该类 ``active`` 但本次未出现的信号标记为 ``invalidated``。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE signal_event
+                   SET status = 'invalidated'
+                 WHERE kind = %s
+                   AND status = 'active'
+                   AND NOT (dedup_key = ANY(%s))
+                """,
+                (kind, list(keep)),
+            )
+            count = cur.rowcount
+        conn.commit()
+        return count
+    finally:
+        conn.close()
+
+
+def list_events(
+    kind: str = "",
+    type_: str = "",
+    code: str = "",
+    kl_type: str = "",
+    status: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    min_score: float | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> dict:
+    """分页查询信号台账（``{items, total, page, page_size}``）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return {"items": [], "total": 0, "page": page, "page_size": page_size}
+
+    conditions: list[str] = []
+    params: list[Any] = []
+    if kind:
+        conditions.append("kind = %s")
+        params.append(kind)
+    if type_:
+        conditions.append("type = %s")
+        params.append(type_)
+    if code:
+        conditions.append("code = %s")
+        params.append(code)
+    if kl_type:
+        conditions.append("kl_type = %s")
+        params.append(kl_type)
+    if status:
+        conditions.append("status = %s")
+        params.append(status)
+    if date_from:
+        conditions.append("left(time_key, 10) >= %s")
+        params.append(date_from)
+    if date_to:
+        conditions.append("left(time_key, 10) <= %s")
+        params.append(date_to)
+    if min_score is not None:
+        conditions.append("grade_score >= %s")
+        params.append(min_score)
+    where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+
+    page = max(1, int(page or 1))
+    page_size = max(1, int(page_size or 20))
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT count(*) FROM signal_event {where_sql}", params
+            )
+            total = cur.fetchone()[0]
+            cur.execute(
+                f"""
+                SELECT {_EVENT_COLS}
+                  FROM signal_event
+                  {where_sql}
+                 ORDER BY first_seen_at DESC, id DESC
+                 LIMIT %s OFFSET %s
+                """,
+                params + [page_size, (page - 1) * page_size],
+            )
+            items = [_row_to_event(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+def get_event(event_id: int) -> dict | None:
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_EVENT_COLS} FROM signal_event WHERE id = %s",
+                (event_id,),
+            )
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    return _row_to_event(row) if row else None
+
+
+def get_event_by_key(dedup_key: str) -> dict | None:
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_EVENT_COLS} FROM signal_event WHERE dedup_key = %s",
+                (dedup_key,),
+            )
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    return _row_to_event(row) if row else None
+
+
+def close_event(event_id: int) -> bool:
+    """关闭信号；已关闭的再关闭返回 False。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE signal_event
+                   SET status = 'closed', closed_at = NOW()
+                 WHERE id = %s AND status <> 'closed'
+                """,
+                (event_id,),
+            )
+            changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+    finally:
+        conn.close()
+
+
+def stats(
+    group_by: str = "type",
+    kind: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> list[dict]:
+    """按指定维度统计已有 T+1 结果的信号（``signal_outcome`` 未建表时返回空）。"""
+    group_col = _GROUP_COLS.get(group_by, "type")
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('signal_outcome')")
+            if cur.fetchone()[0] is None:
+                return []
+
+            conditions: list[str] = []
+            params: list[Any] = []
+            if kind:
+                conditions.append("e.kind = %s")
+                params.append(kind)
+            if date_from:
+                conditions.append("left(e.time_key, 10) >= %s")
+                params.append(date_from)
+            if date_to:
+                conditions.append("left(e.time_key, 10) <= %s")
+                params.append(date_to)
+            where_sql = (
+                "WHERE " + " AND ".join(conditions) if conditions else ""
+            )
+            cur.execute(
+                f"""
+                SELECT e.{group_col} AS key,
+                       COUNT(DISTINCT e.id) AS total,
+                       COUNT(*) AS with_outcome,
+                       AVG(o.return_pct) AS avg_return_pct,
+                       AVG(CASE WHEN o.return_pct > 0 THEN 1.0 ELSE 0.0 END)
+                           AS win_rate,
+                       AVG(o.excess_pct) AS avg_excess_pct
+                  FROM signal_event e
+                  JOIN signal_outcome o
+                    ON o.signal_event_id = e.id AND o.horizon = 1
+                  {where_sql}
+                 GROUP BY e.{group_col}
+                 ORDER BY total DESC, key
+                """,
+                params,
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    return [
+        {
+            "key": row[0],
+            "total": int(row[1]),
+            "with_outcome": int(row[2]),
+            "avg_return_pct": _round(row[3], 4),
+            "win_rate": _round(row[4], 4),
+            "avg_excess_pct": _round(row[5], 4),
+        }
+        for row in rows
+    ]
+
+
+def _round(value, digits: int) -> float | None:
+    return round(float(value), digits) if value is not None else None
+
+
+def _json(payload) -> str:
+    import json
+
+    return json.dumps(payload or {}, ensure_ascii=False)
