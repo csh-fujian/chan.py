@@ -224,3 +224,87 @@ def test_seed_resyncs_drifted_serial_sequences(pg_conn, monkeypatch):
         assert cur.fetchone()[0] == perm_count
         cur.execute("SELECT count(*) FROM role_permission")
         assert cur.fetchone()[0] == grant_count
+
+
+def test_seed_uses_column_default_not_owned_sequence(pg_conn, monkeypatch):
+    """OWNED BY 被挂到诱饵序列时，仍按 id 列默认值校准真正的序列。
+
+    真实库出现过：默认值是 ``..._id_seq1``，但 ``pg_get_serial_sequence``
+    因 OWNED BY 归属返回 ``..._id_seq``；只校准后者仍会撞 ``..._pkey``。
+    """
+    with pg_conn.cursor() as cur:
+        for sql in _DDL:
+            cur.execute(sql)
+    _seed_roles(pg_conn)
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO permission (id, code, name, type) VALUES "
+            "(1, 'menu:legacy1', '历史1', 'menu'), "
+            "(2, 'menu:legacy2', '历史2', 'menu'), "
+            "(3, 'menu:legacy3', '历史3', 'menu')"
+        )
+        cur.execute(
+            """INSERT INTO role_permission (id, role_id, permission_id)
+               SELECT 1, r.id, p.id FROM role r, permission p
+               WHERE r.code = 'viewer' AND p.code = 'menu:legacy1'"""
+        )
+        # 把归属从默认序列上摘掉，挂到诱饵序列：pg_get_serial_sequence 此后
+        # 指向诱饵，而 id 列的默认值仍走原序列。
+        cur.execute("ALTER SEQUENCE permission_id_seq OWNED BY NONE")
+        cur.execute("CREATE SEQUENCE permission_decoy_seq")
+        cur.execute("ALTER SEQUENCE permission_decoy_seq OWNED BY permission.id")
+        cur.execute("ALTER SEQUENCE role_permission_id_seq OWNED BY NONE")
+        cur.execute("CREATE SEQUENCE role_permission_decoy_seq")
+        cur.execute(
+            "ALTER SEQUENCE role_permission_decoy_seq OWNED BY role_permission.id"
+        )
+        # 模拟历史导入：显式 id 不推进原序列（默认值实际使用的那个）。
+        cur.execute("SELECT setval('permission_id_seq'::regclass, 1, false)")
+        cur.execute(
+            "SELECT setval('role_permission_id_seq'::regclass, 1, false)"
+        )
+        cur.execute("SELECT pg_get_serial_sequence('permission', 'id')")
+        owned_permission = cur.fetchone()[0]
+        cur.execute(
+            "SELECT column_default FROM information_schema.columns "
+            "WHERE table_schema = current_schema() "
+            "AND table_name = 'permission' AND column_name = 'id'"
+        )
+        default_permission = cur.fetchone()[0]
+        assert owned_permission.endswith("permission_decoy_seq")
+        assert "permission_id_seq" in default_permission
+
+    use_pg(monkeypatch, system_store, pg_conn)
+    system_store.ensure_permission_seeds()  # 按默认序列校准后成功插入
+
+    codes = {p["code"] for p in system_store.list_permissions()}
+    assert {
+        "menu:signals",
+        "menu:alerts",
+        "menu:screener",
+        "menu:portfolio",
+        "menu:review",
+        "menu:data",
+        "notify:manage",
+        "alert:manage",
+        "portfolio:manage",
+    } <= codes
+    assert _perms_of(pg_conn, "viewer") == {
+        "menu:legacy1",
+        "menu:signals",
+        "menu:review",
+        "menu:data",
+    }
+    trader_perms = _perms_of(pg_conn, "trader")
+    assert {
+        "menu:signals",
+        "menu:alerts",
+        "menu:screener",
+        "menu:portfolio",
+        "menu:review",
+        "menu:data",
+        "alert:manage",
+        "portfolio:manage",
+    } <= trader_perms
+
+    system_store.ensure_permission_seeds()  # 幂等
