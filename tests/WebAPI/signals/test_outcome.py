@@ -352,47 +352,159 @@ def test_evaluate_due_reads_from_signal_date_for_old_signal(pg_conn, monkeypatch
     assert stock[0][2] == "2026-12-10"
 
 
-def test_evaluate_due_processes_next_batch_and_reads_bars_once_per_code(
-    monkeypatch,
-):
-    """首批满页（2000）后继续取下一批；同代码日线每轮只读一次。"""
-    events = [
-        {
-            "id": event_id,
-            "kind": "bsp",
-            "code": "sz.000001",
-            "direction": "buy",
-            "time_key": "2026-12-01 15:00",
-            "payload": {},
-        }
-        for event_id in range(1, 2002)
-    ]
-    pages = [events[:2000], events[2000:]]
+def _due_event(event_id: int, time_key: str = "2026-12-01 15:00") -> dict:
+    return {
+        "id": event_id,
+        "kind": "bsp",
+        "code": "sz.000001",
+        "direction": "buy",
+        "time_key": time_key,
+        "payload": {},
+    }
 
-    def fake_due(kind=""):
-        return pages.pop(0) if pages else []
 
-    saved: list[dict] = []
-    reads: list[tuple[str, str]] = []
+def _fake_due_store(events: list[dict], calls: list[tuple]):
+    """按 events_due_for_eval 的新契约模拟 DB：近期优先 / 历史 keyset。"""
 
+    def fake_due(kind="", before_date=None, after_id=0, limit=2000):
+        calls.append((before_date, int(after_id or 0), limit))
+        rows = [e for e in events if int(e["id"]) > int(after_id or 0)]
+        if before_date:
+            rows = [
+                e
+                for e in rows
+                if str(e.get("time_key") or "")[:10] < before_date
+            ]
+            rows.sort(key=lambda e: int(e["id"]))
+        else:
+            rows.sort(
+                key=lambda e: (str(e.get("time_key") or ""), int(e["id"])),
+                reverse=True,
+            )
+        return rows[:limit]
+
+    return fake_due
+
+
+def _patch_eval_io(monkeypatch, saved: list[dict], reads: list | None = None):
     def fake_daily_bars(code, autype="QFQ", start="", end=""):
-        reads.append((code, start))
+        if reads is not None:
+            reads.append((code, start))
         if code == outcome.DEFAULT_BENCHMARK:
             return _bars([100] * 6)
         return _bars([10, 11, 12, 13, 14, 15])
 
-    monkeypatch.setattr(outcome.signal_store, "events_due_for_eval", fake_due)
     monkeypatch.setattr(
         outcome.signal_store, "upsert_outcomes", lambda rows: saved.extend(rows)
     )
     monkeypatch.setattr(kl_reader, "daily_bars", fake_daily_bars)
 
+
+def test_evaluate_due_reaches_history_after_full_recent_page(monkeypatch):
+    """2001 个近期部分完成事件不会饿死 5 个历史到期事件（Phase B）。"""
+    recent = [_due_event(i) for i in range(1, 2002)]
+    history = [
+        _due_event(2002 + i, time_key="2026-01-05 15:00") for i in range(5)
+    ]
+    calls: list[tuple] = []
+    saved: list[dict] = []
+    reads: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        outcome.signal_store,
+        "events_due_for_eval",
+        _fake_due_store(recent + history, calls),
+    )
+    _patch_eval_io(monkeypatch, saved, reads)
+
     result = outcome.evaluate_due("2026-12-10")
 
-    assert result["evaluated"] == 2001
+    assert result["evaluated"] == 2005
     assert result["failed"] == []
-    # 每事件评出 T+1/T+3 两期。
-    assert len(saved) == 2001 * 2
-    # 基准一次 + 股票一次：2001 个事件共用同一份日线。
-    assert [code for code, _ in reads].count(outcome.DEFAULT_BENCHMARK) == 1
-    assert [code for code, _ in reads].count("sz.000001") == 1
+    evaluated_ids = {row["signal_event_id"] for row in saved}
+    assert {event["id"] for event in history} <= evaluated_ids
+    # 历史阶段确实以 before_date + keyset 发起。
+    assert any(before_date for before_date, _, _ in calls)
+
+
+def test_evaluate_due_history_keyset_pages_without_duplicates(monkeypatch):
+    """>2000 条历史事件按 id ASC keyset 推进，两批无重复。"""
+    events = [
+        _due_event(i, time_key="2026-01-05 15:00") for i in range(1, 2501)
+    ]
+    calls: list[tuple] = []
+    saved: list[dict] = []
+    monkeypatch.setattr(
+        outcome.signal_store,
+        "events_due_for_eval",
+        _fake_due_store(events, calls),
+    )
+    _patch_eval_io(monkeypatch, saved)
+
+    result = outcome.evaluate_due("2026-12-10")
+
+    assert result["evaluated"] == 2500
+    evaluated_ids = [row["signal_event_id"] for row in saved]
+    assert len(evaluated_ids) == 7500  # 每事件 T+1/T+3/T+5 三期
+    assert len(set(evaluated_ids)) == 2500  # 无重复事件
+    paged_calls = [
+        after_id for before_date, after_id, _ in calls if before_date
+    ]
+    assert paged_calls[:2] == [0, 2000]
+    assert paged_calls == [0, 2000, 2500]
+
+
+def test_evaluate_due_stops_cleanly_when_budget_exhausted(monkeypatch):
+    """近期批评估后预算耗尽：不再发起历史 keyset，已评估结果保留。"""
+    recent = [_due_event(i) for i in (1, 2)]
+    history = [
+        _due_event(3 + i, time_key="2026-01-05 15:00") for i in range(2)
+    ]
+    calls: list[tuple] = []
+    saved: list[dict] = []
+    monkeypatch.setattr(
+        outcome.signal_store,
+        "events_due_for_eval",
+        _fake_due_store(recent + history, calls),
+    )
+    _patch_eval_io(monkeypatch, saved)
+    monkeypatch.setattr(outcome, "OUTCOME_EVAL_BUDGET_SECONDS", 900)
+    # started=0 → Phase A 检查=0 → Phase B 检查=1000（超预算）。
+    ticks = iter([0, 0, 1000])
+    monkeypatch.setattr(outcome.time, "monotonic", lambda: next(ticks))
+
+    result = outcome.evaluate_due("2026-12-10")
+
+    assert result["evaluated"] == 2
+    assert all(before_date is None for before_date, _, _ in calls)
+    assert {row["signal_event_id"] for row in saved} == {1, 2}
+
+
+@requires_pg
+def test_events_due_for_eval_before_date_and_keyset(pg_conn, monkeypatch):
+    """before_date 过滤历史；after_id 按 id ASC 推进（不重不漏）。"""
+    use_pg(monkeypatch, signal_store, pg_conn)
+    old1 = signal_store.upsert_many(
+        [_signal_row("old1", time_key="2026-01-05 15:00")], backfilled=False
+    )["added"][0]
+    old2 = signal_store.upsert_many(
+        [_signal_row("old2", time_key="2026-01-06 15:00")], backfilled=False
+    )["added"][0]
+    recent = signal_store.upsert_many(
+        [_signal_row("recent", time_key="2026-12-05 15:00")], backfilled=False
+    )["added"][0]
+
+    assert [
+        event["id"] for event in signal_store.events_due_for_eval()
+    ] == [recent["id"], old2["id"], old1["id"]]
+
+    first = signal_store.events_due_for_eval(
+        before_date="2026-11-10", after_id=0, limit=1
+    )
+    assert [event["id"] for event in first] == [old1["id"]]
+    second = signal_store.events_due_for_eval(
+        before_date="2026-11-10", after_id=old1["id"], limit=1
+    )
+    assert [event["id"] for event in second] == [old2["id"]]
+    assert signal_store.events_due_for_eval(
+        before_date="2026-11-10", after_id=old2["id"], limit=1
+    ) == []

@@ -39,6 +39,7 @@ except ValueError:
 
 _BATCH_SIZE = 200
 _LOOKBACK_DAYS = 60
+_RECENT_DAYS = 30
 _LIMIT_PCT = 9.5
 _EPS = 1e-9
 
@@ -282,23 +283,120 @@ def _read_bars(
     return cache[key]
 
 
-def evaluate_due(today: str) -> dict:
-    """评估所有到期 ``active`` 信号。
+def _evaluate_events(
+    events: list[dict],
+    *,
+    attempted: set[int],
+    result: dict,
+    bars_cache: dict[tuple[str, str], list[dict]],
+    lookback: str,
+    end: str,
+    cutoff: str | None = None,
+) -> None:
+    """评估一页到期事件（当日线/结果批共用外层缓存与计数）。
 
-    分批循环直到到期集合清空或 ``OUTCOME_EVAL_BUDGET_SECONDS`` 预算耗尽：
-    每批仍按 ``events_due_for_eval`` 的 2000 条上限取数，已尝试过的事件在
-    本轮内不再重试（``pending``/写失败的事件仍留在到期集合里，退出条件靠
-    ``attempted`` 保证）。日线按 ``(code, start)`` 每轮缓存，单只股票无数据
-    只记失败、不中断整批。
+    ``cutoff`` 仅用于近期阶段：早于该日期的行留给历史阶段（不记入
+    ``attempted``），避免近期批次顺带吃掉历史行后让 keyset 跳过它们。
+    """
+    batch_events: list[dict] = []
+    for event in events:
+        event_id = event.get("id")
+        if event_id is None or event_id in attempted:
+            continue
+        if cutoff is not None and str(event.get("time_key") or "")[:10] < cutoff:
+            continue
+        attempted.add(event_id)
+        batch_events.append(event)
+    if not batch_events:
+        return
+
+    signal_dates = [str(event.get("time_key") or "")[:10] for event in batch_events]
+    benchmark_start = min([lookback] + [day for day in signal_dates if day])
+    index_bars = _read_bars(
+        DEFAULT_BENCHMARK, benchmark_start, end, bars_cache
+    )
+
+    batch_rows: list[dict] = []
+    for event, signal_date in zip(batch_events, signal_dates):
+        event_id = event["id"]
+        try:
+            bars = _read_bars(
+                event.get("code") or "",
+                _event_start(signal_date, lookback),
+                end,
+                bars_cache,
+            )
+            if not bars:
+                result["failed"].append(event_id)
+                continue
+            rows = evaluate_signal(event, bars, index_bars)
+        except Exception as e:  # 单事件失败不拖垮整批
+            log.warning(
+                "结果评估失败 event=%s: %s: %s",
+                event_id,
+                type(e).__name__,
+                e,
+            )
+            result["failed"].append(event_id)
+            continue
+
+        if not rows:
+            result["pending"] += 1
+            continue
+
+        batch_rows.extend(rows)
+        result["evaluated"] += 1
+        if len(batch_rows) >= _BATCH_SIZE:
+            signal_store.upsert_outcomes(batch_rows)
+            batch_rows = []
+
+    if batch_rows:
+        signal_store.upsert_outcomes(batch_rows)
+
+
+def evaluate_due(today: str) -> dict:
+    """评估所有到期 ``active`` 信号（近期 + 历史两阶段）。
+
+    只按 ``time_key DESC`` 取最近 2000 条会让「只缺未来周期」的近期事件占满
+    每一批，历史事件永远轮不到。因此分两阶段：
+
+    - **近期**：``time_key::date >= today - 30 天``，近期优先，最多一批
+      2000 条；
+    - **历史**：``time_key::date < today - 30 天``，按 ``id ASC`` keyset 分页
+      （``after_id``），每批 2000 条，直到到期集清空或
+      ``OUTCOME_EVAL_BUDGET_SECONDS`` 墙钟预算耗尽。
+
+    已尝试过的事件本轮不重试（``pending``/写失败仍留在到期集合，靠
+    ``attempted`` 与 keyset 保证退出）。日线按 ``(code, start)`` 每轮缓存，
+    单事件失败只记录、不中断整批；返回两阶段累计计数。
     """
     started = time.monotonic()
     result: dict = {"evaluated": 0, "pending": 0, "failed": []}
     lookback = _lookback_start(today)
     end = str(today or "")[:10]
+    cutoff = _shift_days(end, -_RECENT_DAYS) or lookback
     attempted: set[int] = set()
     bars_cache: dict[tuple[str, str], list[dict]] = {}
-    batch_rows: list[dict] = []
 
+    # Phase A：近期最多一批（无 before_date → time_key DESC 最新优先）。
+    if time.monotonic() - started < OUTCOME_EVAL_BUDGET_SECONDS:
+        _evaluate_events(
+            signal_store.events_due_for_eval(limit=2000),
+            attempted=attempted,
+            result=result,
+            bars_cache=bars_cache,
+            lookback=lookback,
+            end=end,
+            cutoff=cutoff,
+        )
+    else:
+        log.warning(
+            "结果评估达到时间预算 %ss，剩余到期信号留待下次",
+            OUTCOME_EVAL_BUDGET_SECONDS,
+        )
+
+    # Phase B：历史 keyset 分页（before_date 隐含 id ASC），直到空页/预算。
+    last_id = 0
     while True:
         if time.monotonic() - started >= OUTCOME_EVAL_BUDGET_SECONDS:
             log.warning(
@@ -306,64 +404,19 @@ def evaluate_due(today: str) -> dict:
                 OUTCOME_EVAL_BUDGET_SECONDS,
             )
             break
-
-        events = signal_store.events_due_for_eval()
-        batch_events: list[dict] = []
-        for event in events:
-            event_id = event.get("id")
-            if event_id is None or event_id in attempted:
-                continue
-            attempted.add(event_id)
-            batch_events.append(event)
-        if not batch_events:
+        page = signal_store.events_due_for_eval(
+            before_date=cutoff, after_id=last_id, limit=2000
+        )
+        if not page:
             break
-
-        signal_dates = [str(event.get("time_key") or "")[:10] for event in batch_events]
-        benchmark_start = min(
-            [lookback] + [day for day in signal_dates if day]
+        last_id = max(int(event["id"]) for event in page)
+        _evaluate_events(
+            page,
+            attempted=attempted,
+            result=result,
+            bars_cache=bars_cache,
+            lookback=lookback,
+            end=end,
         )
-        index_bars = _read_bars(
-            DEFAULT_BENCHMARK, benchmark_start, end, bars_cache
-        )
-
-        for event, signal_date in zip(batch_events, signal_dates):
-            event_id = event["id"]
-            try:
-                bars = _read_bars(
-                    event.get("code") or "",
-                    _event_start(signal_date, lookback),
-                    end,
-                    bars_cache,
-                )
-                if not bars:
-                    result["failed"].append(event_id)
-                    continue
-                rows = evaluate_signal(event, bars, index_bars)
-            except Exception as e:  # 单事件失败不拖垮整批
-                log.warning(
-                    "结果评估失败 event=%s: %s: %s",
-                    event_id,
-                    type(e).__name__,
-                    e,
-                )
-                result["failed"].append(event_id)
-                continue
-
-            if not rows:
-                result["pending"] += 1
-                continue
-
-            batch_rows.extend(rows)
-            result["evaluated"] += 1
-            if len(batch_rows) >= _BATCH_SIZE:
-                signal_store.upsert_outcomes(batch_rows)
-                batch_rows = []
-
-        if batch_rows:
-            signal_store.upsert_outcomes(batch_rows)
-            batch_rows = []
-
-    if batch_rows:
-        signal_store.upsert_outcomes(batch_rows)
 
     return result

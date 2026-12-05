@@ -518,6 +518,13 @@ def test_in_trading_hours_boundaries():
     assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 13, 0)) is True
     assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 15, 0)) is True
     assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 15, 1)) is False
+    # 闭区间按秒判断：收市边界 + 1ms 仍算交易时段
+    assert alert_engine.in_trading_hours(
+        datetime(2026, 12, 7, 11, 30, 0, 1)
+    ) is True
+    assert alert_engine.in_trading_hours(
+        datetime(2026, 12, 7, 15, 0, 0, 1)
+    ) is True
     # 周末不评估
     assert alert_engine.in_trading_hours(datetime(2026, 12, 5, 10, 0)) is False
     assert alert_engine.in_trading_hours(datetime(2026, 12, 6, 10, 0)) is False

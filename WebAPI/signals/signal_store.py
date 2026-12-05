@@ -1,12 +1,13 @@
 # ruff: noqa: BLE001
 """signal_event 台账的 PG 持久化（design D2 / D13）。
 
-- 首次插入即「新信号」；再次出现只更新 ``last_seen_at`` / ``payload`` /
-  ``grade_score``，``status``、``first_seen_at``、``backfilled`` 不变。
-- 某 ``dedup_key`` 失效后再次出现仍保持 ``invalidated``：历史信号不因适配
-  批次抖动而被「复活」成新事件。
-- 首次同步整体 ``backfilled=True``，由调用方（``sync.sync_once``）在插入前
-  用 ``is_empty()`` 判定并显式传入，**不**由行里的 ``first_seen_at`` 推断。
+- 首次插入即「新信号」；再次出现时只有 ``payload`` / ``grade_score`` 变化才
+  更新并推进 ``last_seen_at``（语义为「最近一次变化」）；完全未变的行跳过，
+  ``status``、``first_seen_at``、``backfilled`` 不变。
+- 某 ``dedup_key`` 失效后来源重新出现会复活为 ``active``（不产生新事件、不
+  发通知）；历史信号不因适配批次抖动而被当成新信号。
+- 首次同步按来源类别判定：首次**非空**读取整批 ``backfilled=True``，由调用方
+  （``sync.sync_once``）按类水位判定，**不**由行里的 ``first_seen_at`` 推断。
 
 PG 不可达时与其它 store 同口径降级：查询返回空值，写入返回空结果，不抛异常。
 """
@@ -738,8 +739,24 @@ def list_outcomes_many(event_ids: list[int]) -> dict[int, list[dict]]:
     return grouped
 
 
-def events_due_for_eval(kind: str = "") -> list[dict]:
-    """``active`` 且仍有未写入周期的事件（最多 2000 条，近期优先）。"""
+def events_due_for_eval(
+    kind: str = "",
+    before_date: str | None = None,
+    after_id: int = 0,
+    limit: int = 2000,
+) -> list[dict]:
+    """``active`` 且仍有未写入周期的事件。
+
+    - ``before_date``：只看 ``time_key`` 日期严格早于该日的历史信号；
+    - ``after_id``：keyset 分页（``id > after_id``），配合 ``before_date`` 时
+      按 ``id ASC`` 返回，保证历史批可以稳定推进、不重不漏；
+    - 未分页（无 ``before_date`` 且 ``after_id = 0``）时按
+      ``time_key DESC, id DESC`` 近期优先；
+    - ``limit`` 默认 2000（既有批大小上限）。
+
+    说明：``before_date`` 已隐含「历史扫描」语义，即使 ``after_id = 0`` 也按
+    ``id ASC`` 排序，避免首批按时间序取到较大的 id 后 keyset 跳过更早的行。
+    """
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -750,7 +767,16 @@ def events_due_for_eval(kind: str = "") -> list[dict]:
     if kind:
         conditions.append("e.kind = %s")
         params.append(kind)
+    if before_date:
+        conditions.append("e.time_key::date < %s::date")
+        params.append(before_date)
+    paged = bool(before_date) or int(after_id or 0) > 0
+    if paged:
+        conditions.append("e.id > %s")
+        params.append(int(after_id or 0))
     horizons = ", ".join(str(h) for h in _OUTCOME_HORIZONS)
+    order_by = "e.id ASC" if paged else "e.time_key DESC, e.id DESC"
+    batch_limit = max(1, int(limit or 2000))
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -762,10 +788,10 @@ def events_due_for_eval(kind: str = "") -> list[dict]:
                           FROM signal_outcome o
                          WHERE o.signal_event_id = e.id
                            AND o.horizon IN ({horizons})) < {len(_OUTCOME_HORIZONS)}
-                 ORDER BY e.time_key DESC, e.id
-                 LIMIT 2000
+                 ORDER BY {order_by}
+                 LIMIT %s
                 """,
-                params,
+                params + [batch_limit],
             )
             return [_row_to_event(row) for row in cur.fetchall()]
     finally:

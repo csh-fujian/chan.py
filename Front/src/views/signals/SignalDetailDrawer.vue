@@ -34,7 +34,7 @@
             <span class="num">{{ fmtDateTime(detail.first_seen_at) }}</span>
           </div>
           <div class="info-row">
-            <label>最近出现</label>
+            <label>最近变化</label>
             <span class="num">{{ fmtDateTime(detail.last_seen_at) }}</span>
           </div>
           <div class="info-row">

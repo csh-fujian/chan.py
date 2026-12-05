@@ -69,11 +69,14 @@ _TRADING_SESSIONS = (
 
 
 def in_trading_hours(now: datetime | None = None) -> bool:
-    """是否处于 A 股交易时段（周一至周五 09:30–11:30 / 13:00–15:00）。"""
+    """是否处于 A 股交易时段（周一至周五 09:30–11:30 / 13:00–15:00）。
+
+    比较时抹掉微秒：11:30:00.001 / 15:00:00.001 仍按文档的闭区间时段处理。
+    """
     now = _now(now)
     if now.weekday() >= 5:
         return False
-    current = now.time()
+    current = now.time().replace(microsecond=0)
     return any(start <= current <= end for start, end in _TRADING_SESSIONS)
 
 
