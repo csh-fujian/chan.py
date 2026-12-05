@@ -193,6 +193,25 @@ def test_channel_exception_is_recorded_failed(monkeypatch):
     assert "secret-bearing" not in (out[0]["error"] or "")
 
 
+def test_non_delivery_result_does_not_abort_remaining_channels(monkeypatch):
+    class NoneChannel:
+        name = "none"
+
+        def send(self, target, title, body, fmt):
+            return None
+
+    ok = _Recorder("ok")
+    monkeypatch.setattr(
+        notifier, "CHANNELS", {"none": NoneChannel(), "ok": ok}
+    )
+    _stub_route(monkeypatch, ["none", "ok"])
+
+    out = notifier.notify(notifier.Message("task.failed", "t", "b"))
+
+    assert len(ok.calls) == 1
+    assert [d["status"] for d in out] == ["failed", "ok"]
+
+
 def test_unknown_channel_is_recorded_failed(monkeypatch):
     monkeypatch.setattr(notifier, "CHANNELS", {})
     _stub_route(monkeypatch, ["nope"])

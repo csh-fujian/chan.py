@@ -144,17 +144,22 @@ def _deliver(
             else {}
         )
         result = channel.send(target, msg.title, msg.body, fmt, **extra)
+        # 结果解析也放进 try：渠道返回非 DeliveryResult 时只记 failed，
+        # 不中断后续渠道。
+        status = _status(result)
+        error = result.error
     except Exception as e:
         # 只记异常类型：渠道异常文本可能含 Webhook URL 等敏感信息。
         log.warning("渠道 %s 异常: %s", name, type(e).__name__)
-        result = DeliveryResult(ok=False, error=f"channel error: {type(e).__name__}")
+        status = "failed"
+        error = f"channel error: {type(e).__name__}"
     latency = int((time.perf_counter() - started) * 1000)
     return _record(
         msg,
         name,
         target,
-        _status(result),
-        result.error,
+        status,
+        error,
         latency,
         event_key,
         task_id,

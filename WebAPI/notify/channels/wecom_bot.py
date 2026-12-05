@@ -8,14 +8,13 @@
    （未发过消息时回退 ``wecom_userid``，与 ``WeComBot.notify_admins`` 一致）。
 
 无机器人、未绑定或用户被封禁 → ``DeliveryResult(ok=False, error="unbound")``，
-由 notifier 记为 ``skipped``（不是失败）。主动消息为 markdown，沿用企微
-4096 字节截断。
+由 notifier 记为 ``skipped``（不是失败）。主动消息为纯文本，沿用企微 4096
+字节截断；发送走 ``WeComBot.send_text``（loop 亲和：投递回 bot 自己的事件
+循环），本渠道不自建 loop。
 """
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import logging
 import time
 
@@ -48,21 +47,6 @@ def _find_chat_id(user_id: int) -> str:
     return ""
 
 
-def _run_coroutine(coro, timeout: float = 15.0):
-    """同步上下文里执行 bot 的协程。
-
-    当前线程已有事件循环（FastAPI async 处理器直接调用 notify）时不能
-    ``asyncio.run``，改到独立线程执行，避免死锁；bot 客户端跨 loop 使用失败
-    时由调用方记为 failed，不影响其余渠道。
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result(timeout=timeout)
-
-
 class WeComBotChannel(Channel):
     """给已绑定企微的用户发单聊主动消息。"""
 
@@ -88,9 +72,6 @@ class WeComBotChannel(Channel):
             status = {}
         if (status or {}).get("state") == "unconfigured":
             return DeliveryResult(ok=False, error="unbound")
-        client = getattr(bot, "_client", None)
-        if client is None:
-            return DeliveryResult(ok=False, error="unbound")
 
         try:
             chat_id = _find_chat_id(user_id)
@@ -100,11 +81,10 @@ class WeComBotChannel(Channel):
         if not chat_id:
             return DeliveryResult(ok=False, error="unbound")
 
-        content = _truncate_markdown(f"### {title}\n\n{body}" if title else body)
-        payload = {"msgtype": "markdown", "markdown": {"content": content}}
+        content = _truncate_markdown(f"{title}\n\n{body}" if title else body)
         started = time.perf_counter()
         try:
-            _run_coroutine(client.send_message(chat_id, payload))
+            bot.send_text(chat_id, content)
         except Exception as e:
             log.warning("企微私聊发送失败 user=%s: %s", user_id, type(e).__name__)
             latency = int((time.perf_counter() - started) * 1000)
