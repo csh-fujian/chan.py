@@ -84,7 +84,7 @@
 
 - [ ] **Step 4: 新增 `THIRD_PARTY_NOTICES.md`**
 
-内容：声明本项目部分通知渠道协议实现参考自 `daily_stock_analysis`（MIT License, Copyright (c) 2025 DravenTec），并保留其版权与许可声明；本文件在 Task 9 移植具体渠道代码时补全。
+内容：声明本项目部分通知渠道协议实现参考自 `daily_stock_analysis`（MIT License, Copyright (c) 2026 ZhuLinsen），并保留其版权与许可声明；本文件在 Task 9 移植具体渠道代码时补全。
 
 - [ ] **Step 5: 提交**
 

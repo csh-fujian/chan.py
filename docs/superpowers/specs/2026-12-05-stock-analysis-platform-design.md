@@ -80,7 +80,7 @@ DSA 是一个**产品化的每日分析管道**：多数据源容错 → 指标�
 | **C 主干演进 + 选择性移植** | 主体自研；仅移植 DSA 的**通知发送器**（飞书/钉钉/邮件等）与**回测评估语义**（T+N 字段与基准口径） | 风格一致，少踩坑 | 需做适配 | **采用** |
 
 移植范围与方式：
-- 通知发送器：从 `src/notification_sender/` 中挑选 `feishu`、`dingtalk`、`email`、`wecom_app` 的**协议细节**（签名、消息体格式、限流规则），用 requests 重写为 chan.py 风格的 `Notifier` 子类；文件头注明来源与 MIT 许可，并在仓库根新增 `THIRD_PARTY_NOTICES.md`。
+- 通知发送器：从 `src/notification_sender/` 中挑选 `feishu`、`dingtalk`、`email` 的**协议细节**（签名、消息体格式、限流规则），用 requests 重写为 chan.py 风格的 `Notifier` 子类；文件头注明来源与 MIT 许可，并在仓库根新增 `THIRD_PARTY_NOTICES.md`。
 - 回测评估语义：参考 `src/core/backtest_engine.py` 的结果字段（T+N 收益、基准对比、方向正确、止损/目标命中）定义 `signal_outcome`，**不引入其引擎代码**。
 
 ---
@@ -397,6 +397,6 @@ WebAPI/
 
 **借鉴（思路或语义）**：数据源健康/熔断/降级、通知路由与投递日志、信号 T+N 评估字段、每日复盘要素、任务状态可视化、诊断接口。
 
-**移植（代码级，带许可声明）**：飞书/钉钉/邮件/企微应用消息的协议实现。
+**移植（代码级，带许可声明）**：飞书/钉钉/邮件的协议实现。
 
 **不采纳**：SQLAlchemy 存储层、pipeline 框架、LLM 主导分析、多 Agent、自然语言策略、ETF 轮动、社交情绪、期权链、Electron、插件/MCP、15 渠道全量、16 数据源全量。

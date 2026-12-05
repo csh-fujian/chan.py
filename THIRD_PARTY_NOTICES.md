@@ -1,26 +1,30 @@
 # 第三方许可声明 / Third-Party Notices
 
-本文件列出本项目所使用或参考的第三方开源代码及其许可信息。本项目自身代码以仓库根目录的 `LICENSE`（MIT License）发布；下列第三方内容仍受其各自许可条款约束。
+本文件列出本项目**移植或参考的第三方源代码**及其许可信息。本项目自身代码以仓库根目录的 `LICENSE`（MIT License, Copyright (c) 2022 Memos）发布；下列第三方内容仍受其各自许可条款约束。
 
 ## 适用范围
 
-本项目的通知渠道（Notification Channel）协议实现，包括飞书（Feishu）、钉钉（DingTalk）、电子邮件（Email）以及企业微信应用消息（WeCom App Message）等渠道的端口/适配代码，参考并部分移植自 `daily_stock_analysis` 项目。上述渠道代码计划位于 `WebAPI/notify/channels` 目录，将在后续任务中实现；本文件即为覆盖该部分实现所保留的署名与许可声明。
+本项目的通知渠道（Notification Channel）协议实现，包括飞书（Feishu）、钉钉（DingTalk）与电子邮件（Email）渠道的端口/适配代码，参考并部分移植自 `daily_stock_analysis` 项目。上述渠道代码计划位于 `WebAPI/notify/channels` 目录，将在后续任务中实现；本文件即为覆盖该部分实现及其后续移植所保留的署名与许可声明。
 
-移植或改写自第三方的代码文件，其版权与许可声明均予保留，并适用本文件中对应条目的条款。
+企业微信（WeCom）相关能力使用本仓库既有的官方 SDK 集成，未移植自 `daily_stock_analysis`，不在本声明范围内。
+
+移植或改写自第三方的代码文件，其版权与许可声明均予保留；每个移植文件头部须注明来源项目、上游修订版本与 MIT 许可声明。
 
 ---
 
 ## daily_stock_analysis
 
 - **来源项目**：`daily_stock_analysis`
-- **版权**：Copyright (c) 2025 DravenTec
+- **上游仓库**：https://github.com/ZhuLinsen/daily_stock_analysis （`git@github.com:ZhuLinsen/daily_stock_analysis.git`）
+- **参考修订**：`43857c4`（`43857c473051c23924d55de2addda637c199646a`）
+- **版权**：Copyright (c) 2026 ZhuLinsen
 - **许可**：MIT License
-- **使用方式**：本项目通知渠道协议实现参考 / 部分移植自该项目。
+- **使用方式**：计划参考 / 部分移植其 `src/notification_sender/` 中 Feishu、DingTalk、Email 发送器的协议细节（签名、消息体格式、限流规则）。
 
 ```
 MIT License
 
-Copyright (c) 2025 DravenTec
+Copyright (c) 2026 ZhuLinsen
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
