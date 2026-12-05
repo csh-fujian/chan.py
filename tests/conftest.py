@@ -69,19 +69,22 @@ def use_pg(monkeypatch, module, conn):
     交给它们，夹具连接会被关闭、后续断言无法再用。因此这里每次返回一条
     指向同一测试 schema 的新连接（与生产"每个操作一条连接"一致），由夹具
     在 teardown 统一回收。
+
+    只接受 ``pg_conn`` 夹具创建的连接：普通连接的 search_path 是
+    ``"$user", public``，其 DDL 会静默写进 public；且 psycopg2 的
+    ``conn.dsn`` 会掩码密码，无法可靠重连。
     """
     import psycopg2
 
     meta = _PG_META.get(id(conn))
-    dsn = meta["dsn"] if meta else conn.dsn
-    schema = meta["schema"] if meta else None
+    if meta is None:
+        raise RuntimeError("use_pg 需要 pg_conn 夹具创建的连接")
+    dsn = meta["dsn"]
+    schema = meta["schema"]
 
     def _get_pg_conn():
-        if schema is None:
-            return psycopg2.connect(dsn)
         new_conn = psycopg2.connect(dsn, options=f"-c search_path={schema}")
-        if meta is not None:
-            meta["spawned"].append(new_conn)
+        meta["spawned"].append(new_conn)
         return new_conn
 
     monkeypatch.setattr(module, "_get_pg_conn", _get_pg_conn)

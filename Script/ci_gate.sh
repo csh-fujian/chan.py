@@ -23,12 +23,11 @@ for dir in WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks tests; do
         RUFF_TARGETS+=("$dir")
     fi
 done
-# 本机 ruff 0.17 默认启用全部 917 条规则（含大量风格项）；门禁只关心
-# pycodestyle 错误/导入/未定义名这类硬问题，显式收敛到经典默认集合。
+# ruff 使用其默认规则集。
 if [ "${#RUFF_TARGETS[@]}" -eq 0 ]; then
     echo "  跳过（目标目录尚不存在）"
 else
-    "$PY" -m ruff check --select E4,E7,E9,F "${RUFF_TARGETS[@]}"
+    "$PY" -m ruff check "${RUFF_TARGETS[@]}"
 fi
 
 echo "[3/3] 测试: pytest"
