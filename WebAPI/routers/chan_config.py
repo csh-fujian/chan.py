@@ -229,8 +229,6 @@ async def recompute_endpoint(
     `force_full=False` —— 指纹已因配置变更而变化，`recompute_stock` 内部会自动转全量。
     立即返回受理标识，前端用 `/api/klines` 的重新加载做即时反馈。
     """
-    from ..incremental_engine import recompute_stock
-
     try:
         canonical = _canonical_period(body.period)
     except ValueError as e:

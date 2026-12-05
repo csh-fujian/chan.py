@@ -277,6 +277,24 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
   - 形态的 `predict` / `outcome` 字段是可选项（基线数据源可能缺这两列），读取一律用 `.get()` 兼容。
   - 前端目录名是 `Front/`（大写 F），Linux/macOS 大小写敏感。
 
+## 平台后台作业（信号 / 预警 / 通知 / 任务）
+
+信号触达与闭环的后台部分全部在 `WebAPI/` 进程内运行，沿用现有 `*_store.py`「惰性 DDL + psycopg2 直连」风格；PG 不可用时查询降级为空、写入降级为空结果，绝不抛出。
+
+- **五个新包（边界）**
+  - `WebAPI/signals/`：`signal_event` 统一台账。`adapters` 只读 `bsp_index` / `pattern_signal` / `strategy_signal` / `monitor`，`sync` 在 60 秒循环里适配入库，`outcome` 做 T+N 评估，`kl_reader` 只读 DuckDB 日线。**不改**各引擎的写入逻辑。
+  - `WebAPI/alerts/`：`alert_rule` / `alert_trigger` / `notification`。`alert_engine` 负责报价规则盘中/日终评估（冷却期 + 单日上限），新信号事件也会匹配规则。
+  - `WebAPI/notify/`：`notify_route` / `notify_delivery` + `channels/`（in_app、企微群机器人/应用、飞书、钉钉、邮件）。`notifier.notify()` 按路由广播，单渠道失败隔离、永不抛出。
+  - `WebAPI/tasks/`：`task_run` 运行台账 + 进程内 `TaskManager`（`record` 同步落账、`submit` 限流异步执行、SSE 订阅），以及日终链路 `eod.py`。
+  - `WebAPI/routers/`：新增 `signals.py` / `notify.py` / `tasks.py`，`alerts.py` 扩展为规则 + 站内通知；统一权限码守卫（`menu:signals`、`alert:*`、`notify:manage`、`task:view` 等）。
+- **`signal_event` 与「新信号」**：首次插入的去重键（`dedup_key`）才是新信号；再次出现只有 `payload`/`grade_score` 变化才刷新 `last_seen_at`，完全未变的行跳过。首轮同步按来源类别判定：首次**非空**读取整批 `backfilled=True`（历史信号只回填、不通知）；首次读取为空不写回填水位，下一轮非空读取静默回填。失效后的键在来源重新出现时复活为 `active`（不产生新事件、不发通知）。服务重启后台账仍在，不会重复判新。
+- **日终链路顺序**（`WebAPI/tasks/eod.py`，由 `_lifespan` 启停）：`KL_INGEST_AT` 自动灌数（`task_manager.record("kl_ingest", …)`）→ `EOD_POST_AT` 检查当日日线水位 → 无日线则记一条 `eod_post` `skipped`；有日线则顺序执行 `signal_sync` → `outcome_eval` → `alert_eod`。单步失败只记日志并发 `task.failed` 通知（无 owner），后续步骤继续。
+  - 自动灌数默认开启，不要求手工配置：从 DuckDB `kline` 取 `DISTINCT code`（`K_DAY`/`QFQ`）生成临时 JSON（`db_path` + 每股票 `kl_types:["K_DAY"]`、`autypes:["QFQ"]` + 限频/会话键），以子进程 `python Data/download_kl.py --config <临时文件>` 执行，`finally` 删除临时文件。配置 `KL_INGEST_CONFIG` 时直接用它覆盖自动生成逻辑。
+  - 定时摘要（`wecom/push_scheduler`）除写 `push_log` 外，还会写一条 `notify_delivery`（`event_type="push.<key>"`）；台账失败只告警，不影响推送。
+- **环境变量**：`EOD_CHAIN_ENABLED=1`（整条日终链路开关）、`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（默认自动灌数；配置则覆盖）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`、`ALERT_QUOTE_ENABLED=1`、`ALERT_QUOTE_SECONDS=300`、`OUTCOME_EVAL_BUDGET_SECONDS=900`；`BSP_EOD_AT` / `BSP_CATCHUP_*`、`STRATEGY_SCAN_ENABLED` 仍各自独立。
+- **新增表**（惰性 DDL 才是 schema 契约，`WebAPI/update-win.sql` / `update-mac.sql` 只是变更记录）：`signal_event`、`signal_sync_state`、`signal_outcome`、`alert_rule`、`alert_trigger`、`notification`、`notify_route`、`notify_delivery`、`task_run`。
+- **测试口径**：日终链路与推送投递测试一律 monkeypatch 子进程/发送/存储，不触网、不连 PG；`TEST_PG_DSN` 只用于显式 PG 用例。
+
 ## Spec-driven 开发（openspec）
 
 仓库采用 openspec 的 spec-driven 流程（见 `openspec/`，命令/技能在 `.claude/commands/opsx/` 与 `.claude/skills/openspec-*`）。改动前先查 openspec 是否有进行中变更：
@@ -315,3 +333,33 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `Log/` | 日志文件（ingest_*.log） |
 | `Script/` | 脚本（requirements.txt / start_backend.sh） |
 | `openspec/` | spec-driven 变更提案与规范 |
+
+## Phase 1 验收记录（2026-12-06）
+
+验收对象：worktree `feat/signal-platform` @ `0218aea`；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为 `Data/kl_store.duckdb`。后端以 `uvicorn WebAPI.main:app --port 8011` 启动一次，`SIGNAL_SYNC_ENABLED=1`；为避免重算/联网，验收时另设 `BSP_CATCHUP_ENABLED=0`、`STRATEGY_SCAN_ENABLED=0`、`WECOM_ENABLED=0`、`EOD_CHAIN_ENABLED=0`。
+
+| 检查项 | 命令 / 请求 | 实际结果 |
+|--------|-------------|----------|
+| 全量门禁 | `bash Script/ci_gate.sh` | 通过：compileall 无错误；ruff `All checks passed!`；pytest `197 passed, 65 skipped in 4.63s` |
+| 健康检查 | `GET /api/health`、`GET /openapi.json`、`GET /` | 200 `{"status":"ok"}`；200（117 个路径）；404（未定义根路由） |
+| 未认证拦截 | 7 个业务 GET 不带 token | 全部 401 `{"detail":"未提供认证信息"}` |
+| 登录 | `POST /api/auth/login`（既有 admin 账号） | 200；`role=admin`、`perms=9`（口令取自仓库既有文档，未记录） |
+| 信号台账 | `GET /api/signals?page_size=5` | 200；`total=31159`，本页 5 条均含 `outcomes` 数组（首条为最新 `monitor` 信号，数组为空） |
+| 单条信号结果 | `GET /api/signals/17` | 200；`bsp`、`time_key=2026-11-05 10:45:00`，`outcomes` 4 条（horizon 1/3/5/10，return_pct 2.3236/0.7745/3.8726/5.1635） |
+| 评分分桶 | `GET /api/signals/stats?group_by=grade` | 评估前 200 `[]`；评估后 200，四个桶：`80+` 1673、`60-79` 149、`<60` 143、`未评分` 12（非 500） |
+| 站内通知 | `GET /api/alerts/notifications` | 200，`[]`；无既有通知，故未执行“标记已读” |
+| 预警规则 | `POST /api/alerts/rules`（`price_above` `sz.000001` threshold 1）→ `POST /rules/1/test` → `DELETE /rules/1` | 创建 200（`id=1`）；测试 200 `{"triggered":false,"reason":"sz.000001 无实时行情","quote":null}`；删除 200 `{"success":true}` |
+| 通知路由 | `GET /api/notify/routes` | 200，7 条（`alert.triggered`/`review.daily`/`signal.new_bsp`/`signal.new_pattern`/`signal.new_strategy`/`system.data_source_down`/`task.failed`） |
+| 通知渠道 | `GET /api/notify/channels` | 200，6 个；`in_app` configured=true，`wecom_webhook`/`wecom_bot`/`feishu_webhook`/`dingtalk_webhook`/`email` 均为 false |
+| 任务台账 | `GET /api/tasks?limit=5` | 200，`[]` |
+| 结果评估 | `outcome.evaluate_due('2026-12-05')`（进程内） | `{'evaluated': 1977, 'pending': 23, 'failed': []}`（耗时 125.1s）；随后 `SELECT count(*) FROM signal_outcome` = 7837，覆盖 1977 个事件（horizon 行数 1977/1962/1953/1945，全部 `status='ok'`） |
+
+补充事实：
+- 验收开始时 `signal_event` 等新表尚不存在；服务启动后的首轮 `signal_sync` 从既有 `bsp_index`/`pattern_signal`/`strategy_signal`/`monitor` 读取并惰性建表回填，未回算、未联网：`signal_event` 31159 条（bsp 7445、pattern 23555、strategy 148、monitor 11），`signal_sync_state` 四类各 1 行。首次回填不产生通知（`notification=0`、`notify_delivery=0`）。
+- 服务启动时 `ensure_permission_seeds` 因库中已存在 `permission` 行（主键 id 冲突）报 `UniqueViolation`，按设计只记日志并继续启动；admin 登录与权限不受影响（既有种子幂等缺陷，本次未修）。
+- `/rules/{id}/test` 的 `triggered=false` 是因为本机实时行情拉取失败（日志：`拉取 A 股实时行情失败（本轮按空处理）: ConnectionError`），规则创建/删除与权限链路本身返回 200。
+
+**未验收（需人工，以下三项未执行、不作“通过”结论）：**
+1. 运行中的同步循环在 2 分钟内把实时新增的 BSP 判为新信号（需真实增量写入）。
+2. 真实企业微信群机器人 / 应用消息投递。
+3. 15:35 自动灌数子进程（`KL_INGEST_AT`，需交易时段与网络）。

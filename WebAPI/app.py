@@ -12,27 +12,35 @@ from typing import Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import meta_sync
+from . import meta_sync, system_store
+from .alerts import alert_engine
 from .routers import (
     agent,
     alerts,
     bsp,
     chan_config,
     monitor,
+    notify,
     pattern,
     performance,
     qa,
     screener,
+    signals,
     stocks,
     strategy,
     system,
+    tasks,
     watchlist,
     wecom,
 )
+from .signals import sync as signal_sync
+from .tasks import task_manager
+from .tasks.eod import _seconds_until
 
 log = logging.getLogger("meta_sync_scheduler")
 bsp_log = logging.getLogger("bsp_scheduler")
 strategy_log = logging.getLogger("strategy_scheduler")
+quote_log = logging.getLogger("alerts.scheduler")
 
 # 到期检查间隔（秒）：默认 3600（小时级），可用环境变量覆盖（可测试性）
 META_SYNC_INTERVAL_SECONDS = int(os.environ.get("META_SYNC_INTERVAL_SECONDS", "3600"))
@@ -117,22 +125,6 @@ async def _bsp_tick_loop() -> None:
             bsp_log.exception("bsp catch_up tick failed")
 
 
-def _seconds_until(hhmm: str) -> float:
-    """距下一次 hh:mm（本地时间）的秒数。"""
-    import datetime as _dt
-
-    now = _dt.datetime.now()
-    try:
-        hour, minute = (int(x) for x in hhmm.split(":"))
-        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    except ValueError:
-        bsp_log.warning("BSP_EOD_AT=%r 非法，回退 16:30", hhmm)
-        target = now.replace(hour=16, minute=30, second=0, microsecond=0)
-    if target <= now:
-        target += _dt.timedelta(days=1)
-    return (target - now).total_seconds()
-
-
 async def _bsp_eod_loop() -> None:
     """日终流水线（bsp-page-change 3.7）：每日 BSP_EOD_AT 扫描当日有新增 K 线的股票补算。
 
@@ -206,8 +198,42 @@ async def _strategy_eod_loop() -> None:
             strategy_log.exception("strategy eod scan failed")
 
 
+async def _alert_quote_loop() -> None:
+    """盘中行情规则调度（design §7）：交易时段内每 ALERT_QUOTE_SECONDS 评估一次。
+
+    与信号同步循环同形：``asyncio.to_thread`` 执行阻塞 IO，单轮异常只记日志、
+    不退出循环；非交易时段直接跳过（不读行情）。关停时由 lifespan 取消。
+    """
+    quote_log.info(
+        "alert quote loop started, interval=%ss", alert_engine.ALERT_QUOTE_SECONDS
+    )
+    while True:
+        await asyncio.sleep(alert_engine.ALERT_QUOTE_SECONDS)
+        try:
+            if not alert_engine.in_trading_hours():
+                continue
+            result = await asyncio.to_thread(alert_engine.run_quote_rules)
+            if result.get("triggered"):
+                quote_log.info(
+                    "alert quote tick: evaluated=%s triggered=%s",
+                    result.get("evaluated"),
+                    len(result["triggered"]),
+                )
+        except asyncio.CancelledError:
+            quote_log.info("alert quote loop cancelled")
+            raise
+        except Exception:
+            quote_log.exception("alert quote tick failed")
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # 权限码种子：启动时补齐信号/预警/选股等新权限与默认角色授权（幂等）。
+    # 失败只记日志，不阻断服务启动（PG 不可用时 ensure 自身也已降级返回）。
+    try:
+        await asyncio.to_thread(system_store.ensure_permission_seeds)
+    except Exception:
+        log.exception("权限种子初始化失败，服务继续启动")
     tasks = [asyncio.create_task(_meta_sync_scheduler())]
     if BSP_CATCHUP_ENABLED:
         tasks.append(asyncio.create_task(_bsp_tick_loop()))
@@ -219,6 +245,32 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(_strategy_eod_loop()))
     else:
         strategy_log.info("strategy scan scheduler disabled (STRATEGY_SCAN_ENABLED=0)")
+    # 任务管理器（design D13）：清理遗留 running 行并启动队列消费协程；
+    # 路由器通过 app.state.task_manager 也能取到同一实例。
+    try:
+        await task_manager.start()
+    except Exception:
+        log.exception("任务管理器启动失败，其余服务继续")
+    app.state.task_manager = task_manager
+    # 信号同步循环（design D2 / D13）：SIGNAL_SYNC_ENABLED=0 时关闭（回滚手段）。
+    if signal_sync.SIGNAL_SYNC_ENABLED:
+        tasks.append(asyncio.create_task(signal_sync.sync_loop()))
+    else:
+        log.info("signal sync scheduler disabled (SIGNAL_SYNC_ENABLED=0)")
+    # 盘中行情规则调度：只在交易时段评估，ALERT_QUOTE_ENABLED=0 时关闭。
+    if alert_engine.ALERT_QUOTE_ENABLED:
+        tasks.append(asyncio.create_task(_alert_quote_loop()))
+    else:
+        quote_log.info("alert quote scheduler disabled (ALERT_QUOTE_ENABLED=0)")
+    # 日终链路（design D13 / Task 12）：自动灌数 → 信号同步 → 结果评估 → 日终预警。
+    # EOD_CHAIN_ENABLED=0 关闭（回滚手段）；依赖 task_manager 已启动。
+    eod_log = logging.getLogger("eod.chain")
+    from .tasks import eod as eod_chain
+
+    if eod_chain.EOD_CHAIN_ENABLED:
+        tasks.append(asyncio.create_task(eod_chain.eod_loop()))
+    else:
+        eod_log.info("日终链路未启用 (EOD_CHAIN_ENABLED=0)")
     # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
     # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
     bot = None
@@ -269,6 +321,10 @@ async def _lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        try:
+            await task_manager.stop()
+        except Exception:
+            log.exception("任务管理器停止失败")
 
 
 app = FastAPI(
@@ -280,6 +336,7 @@ app = FastAPI(
 
 # lifespan 未运行（如直接挂载/单测）时的安全默认；正式启动由 _lifespan 覆盖。
 app.state.wecom_bot = None
+app.state.task_manager = None
 
 # ---- CORS 中间件 ----
 # 5174 = Vite 在 5173 被占时的自动换端口（本地开发便利）
@@ -313,7 +370,10 @@ app.include_router(monitor.router)
 app.include_router(strategy.router)
 app.include_router(performance.router)
 app.include_router(screener.router)
+app.include_router(signals.router)
 app.include_router(alerts.router)
+app.include_router(notify.router)
+app.include_router(tasks.router)
 app.include_router(system.router)
 app.include_router(qa.router)
 app.include_router(chan_config.router)

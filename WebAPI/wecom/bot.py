@@ -45,6 +45,7 @@
 """
 
 import asyncio
+import concurrent.futures
 import dataclasses
 import logging
 import os
@@ -177,6 +178,9 @@ class WeComBot:
         self._started = False
         self._handlers_registered = False
         self._task: Optional[asyncio.Task] = None
+        # 拥有 SDK 客户端的事件循环（start() 时记录）；主动消息必须回到
+        # 这个 loop 上执行，跨 loop 使用 WS 传输会失败。
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     # ---- 生命周期 ----
 
@@ -236,6 +240,7 @@ class WeComBot:
         self._register_handlers()
         self._status.state = "connecting"
         self._started = True
+        self._loop = asyncio.get_running_loop()
         self._task = asyncio.create_task(self._run(), name="wecom-bot")
         log.info("企微长连接启动中: bot_id=%s", bot_id)
 
@@ -262,8 +267,40 @@ class WeComBot:
                 except Exception:
                     log.warning("企微后台任务退出异常", exc_info=True)
             self._started = False
+            self._loop = None
             self._status.state = "offline"
             log.info("企微长连接已停止")
+
+    # ---- 主动消息（同步、loop 亲和） ----
+
+    def send_text(self, chat_id: str, content: str, timeout: float = 15.0) -> None:
+        """同步发送单聊文本，投递回 bot 自己的事件循环执行。
+
+        供通知层等同步调用方使用：``asyncio.run_coroutine_threadsafe`` 把
+        ``client.send_message`` 调度到 ``start()`` 记录的 loop（SDK 的 WS
+        传输不是跨 loop 安全的）。未启动/loop 已停止抛 ``RuntimeError``，
+        ``chat_id`` 为空抛 ``ValueError``；超时取消 future 并抛 ``TimeoutError``。
+        """
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("wecom bot not started")
+        chat_id = str(chat_id or "").strip()
+        if not chat_id:
+            raise ValueError("chat_id is empty")
+        client = self._client
+        if client is None:
+            raise RuntimeError("wecom bot not started")
+        future = asyncio.run_coroutine_threadsafe(
+            client.send_message(
+                chat_id, {"msgtype": "text", "text": {"content": content}}
+            ),
+            loop,
+        )
+        try:
+            future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise
 
     # ---- 状态 ----
 

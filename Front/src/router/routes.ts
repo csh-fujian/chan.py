@@ -66,10 +66,16 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: '选股', perm: 'menu:screener', navKey: 'screener' },
       },
       {
+        path: 'signals',
+        name: 'signals',
+        component: () => import('@/views/signals/SignalsView.vue'),
+        meta: { title: '信号中心', perm: 'menu:signals', navKey: 'signals' },
+      },
+      {
         path: 'alerts',
         name: 'alerts',
         component: () => import('@/views/alerts/AlertsView.vue'),
-        meta: { title: '预警', perm: 'menu:alerts', navKey: 'alerts' },
+        meta: { title: '预警中心', perm: 'menu:alerts', navKey: 'alerts' },
       },
       {
         path: 'system',

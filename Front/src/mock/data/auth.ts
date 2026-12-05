@@ -16,7 +16,7 @@ export const mockUsers: MockUser[] = [
     status: 'active',
     perms: [
       'menu:kline', 'menu:watchlist', 'menu:bsp', 'menu:strategy', 'menu:monitor',
-      'menu:performance', 'menu:screener', 'menu:alerts', 'menu:system',
+      'menu:performance', 'menu:screener', 'menu:signals', 'menu:alerts', 'menu:system',
       'manage',
     ],
   },
@@ -29,7 +29,7 @@ export const mockUsers: MockUser[] = [
     status: 'active',
     perms: [
       'menu:kline', 'menu:watchlist', 'menu:bsp', 'menu:strategy', 'menu:monitor',
-      'menu:performance', 'menu:screener', 'menu:alerts',
+      'menu:performance', 'menu:screener', 'menu:signals', 'menu:alerts',
     ],
   },
   {

@@ -16,14 +16,19 @@ PG 连接失败直接 503、不做内存回退（对齐 llm_store）。
 """
 
 import logging
+import re
 from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import HTTPException
+from psycopg2 import errors
 
 from .config import PG_DSN
 
 log = logging.getLogger("system_store")
+
+# id 列默认值形如 ``nextval('public.permission_id_seq'::regclass)``。
+_NEXTVAL_RE = re.compile(r"^nextval\('(?P<name>.+)'::regclass\)$", re.DOTALL)
 
 
 def _get_pg_conn():
@@ -373,6 +378,40 @@ def list_role_users(role_id: int) -> list[dict]:
         conn.close()
 
 
+# ---- 通知接收者解析（notify 路由 min_role，viewer < trader < admin） ----
+
+# 角色等级；is_admin=TRUE 的角色一律按最高级处理（不依赖 code 恰为 admin）。
+_ROLE_RANK = {"viewer": 1, "trader": 2, "admin": 3}
+
+
+def list_user_ids_with_min_role(min_role: str) -> list[int]:
+    """角色不低于 min_role 的启用用户 id（升序）；未知角色按 viewer 处理。
+
+    升级判定：``role.is_admin`` 为真 → 3；否则按 ``role.code`` 查表，
+    查不到视为 0（自定义角色不参与广播，除非 is_admin）。停用用户不返回。
+    """
+    rank = _ROLE_RANK.get((min_role or "viewer").strip().lower(), 1)
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT u.id, r.code, r.is_admin
+                   FROM app_user u JOIN role r ON u.role_id = r.id
+                   WHERE u.enabled = TRUE
+                   ORDER BY u.id"""
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    result: list[int] = []
+    for user_id, role_code, is_admin in rows:
+        level = 3 if is_admin else _ROLE_RANK.get((role_code or "").strip().lower(), 0)
+        if level >= rank:
+            result.append(user_id)
+    return result
+
+
 # ---- 角色-用户绑定（design D2 PUT /roles/{id}/users，覆盖式单角色语义） ----
 
 def bind_role_users(role_id: int, user_ids: list[int]) -> None:
@@ -526,6 +565,147 @@ def delete_role(role_id: int) -> None:
                 )
 
             cur.execute("DELETE FROM role WHERE id = %s", (role_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ---- 权限种子（信号平台 Phase 0/1） ----
+
+# (code, name, type)：type 与 init.sql 既有行一致（menu / button）
+SEED_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
+    ("menu:signals", "信号中心", "menu"),
+    ("menu:alerts", "预警中心", "menu"),
+    ("menu:screener", "选股", "menu"),
+    ("menu:portfolio", "持仓", "menu"),
+    ("menu:review", "大盘复盘", "menu"),
+    ("menu:data", "数据中心", "menu"),
+    ("notify:manage", "通知路由管理", "button"),
+    ("alert:manage", "预警管理", "button"),
+    ("portfolio:manage", "持仓管理", "button"),
+)
+
+# 默认角色授权（按 role.code）。admin 由 role.is_admin 全量放行，无需授权行。
+SEED_ROLE_GRANTS: dict[str, tuple[str, ...]] = {
+    "viewer": ("menu:signals", "menu:review", "menu:data"),
+    "trader": (
+        "menu:signals",
+        "menu:alerts",
+        "menu:screener",
+        "menu:portfolio",
+        "menu:review",
+        "menu:data",
+        "alert:manage",
+        "portfolio:manage",
+    ),
+}
+
+
+def _default_sequence(cur, table: str) -> Optional[str]:
+    """解析 id 列默认值实际引用的序列名。
+
+    ``pg_get_serial_sequence`` 只看 OWNED BY 归属；若历史数据把归属挂到另一个
+    序列（真实库出现过 ``..._id_seq`` 与默认值 ``..._id_seq1`` 分叉），它会指错
+    序列。因此优先解析 ``information_schema.columns.column_default`` 里的
+    ``nextval('...'::regclass)``；解析失败才回退 ``pg_get_serial_sequence``。
+    """
+    cur.execute(
+        """SELECT column_default FROM information_schema.columns
+           WHERE table_schema = current_schema()
+             AND table_name = %s AND column_name = 'id'""",
+        (table,),
+    )
+    row = cur.fetchone()
+    default = str(row[0]) if row and row[0] else ""
+    match = _NEXTVAL_RE.match(default)
+    if match:
+        # regclass 文本里单引号转义成两个单引号
+        return match.group("name").replace("''", "'")
+
+    cur.execute("SELECT pg_get_serial_sequence(%s, 'id')", (table,))
+    row = cur.fetchone()
+    return row[0] if row and row[0] else None
+
+
+def _resync_sequence(cur, table: str) -> None:
+    """把 id 列默认序列推到 MAX(id)+1（下一次 nextval 不再撞已有主键）。"""
+    sequence = _default_sequence(cur, table)
+    if not sequence:
+        return
+    # 序列名作为 regclass 参数传入（不拼接 SQL，避免标识符注入）。
+    cur.execute(
+        f"SELECT setval(%s::regclass, "
+        f"GREATEST(COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, 1), false)",
+        (sequence,),
+    )
+
+
+def _seed_insert(cur, table: str, statement: str, params) -> None:
+    """执行一条种子 INSERT；id 主键冲突时重新对齐序列并重试一次。
+
+    唯一冲突会中止 PostgreSQL 事务，所以每条语句包在 SAVEPOINT 里：只有
+    ``<table>_pkey`` 冲突才回滚保存点、重新校准序列后重试（最多 2 次）；
+    其它唯一约束冲突保持原行为向上抛出。
+    """
+    for attempt in range(2):
+        cur.execute("SAVEPOINT permission_seed")
+        try:
+            cur.execute(statement, params)
+        except errors.UniqueViolation as e:
+            cur.execute("ROLLBACK TO SAVEPOINT permission_seed")
+            cur.execute("RELEASE SAVEPOINT permission_seed")
+            constraint = getattr(getattr(e, "diag", None), "constraint_name", "") or ""
+            if attempt or constraint != f"{table}_pkey":
+                raise
+            _resync_sequence(cur, table)
+            continue
+        cur.execute("RELEASE SAVEPOINT permission_seed")
+        return
+
+
+def ensure_permission_seeds() -> None:
+    """补齐信号平台权限码与默认角色授权（幂等；PG 不可用直接返回）。
+
+    只插入缺失的 permission 行，再为已存在的角色补齐授权；不删除任何既有
+    授权，也不创建角色。
+
+    历史导入脚本可能以显式 id 写入 permission/role_permission，而表自增序列
+    仍停在 1；此时种子 INSERT 会主键冲突并整体回滚。因此先按**列默认值实际
+    引用的序列**（而非 OWNED BY 归属）重新对齐两个序列，再执行幂等插入；
+    插入时若仍撞 id 主键，则再校准一次并重试。
+    """
+    try:
+        conn = _get_pg_conn()
+    except HTTPException as e:
+        log.warning("PG 不可用，跳过权限种子: %s", e.detail)
+        return
+
+    try:
+        with conn.cursor() as cur:
+            for table in ("permission", "role_permission"):
+                _resync_sequence(cur, table)
+            for code, name, ptype in SEED_PERMISSIONS:
+                _seed_insert(
+                    cur,
+                    "permission",
+                    """INSERT INTO permission (code, name, type)
+                       SELECT %s, %s, %s
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM permission WHERE code = %s
+                       )""",
+                    (code, name, ptype, code),
+                )
+            for role_code, codes in SEED_ROLE_GRANTS.items():
+                _seed_insert(
+                    cur,
+                    "role_permission",
+                    """INSERT INTO role_permission (role_id, permission_id)
+                       SELECT r.id, p.id FROM role r
+                       CROSS JOIN permission p
+                       WHERE r.code = %s AND p.code = ANY(%s)
+                       ON CONFLICT (role_id, permission_id) DO NOTHING""",
+                    (role_code, list(codes)),
+                )
         conn.commit()
     finally:
         conn.close()

@@ -1,0 +1,321 @@
+"""日终链路：自动灌数 → 信号同步 → 结果评估 → 日终预警（design D13）。
+
+两段定时（本机本地时间，与 ``app._seconds_until`` / ``push_scheduler`` 同口径）：
+
+1. ``KL_INGEST_AT``（默认 15:35）：灌当日日线。**默认自动灌数**（R17 不要求用户
+   准备配置文件）：从 DuckDB 现有 K 线读出全部 ``K_DAY/QFQ`` 代码，生成临时配置
+   交给 ``Data/download_kl.py``，``finally`` 删除。配置了 ``KL_INGEST_CONFIG``
+   时以该文件覆盖自动生成逻辑（直接作为 ``--config``）。
+2. ``EOD_POST_AT``（默认 17:00）：先看日线水位，当日无日线则建一条 ``eod_post``
+   run 并置 ``skipped``，不跑后续；否则顺序执行 ``signal_sync`` → ``outcome_eval``
+   → ``alert_eod``。任一步失败只记日志 + 发 ``task.failed`` 通知，不中断后续。
+
+灌数脚本是独立子进程（BaoStock 会话/限频在脚本内），同步步骤用
+``task_manager.record`` 落 ``task_run`` 台账；整段在 ``asyncio.to_thread`` 中执行，
+不阻塞事件循环。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from ..alerts import alert_engine
+from ..notify import notifier
+from ..signals import kl_reader, outcome, sync
+from . import task_manager, task_store
+
+log = logging.getLogger("eod.chain")
+
+# 仓库根：脚本以相对路径 ``Data/download_kl.py`` 运行，cwd 必须是这里。
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# ---- 环境变量（默认值见 brief；模块级常量便于测试替换）----
+KL_INGEST_AT = os.environ.get("KL_INGEST_AT", "15:35")
+EOD_POST_AT = os.environ.get("EOD_POST_AT", "17:00")
+KL_INGEST_TIMEOUT_SECONDS = int(os.environ.get("KL_INGEST_TIMEOUT_SECONDS", "1800"))
+KL_INGEST_CONFIG = os.environ.get("KL_INGEST_CONFIG", "")
+# EOD_CHAIN_ENABLED=0 关闭整条日终链路（回滚手段：关调度即可）；
+# 兼容 0/false/off/no（大小写不敏感）。
+EOD_CHAIN_ENABLED = os.environ.get("EOD_CHAIN_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "off",
+    "no",
+)
+
+# 灌数临时配置的限频/会话参数：与 Data/ingest_config.example.json 及
+# download_kl 默认值保持同一口径（脚本读不到的值会回退到自身默认）。
+POLL_INTERVAL_SECONDS = 60
+TRADING_SESSIONS = [["09:30", "11:30"], ["13:00", "15:00"]]
+REQUEST_INTERVAL_SECONDS = 0.5
+RETRY_ATTEMPTS = 3
+MAX_CONSECUTIVE_FAILURES = 10
+
+# 后链顺序（单步失败不中断）；每步显式接收当日日期，避免跨零点时用错日期。
+# signal_sync 与常驻同步循环同口径：写入后必须分发新事件（通知 + 预警匹配），
+# 否则日终首次发现的信号只会落库、不会通知。
+def _run_signal_sync() -> dict:
+    result = sync.sync_once()
+    sync.dispatch_new_events(result.get("new") or [])
+    return result
+
+
+POST_STEPS = (
+    ("signal_sync", lambda today: _run_signal_sync()),
+    ("outcome_eval", lambda today: outcome.evaluate_due(today)),
+    ("alert_eod", lambda today: alert_engine.run_eod()),
+)
+
+
+# ---------------------------------------------------------------- 时间
+
+
+def _seconds_until(hhmm: str) -> float:
+    """距下一次 hh:mm（本地时间）的秒数；非法时点回退 16:30。"""
+    now = datetime.now()
+    try:
+        hour, minute = (int(x) for x in str(hhmm).split(":"))
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except ValueError:
+        log.warning("时间 %r 非法，回退 16:30", hhmm)
+        target = now.replace(hour=16, minute=30, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()
+
+
+# ---------------------------------------------------------------- 灌数
+
+
+def _db_path() -> str:
+    """DuckDB 路径（与信号读取共用 WebAPI.config，测试可替换）。"""
+    from ..config import DUCKDB_PATH
+
+    return DUCKDB_PATH or ""
+
+
+def _list_daily_codes() -> list[str] | dict:
+    """库内已有 ``K_DAY/QFQ`` 的代码（去重升序）。
+
+    库缺失/不可读/无匹配行时返回 ``{"skipped": ...}``：让 ``task_manager``
+    把本次运行记为 skipped，而不是看起来成功的空跑。
+    """
+    db_path = _db_path()
+    if not db_path or not os.path.exists(db_path):
+        log.warning(
+            "kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path
+        )
+        return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
+
+    conn = None
+    try:
+        import duckdb
+
+        conn = duckdb.connect(db_path, read_only=True)
+        rows = conn.execute(
+            "SELECT DISTINCT code FROM kline "
+            "WHERE kl_type = 'K_DAY' AND autype = 'QFQ' ORDER BY code"
+        ).fetchall()
+    except Exception as e:
+        log.warning("读取灌数标的失败（按空处理）: %s", type(e).__name__)
+        rows = []
+    finally:
+        if conn is not None:
+            conn.close()
+
+    codes = [str(row[0]) for row in rows if row and row[0]]
+    if not codes:
+        log.warning(
+            "kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path
+        )
+        return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
+    return codes
+
+
+def _build_ingest_config(codes: list[str], db_path: str) -> dict:
+    """生成 ``Data/download_kl.py --config`` 兼容的配置（schema 同例配置）。"""
+    return {
+        "db_path": db_path,
+        "begin": None,
+        "end": None,
+        "full": False,
+        "chunk_days": None,
+        "check_gaps": False,
+        "poll_interval_seconds": POLL_INTERVAL_SECONDS,
+        "trading_sessions": TRADING_SESSIONS,
+        "request_interval_seconds": REQUEST_INTERVAL_SECONDS,
+        "retry_attempts": RETRY_ATTEMPTS,
+        "max_consecutive_failures": MAX_CONSECUTIVE_FAILURES,
+        "defaults": {"autype": "QFQ"},
+        "stocks": [
+            {"code": code, "kl_types": ["K_DAY"], "autypes": ["QFQ"]}
+            for code in codes
+        ],
+    }
+
+
+def _ingest_env() -> dict[str, str]:
+    """子进程环境：继承当前环境，并把仓库根放进 PYTHONPATH（已存在则不重复）。
+
+    ``Data/download_kl.py`` 以文件方式运行，sys.path[0] 是 ``<repo>/Data``，
+    不补 PYTHONPATH 时 import 不到 ``ChanAnalyse``。顺带固定子进程 stdio 编码，
+    避免 Windows 管道下中文日志乱码。
+    """
+    env = dict(os.environ)
+    repo = str(REPO_ROOT)
+    inherited = os.environ.get("PYTHONPATH", "")
+    parts = [part for part in inherited.split(os.pathsep) if part]
+    if repo not in parts:
+        parts.insert(0, repo)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _decode_tail(value) -> str:
+    if not value:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")[-2000:]
+    return str(value)[-2000:]
+
+
+def _run_ingest_script(config_path: str) -> dict:
+    """以子进程跑灌数脚本；非零退出/超时转 RuntimeError（带输出尾部）。"""
+    cmd = [sys.executable, "Data/download_kl.py", "--config", config_path]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=KL_INGEST_TIMEOUT_SECONDS,
+            env=_ingest_env(),
+        )
+    except subprocess.TimeoutExpired as e:
+        tail = _decode_tail(e.stderr) or _decode_tail(e.stdout)
+        raise RuntimeError(
+            "灌数脚本超时（%ss）: %s%s"
+            % (KL_INGEST_TIMEOUT_SECONDS, config_path, (": " + tail) if tail else "")
+        ) from e
+
+    result = {
+        "returncode": proc.returncode,
+        "stdout_tail": (proc.stdout or "")[-2000:],
+        "stderr_tail": (proc.stderr or "")[-2000:],
+    }
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "灌数脚本退出码 %s: %s"
+            % (proc.returncode, result["stderr_tail"] or result["stdout_tail"])
+        )
+    return result
+
+
+def run_kl_ingest(run_id: int) -> dict:
+    """灌当日日线；未配置 KL_INGEST_CONFIG 时用 DuckDB 代码表生成临时配置。"""
+    if KL_INGEST_CONFIG:
+        return _run_ingest_script(KL_INGEST_CONFIG)
+
+    codes = _list_daily_codes()
+    if isinstance(codes, dict):
+        return codes
+    if not codes:
+        return {"skipped": "无可灌数标的"}
+
+    config = _build_ingest_config(codes, _db_path())
+    fd, path = tempfile.mkstemp(prefix="kl_ingest_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False)
+        log.info("自动灌数：%d 个标的，临时配置 %s", len(codes), path)
+        return _run_ingest_script(path)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- 水位 / 后链
+
+
+def has_today_daily_bar(today: str) -> bool:
+    """当日日线是否已入库（``today`` 为 ``YYYY-MM-DD``）。"""
+    return kl_reader.latest_daily_bar_date() == today
+
+
+def _mark_post_skipped(reason: str) -> None:
+    """记一条 skipped 的 eod_post run（params 与 error 各带原因，便于排查）。"""
+    payload = {"skipped": reason}
+    try:
+        run_id = task_store.create_run("eod_post", payload)
+        if run_id is not None:
+            task_store.finish_run(
+                run_id, "skipped", json.dumps(payload, ensure_ascii=False)
+            )
+    except Exception:
+        log.exception("写入 eod_post skipped 记录失败")
+
+
+def _notify_failure(kind: str, error: BaseException) -> None:
+    """任务失败通知（无 owner：按 task.failed 路由广播）；通知自身失败只记日志。"""
+    try:
+        notifier.notify(
+            notifier.Message(
+                event_type="task.failed",
+                title="后台任务失败：%s" % kind,
+                body=str(error),
+                context={"kind": kind, "error": str(error)},
+            )
+        )
+    except Exception:
+        log.exception("任务失败通知发送失败: %s", kind)
+
+
+def run_post_chain(today: str) -> None:
+    """日终后链：无当日日线则记 skipped；否则顺序执行且单步失败不中断。"""
+    if not has_today_daily_bar(today):
+        log.warning("当日（%s）无日线，跳过信号同步/结果评估/日终预警", today)
+        _mark_post_skipped("当日无日线")
+        return
+
+    for kind, fn in POST_STEPS:
+        try:
+            task_manager.record(
+                kind, lambda run_id, _fn=fn, _today=today: _fn(_today)
+            )
+        except Exception as e:
+            log.exception("日终链路步骤失败: %s", kind)
+            _notify_failure(kind, e)
+
+
+# ---------------------------------------------------------------- 循环
+
+
+async def eod_loop() -> None:
+    """每日两段定时；关停时由 lifespan 取消（CancelledError 自然退出）。"""
+    while True:
+        await asyncio.sleep(_seconds_until(KL_INGEST_AT))
+        try:
+            await asyncio.to_thread(task_manager.record, "kl_ingest", run_kl_ingest)
+        except Exception as e:
+            log.exception("日终链路步骤失败: kl_ingest")
+            _notify_failure("kl_ingest", e)
+
+        await asyncio.sleep(_seconds_until(EOD_POST_AT))
+        try:
+            await asyncio.to_thread(run_post_chain, date.today().isoformat())
+        except Exception:
+            # 链内单步已隔离；这里只兜住意外，避免整条定时循环退出。
+            log.exception("日终后链意外失败")

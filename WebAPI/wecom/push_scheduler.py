@@ -29,6 +29,7 @@ from typing import Optional
 from .push_store import already_ok_today, append_log, list_tasks, mark_task_run
 from .pushers import RENDERERS
 from .pushers.webhook import send_markdown
+from ..notify import route_store
 
 log = logging.getLogger("wecom.push")
 
@@ -220,7 +221,7 @@ def _write_push_log(
     status: str,
     detail: Optional[str],
 ) -> None:
-    """写 push_log；写失败只告警（调度/发送结果不因日志失败而丢）。"""
+    """写 push_log，并同步记一条统一投递台账（两者失败都只告警）。"""
     task_id = task.get("id")
     if task_id is None:
         return
@@ -228,6 +229,23 @@ def _write_push_log(
         append_log(task_id, day, content, status, detail)
     except Exception as e:
         log.warning("写推送日志失败 task=%s status=%s: %s", task.get("key"), status, e)
+    # 定时摘要也进通知中心投递记录（design D4）：台账失败绝不能影响推送本身。
+    try:
+        route_store.record_delivery(
+            event_type="push." + str(task.get("key") or ""),
+            task_id=task_id,
+            channel=str(task.get("target") or ""),
+            target="",
+            status=status,
+            error=detail or None,
+        )
+    except Exception as e:
+        log.warning(
+            "写投递台账失败 task=%s status=%s: %s",
+            task.get("key"),
+            status,
+            type(e).__name__,
+        )
 
 
 def _skip(task: dict, day: date, reason: str) -> dict[str, str]:

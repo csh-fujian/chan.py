@@ -450,3 +450,185 @@ BEGIN
     END IF;
 END
 $$;
+
+-- 2026-12-06 task_run：任务运行台账（TaskManager，design D13；与
+-- WebAPI/tasks/task_store.py 的惰性 DDL 等价）
+CREATE TABLE IF NOT EXISTS task_run (
+    id          SERIAL PRIMARY KEY,
+    kind        VARCHAR,
+    status      VARCHAR,
+    progress    INT DEFAULT 0,
+    params      JSONB DEFAULT '{}',
+    error       TEXT,
+    started_at  TIMESTAMPTZ,
+    ended_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_task_run_kind_started
+    ON task_run (kind, started_at DESC);
+
+
+-- 2026-12-06 notify：通知路由与投递日志（Task 5；与
+-- WebAPI/notify/route_store.py 的惰性 DDL 等价）
+CREATE TABLE IF NOT EXISTS notify_route (
+    event_type VARCHAR PRIMARY KEY,
+    channels   JSONB NOT NULL DEFAULT '[]',
+    min_role   VARCHAR NOT NULL DEFAULT 'viewer',
+    enabled    BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS notify_delivery (
+    id         SERIAL PRIMARY KEY,
+    event_type VARCHAR,
+    event_key  VARCHAR,
+    task_id    INT,
+    channel    VARCHAR,
+    target     VARCHAR,
+    status     VARCHAR,
+    attempts   INT DEFAULT 1,
+    error      TEXT,
+    latency_ms INT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notify_delivery_created
+    ON notify_delivery (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_notify_delivery_channel_status
+    ON notify_delivery (channel, status);
+
+INSERT INTO notify_route (event_type, channels, min_role, enabled)
+SELECT v.event_type, v.channels, v.min_role, TRUE
+FROM (VALUES
+    ('signal.new_bsp', '["in_app"]'::jsonb, 'viewer'),
+    ('signal.new_pattern', '["in_app"]'::jsonb, 'viewer'),
+    ('signal.new_strategy', '["in_app"]'::jsonb, 'viewer'),
+    ('alert.triggered', '["in_app", "wecom_bot"]'::jsonb, 'viewer'),
+    ('task.failed', '["in_app"]'::jsonb, 'trader'),
+    ('review.daily', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('system.data_source_down', '["in_app", "wecom_webhook"]'::jsonb, 'viewer')
+) AS v(event_type, channels, min_role)
+WHERE NOT EXISTS (
+    SELECT 1 FROM notify_route r WHERE r.event_type = v.event_type
+);
+
+-- 2026-12-06 信号中心 phase 1：统一信号台账（design D2/D13）。
+-- 各引擎产出由 WebAPI 进程内同步循环只读适配进本表；backfilled=true 为
+-- 首次启动的存量回填，不触发站内通知或外部推送。dedup_key 唯一，
+-- 再次出现只更新 last_seen_at/payload/grade_score。
+CREATE TABLE IF NOT EXISTS signal_event (
+    id            SERIAL PRIMARY KEY,
+    kind          VARCHAR NOT NULL,
+    market        VARCHAR NOT NULL DEFAULT 'cn',
+    code          VARCHAR NOT NULL,
+    kl_type       VARCHAR NOT NULL DEFAULT '',
+    type          VARCHAR NOT NULL,
+    direction     VARCHAR NOT NULL DEFAULT 'neutral',
+    time_key      VARCHAR NOT NULL,
+    dedup_key     VARCHAR NOT NULL UNIQUE,
+    grade_score   DOUBLE PRECISION,
+    payload       JSONB NOT NULL DEFAULT '{}',
+    source_ref    VARCHAR NOT NULL DEFAULT '',
+    status        VARCHAR NOT NULL DEFAULT 'active',
+    backfilled    BOOLEAN NOT NULL DEFAULT FALSE,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    closed_at     TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_signal_event_kind_status
+    ON signal_event (kind, status, first_seen_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_signal_event_code_kl
+    ON signal_event (code, kl_type);
+
+-- 每类来源的首次回填水位（R13）：有行 = 该类已完成回填，后续新键才算新信号。
+-- 适配器读取失败不得写入状态行，否则历史信号会被当成新信号推送。
+CREATE TABLE IF NOT EXISTS signal_sync_state (
+    kind          VARCHAR PRIMARY KEY,
+    backfilled_at TIMESTAMPTZ NOT NULL
+);
+
+-- 2026-12-06 信号中心 phase 1：T+N 结果（design D5 / §7）。
+-- 每个事件每个周期至多一行；status='unfillable' 表示入场日一字板无法成交，
+-- 收益类字段为空。评估调度见 WebAPI/signals/outcome.py。
+CREATE TABLE IF NOT EXISTS signal_outcome (
+    id                   SERIAL PRIMARY KEY,
+    signal_event_id      INTEGER NOT NULL,
+    horizon              INTEGER NOT NULL,
+    entry_date           VARCHAR NOT NULL,
+    entry_price          DOUBLE PRECISION,
+    eval_date            VARCHAR,
+    return_pct           DOUBLE PRECISION,
+    benchmark_code       VARCHAR NOT NULL DEFAULT 'sh.000001',
+    benchmark_return_pct DOUBLE PRECISION,
+    excess_pct           DOUBLE PRECISION,
+    direction_correct    BOOLEAN,
+    max_favorable_pct    DOUBLE PRECISION,
+    max_adverse_pct      DOUBLE PRECISION,
+    hit_stop             BOOLEAN,
+    hit_target           BOOLEAN,
+    first_hit            VARCHAR,
+    status               VARCHAR NOT NULL DEFAULT 'ok',
+    UNIQUE (signal_event_id, horizon)
+);
+
+-- 2026-12-06 预警中心 phase 1：规则 / 触发 / 站内通知（design §7）。
+-- condition 由 rule_type + params 生成中文说明；codes 为空时回退为 [code]。
+-- alert_trigger.dedup_key 唯一：重复触发不写行、不累加 trigger_count。
+CREATE TABLE IF NOT EXISTS alert_rule (
+    id                    SERIAL PRIMARY KEY,
+    name                  VARCHAR NOT NULL DEFAULT '',
+    owner_user_id         INTEGER NOT NULL,
+    market                VARCHAR NOT NULL DEFAULT 'cn',
+    code                  VARCHAR NOT NULL DEFAULT '',
+    codes                 JSONB NOT NULL DEFAULT '[]',
+    kl_type               VARCHAR NOT NULL DEFAULT 'K_DAY',
+    rule_type             VARCHAR NOT NULL,
+    params                JSONB NOT NULL DEFAULT '{}',
+    condition             VARCHAR NOT NULL DEFAULT '',
+    enabled               BOOLEAN NOT NULL DEFAULT TRUE,
+    cooldown_minutes      INTEGER NOT NULL DEFAULT 240,
+    max_triggers_per_day  INTEGER NOT NULL DEFAULT 3,
+    notify_level          VARCHAR NOT NULL DEFAULT '',
+    trigger_count         INTEGER NOT NULL DEFAULT 0,
+    last_triggered_at     TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_rule_owner
+    ON alert_rule (owner_user_id, enabled);
+
+CREATE INDEX IF NOT EXISTS idx_alert_rule_type
+    ON alert_rule (rule_type, enabled);
+
+CREATE TABLE IF NOT EXISTS alert_trigger (
+    id            SERIAL PRIMARY KEY,
+    rule_id       INTEGER NOT NULL,
+    code          VARCHAR NOT NULL DEFAULT '',
+    triggered_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    snapshot      JSONB NOT NULL DEFAULT '{}',
+    message       TEXT NOT NULL DEFAULT '',
+    dedup_key     VARCHAR NOT NULL UNIQUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_trigger_rule
+    ON alert_trigger (rule_id, triggered_at DESC);
+
+CREATE TABLE IF NOT EXISTS notification (
+    id          SERIAL PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    event_type  VARCHAR NOT NULL DEFAULT '',
+    title       VARCHAR NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    ref_type    VARCHAR,
+    ref_id      VARCHAR,
+    read_at     TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notification_user
+    ON notification (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_notification_unread
+    ON notification (user_id) WHERE read_at IS NULL;

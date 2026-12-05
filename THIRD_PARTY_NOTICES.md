@@ -4,7 +4,7 @@
 
 ## 适用范围
 
-本项目的通知渠道（Notification Channel）协议实现，包括飞书（Feishu）、钉钉（DingTalk）与电子邮件（Email）渠道的端口/适配代码，参考并部分移植自 `daily_stock_analysis` 项目。上述渠道代码计划位于 `WebAPI/notify/channels` 目录，将在后续任务中实现；本文件即为覆盖该部分实现及其后续移植所保留的署名与许可声明。
+本项目的通知渠道（Notification Channel）协议实现，包括飞书（Feishu）、钉钉（DingTalk）与电子邮件（Email）渠道的移植/适配代码，参考并部分移植自 `daily_stock_analysis` 项目。上述渠道代码已实现于 `WebAPI/notify/channels` 目录；本文件即为覆盖该部分实现及其后续移植所保留的署名与许可声明。
 
 企业微信（WeCom）相关能力使用本仓库既有的官方 SDK 集成，未移植自 `daily_stock_analysis`，不在本声明范围内。
 
@@ -19,7 +19,7 @@
 - **参考修订**：`43857c4`（`43857c473051c23924d55de2addda637c199646a`）
 - **版权**：Copyright (c) 2026 ZhuLinsen
 - **许可**：MIT License
-- **使用方式**：计划参考 / 部分移植其 `src/notification_sender/` 中 Feishu、DingTalk、Email 发送器的协议细节（签名、消息体格式、限流规则）。
+- **使用方式**：部分移植 / 参考其 `src/notification_sender/` 中 Feishu、DingTalk、Email 发送器的协议细节（签名、消息体格式、限流规则）；对应实现位于 `WebAPI/notify/channels/`。
 
 ```
 MIT License
