@@ -268,3 +268,22 @@ def test_email_send_failure_is_recorded(monkeypatch):
 
     assert result.ok is False
     assert result.error == "smtp failed: OSError"
+
+
+def test_in_app_inserts_notification(pg_conn, monkeypatch):
+    """in_app 渠道写入 ``notification`` 表（依赖 Task 8 的 alert_store）。"""
+    from tests.conftest import use_pg
+    from WebAPI.alerts import alert_store
+    from WebAPI.notify.channels import in_app
+
+    use_pg(monkeypatch, alert_store, pg_conn)
+
+    result = in_app.InAppChannel().send(
+        "5", "标题", "正文", "text", ref_type="alert", ref_id=7
+    )
+
+    assert result.ok is True
+    items = alert_store.list_notifications(5, unread_only=True)
+    assert len(items) == 1
+    assert items[0]["title"] == "标题"
+    assert items[0]["ref_id"] == "7"

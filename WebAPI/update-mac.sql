@@ -256,3 +256,63 @@ CREATE TABLE IF NOT EXISTS signal_outcome (
     status               VARCHAR NOT NULL DEFAULT 'ok',
     UNIQUE (signal_event_id, horizon)
 );
+
+-- 2026-12-06 预警中心 phase 1：规则 / 触发 / 站内通知（design §7）。
+-- condition 由 rule_type + params 生成中文说明；codes 为空时回退为 [code]。
+-- alert_trigger.dedup_key 唯一：重复触发不写行、不累加 trigger_count。
+CREATE TABLE IF NOT EXISTS alert_rule (
+    id                    SERIAL PRIMARY KEY,
+    name                  VARCHAR NOT NULL DEFAULT '',
+    owner_user_id         INTEGER NOT NULL,
+    market                VARCHAR NOT NULL DEFAULT 'cn',
+    code                  VARCHAR NOT NULL DEFAULT '',
+    codes                 JSONB NOT NULL DEFAULT '[]',
+    kl_type               VARCHAR NOT NULL DEFAULT 'K_DAY',
+    rule_type             VARCHAR NOT NULL,
+    params                JSONB NOT NULL DEFAULT '{}',
+    condition             VARCHAR NOT NULL DEFAULT '',
+    enabled               BOOLEAN NOT NULL DEFAULT TRUE,
+    cooldown_minutes      INTEGER NOT NULL DEFAULT 240,
+    max_triggers_per_day  INTEGER NOT NULL DEFAULT 3,
+    notify_level          VARCHAR NOT NULL DEFAULT '',
+    trigger_count         INTEGER NOT NULL DEFAULT 0,
+    last_triggered_at     TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_rule_owner
+    ON alert_rule (owner_user_id, enabled);
+
+CREATE INDEX IF NOT EXISTS idx_alert_rule_type
+    ON alert_rule (rule_type, enabled);
+
+CREATE TABLE IF NOT EXISTS alert_trigger (
+    id            SERIAL PRIMARY KEY,
+    rule_id       INTEGER NOT NULL,
+    code          VARCHAR NOT NULL DEFAULT '',
+    triggered_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    snapshot      JSONB NOT NULL DEFAULT '{}',
+    message       TEXT NOT NULL DEFAULT '',
+    dedup_key     VARCHAR NOT NULL UNIQUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_trigger_rule
+    ON alert_trigger (rule_id, triggered_at DESC);
+
+CREATE TABLE IF NOT EXISTS notification (
+    id          SERIAL PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    event_type  VARCHAR NOT NULL DEFAULT '',
+    title       VARCHAR NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    ref_type    VARCHAR,
+    ref_id      VARCHAR,
+    read_at     TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notification_user
+    ON notification (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_notification_unread
+    ON notification (user_id) WHERE read_at IS NULL;
