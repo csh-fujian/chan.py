@@ -147,6 +147,25 @@ def upsert_pattern_rows(code: str, kl_type: str, autype: str, rows: list[tuple])
                      r[6], r[7], r[8], r[9], r[10], direction),
                 )
                 n += 1
+            # 整套替换（与 bsp_index 的 DELETE→INSERT 同语义，D4）：
+            # 检测口径收紧后命中集会缩小（如 2026-11-28 年代过滤），upsert-only
+            # 会让旧口径行永远残留——重算后按「本次未覆盖」清理旧行。
+            cur.execute(
+                """
+                DELETE FROM pattern_signal
+                WHERE code = %s AND kl_type = %s AND autype = %s
+                  AND updated_at < (SELECT min(updated_at) FROM (
+                        SELECT updated_at FROM pattern_signal
+                        WHERE code = %s AND kl_type = %s AND autype = %s
+                          AND ctid IN (
+                              SELECT ctid FROM pattern_signal
+                              WHERE code = %s AND kl_type = %s AND autype = %s
+                              ORDER BY updated_at DESC LIMIT %s
+                          )
+                    ) t)
+                """,
+                (code, kl_type, autype) * 3 + (n,),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -163,6 +182,7 @@ def query_patterns(
     invalid: Optional[bool] = None,
     score_min: Optional[int] = None,
     direction: str = "",
+    predict: str = "",
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
@@ -171,6 +191,9 @@ def query_patterns(
     失效状态筛选：invalid=None 全部；True 只看失效；False 只看有效。
     score_min：置信分下限（NULL 分的存量行被该条件排除——「未评估」行不猜分）。
     direction：'buy' / 'sell' 方向过滤（空=全部）。
+    predict：预测三态过滤（'pending' / 'confirmed' / 'failed' / 'any'）；
+             'any' = 只看产出过预测点的信号。预测信息存在 detail.predict，
+             未参与独立列（预测点是附加信息，不该拖慢主键与索引）。
     """
     _ensure_tables()
     conn = _get_pg_conn()
@@ -204,8 +227,21 @@ def query_patterns(
         where.append("invalid = %s")
         params.append(invalid)
     if score_min is not None:
-        where.append("score >= %s")
+        # 未确认的 pending 预测行（detail.confirmed=false）豁免分数下限：
+        # 其 score 列语义是「确认分」但行本身未确认（验证报告：预测点的
+        # 价值在三态而非分数，预分 45-59 段胜率反而最高 66%）。已确认行
+        # （含存量行，缺 confirmed 键 = 已确认）正常过滤。
+        where.append(
+            "(COALESCE((detail->>'confirmed')::boolean, true) OR score >= %s)")
         params.append(score_min)
+    if predict:
+        if predict == "any":
+            where.append("detail ? 'predict'")
+        elif predict in ("pending", "confirmed", "failed"):
+            where.append("detail->'predict'->>'outcome' = %s")
+            params.append(predict)
+        else:
+            raise ValueError(f"非法预测状态: {predict}")
 
     where_sql = " AND ".join(where)
     try:

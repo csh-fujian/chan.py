@@ -358,16 +358,43 @@ def _serialize_pattern(kl_list) -> list:
             return []
         hits = run_detection(kl_list.bi_list, kl_list)
         new_boundary = n - PATTERN_NEW_BARS  # confirm_idx >= 此值 → is_new
+        # 展示分数下限与预测 failed 隐藏（2026-12-01 买点验证报告结论）：
+        # 与 pattern_detector.run_pattern_detection 的落库过滤同口径 ——
+        # 已确认但 <45 分的信号不上图（胜率低于随机基线的负信息）；预测
+        # 三态已收敛为 failed 的不上图（预判被市场否证，标识已失去意义；
+        # 引擎 failed 判定极准：验证 45 个 failed 信号后续 0 个大涨）。
+        from .pattern_detector import _MIN_DISPLAY_SCORE
+
         out = []
         for h in hits:
-            if not h.breakout.confirmed or h.breakout.confirm_idx is None:
-                continue  # 未确认的候选不上图（spec：确认信号才提示）
+            # 未确认的候选不上图（spec：确认信号才提示）—— 例外（2026-11-29
+            # 用户确认）：有预测点的候选放行。pending 三态只存在于形态尚未
+            # 确认的候选上，不放行则「预测中」标识永远上不了图。已失效
+            # （invalidated）的候选即使有预测点也不放行（结构已破坏，预测
+            # 早已失去意义）。
+            has_predict = h.pre_idx is not None and not h.breakout.invalidated
+            if (not h.breakout.confirmed or h.breakout.confirm_idx is None) and not has_predict:
+                continue
+            # 已确认的低分信号不上图（与落库口径一致）
+            if h.breakout.confirmed and (h.score or 0) < _MIN_DISPLAY_SCORE:
+                continue
+            # 预测已失败：上图无意义（failed 灰色标识只增加图面噪声）
+            if h.pre_outcome == "failed":
+                continue
             meta = PATTERN_META.get(h.pattern_type, {})
             ci = h.breakout.confirm_idx
+            # pending 行：未确认但放行上图 —— confirm_idx 用预测 K 线兜底，
+            # 前端 buildPredictOverlay 以 confirm_idx 定位参考线锚点
+            # （tsByIdx[confirm_idx]），None 会让预测标识整个被跳过。
+            if ci is None and has_predict:
+                ci = h.pre_idx
             out.append({
                 "type": h.pattern_type,
                 "direction": h.direction,
                 "name": meta.get("name", h.pattern_type),
+                # confirmed=false = 未确认的 pending 预测行（confirm_idx 已兜底为
+                # 预测 K 线下标）—— 前端据此跳过确认标签，只画预测标签
+                "confirmed": bool(h.breakout.confirmed and h.breakout.confirm_idx is not None),
                 "confirm_idx": ci,
                 "confirm_time": candles[ci].time.toDateStr("-") if ci < n else "",
                 "price": float(candles[ci].close) if ci < n else 0.0,
@@ -381,8 +408,13 @@ def _serialize_pattern(kl_list) -> list:
                 "invalid": bool(h.breakout.invalidated),
                 "veto": h.veto,
                 "volume_ratio": h.breakout.volume_ratio,
+                # MACD 背离附加分证据（无背离的信号无此键，前端判空）
+                "divergence": h.features.get("divergence"),
                 "is_new": ci >= new_boundary and not h.breakout.invalidated,
                 "cautions": meta.get("cautions", []),
+                # 预测三态（XXX-预，2026-11-29）：无预测点时整个对象为 null，
+                # 前端按「无预测」渲染，不猜候选点
+                "predict": _predict_payload(h, candles, n),
             })
         return out
     except Exception:
@@ -390,3 +422,58 @@ def _serialize_pattern(kl_list) -> list:
 
         logging.getLogger("serializer").exception("形态序列化失败（返回空）")
         return []
+
+
+def _predict_payload(h, candles, n: int):
+    """PatternHit 的预测三态 → 前端 payload（无预测点返回 None）。"""
+    if h.pre_idx is None:
+        return None
+    pi = h.pre_idx
+
+    def _t(idx):
+        if idx is None or idx < 0 or idx >= n:
+            return None
+        return candles[idx].time.toDateStr("-")
+
+    return {
+        "pre_idx": pi,
+        "pre_time": _t(pi),
+        "pre_price": h.pre_price,
+        # 预测的目标位（竖向虚线的终点）：结构类=颈线下沿、蜡烛类=形态日最低价。
+        # 前端不能用 ref_line_high/low 反推——蜡烛类的 ref_line 是前阳实体上下沿。
+        "pre_ref_price": h.pre_ref_price if h.pre_ref_price is not None
+        else float(min(h.ref_line)),
+        "pre_score": h.pre_score,
+        "pre_qual": h.pre_qual,
+        "outcome": h.pre_outcome,          # pending / confirmed / failed
+        "outcome_idx": h.pre_outcome_idx,
+        "outcome_time": _t(h.pre_outcome_idx),
+        "evidence": h.pre_evidence,
+        # 圆弧底分档预测（2026-11-29）：每档一个预测点（含自己的分数与三态）。
+        # 主预测点 pre_* = 首个成立档；tiers 缺省 = 单预测点形态（旧行为）。
+        "tiers": _predict_tiers(h, candles, n),
+    }
+
+
+def _predict_tiers(h, candles, n: int) -> list:
+    """分档预测点 → 前端 payload（空列表 = 非分档形态）。"""
+    out = []
+    for t in getattr(h, "pre_tiers", None) or []:
+        ti = t.get("pre_idx")
+        if ti is None or ti < 0 or ti >= n:
+            continue
+        oi = t.get("pre_outcome_idx")
+        oi = oi if (oi is not None and 0 <= oi < n) else None
+        out.append({
+            "tier": t.get("tier"),
+            "pre_idx": ti,
+            "pre_time": candles[ti].time.toDateStr("-"),
+            "pre_price": t.get("pre_price"),
+            "pre_score": t.get("pre_score"),
+            "pre_qual": t.get("pre_qual"),
+            "outcome": t.get("pre_outcome"),
+            "outcome_idx": oi,
+            "outcome_time": (candles[oi].time.toDateStr("-") if oi is not None else None),
+            "evidence": t.get("pre_evidence") or {},
+        })
+    return out

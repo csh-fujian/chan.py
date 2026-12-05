@@ -51,7 +51,7 @@ class ConfigSaveRequest(BaseModel):
         default_factory=dict,
         description="显式覆盖项（键为参数 key）；未包含的项跟随内核默认与档位预设",
     )
-    preset: str = Field(default="standard", description="档位预设名（standard/legacy）")
+    preset: str = Field(default="default", description="档位预设名（default/standard/legacy）")
     full_snapshot: Optional[dict] = Field(
         default=None,
         description="全量快照（参数 key → 保存时的生效值），仅用于展示与审计",
@@ -102,8 +102,8 @@ def _conf_from_meta(meta: dict):
     """按「已保存配置 + 已落库档位」构造一次 `CChanConfig`（反射用）。
 
     **档位要显式补**：`bsp_preset` 存的是 `preset` 列而不是 overrides 里的键，
-    只传 overrides 会让 `CChanConfig` 按硬编码默认 `standard` 展开 ——
-    legacy 档下界面显示的仍是 standard 的值，与计算链路不符（详见
+    只传 overrides 会让 `CChanConfig` 按硬编码默认档展开 ——
+    非默认档下界面显示的仍是默认档的值，与计算链路不符（详见
     `chan_config_store.load_preset()`）。`setdefault` 保证用户显式写过的
     `bsp_preset` 优先。
 
@@ -112,7 +112,7 @@ def _conf_from_meta(meta: dict):
     from ChanAnalyse.ChanConfig import CChanConfig
 
     overrides = dict(meta["overrides"])
-    overrides.setdefault("bsp_preset", meta.get("preset") or "standard")
+    overrides.setdefault("bsp_preset", meta.get("preset") or "default")
     try:
         return CChanConfig(store.to_kernel(store.apply_derived(overrides)))
     except Exception as e:

@@ -96,7 +96,8 @@ const store = useChanConfigStore()
 store.schema = schema
 const kb = schema.kernel_defaults
 
-function seed(effective: any, overrides: any, preset = 'standard') {
+// 2026-12-01：内核出厂默认档 = default
+function seed(effective: any, overrides: any, preset = 'default') {
   store.saved = { effective, overrides, preset, version: 1, initialized: true }
   store.discardDraft()
 }
@@ -116,7 +117,7 @@ check('B1 非 schema 键在保存时不被挤掉', ov['divergence_rate-buy'] ===
 check('B2 未改动时 dirtyCount=0', store.dirtyCount === 0, 'dirty=' + store.dirtyCount)
 
 // C. 切档位
-seed({ ...kb }, {}, 'standard')
+seed({ ...kb }, {}, 'default')
 store.switchPreset('legacy')
 const legacy = schema.preset_baselines.legacy
 check('C1 切到 legacy 后 draft 等于 legacy 基线', schema.params.every(
@@ -139,8 +140,11 @@ check('E2 恢复默认保留当前档位', (store.draft as any).bsp_preset === '
 check('E3 恢复默认后 overrides 为空', Object.keys(store.computeOverrides()).length === 0,
   JSON.stringify(store.computeOverrides()))
 
-// F. inf 编码：字符串 "inf" 与数字 Infinity 判为同值
-seed({ ...kb }, {})
+// F. inf 编码：字符串 "inf" 与数字 Infinity 判为同值。
+// 2026-12-01 默认档的 divergence_rate 基线本身已是 inf，改用切换档位后用
+// standard 档（其 divergence_rate=0.9）来复现「改成 inf 变脏」的场景。
+// 用 standard 档的完整基线做 seed，保证初始为「无改动」干净态
+seed({ ...schema.preset_baselines.standard }, {}, 'standard')
 const dirtyBefore = store.dirtyCount
 store.draft = { ...store.draft, divergence_rate: Infinity }
 const dirtyNum = store.dirtyCount
@@ -150,7 +154,7 @@ check('F1 字符串 inf 与数字 Infinity 判为同值',
   'before=' + dirtyBefore + ' num=' + dirtyNum + ' str=' + store.dirtyCount)
 
 // G. legacy 档下只提交用户真正改过的那一项
-seed({ ...kb }, {}, 'standard')
+seed({ ...kb }, {}, 'default')
 store.switchPreset('legacy')
 store.setDraftValue('bsp1_zero_axis', !legacy.bsp1_zero_axis)
 ov = store.computeOverrides()
@@ -167,8 +171,8 @@ check('H2 多选顺序影响判定（与基线不同即为脏）', store.dirtyCo
 ov = store.computeOverrides()
 check('H3 overrides 里 macd_algo 保持数组',
   JSON.stringify(ov.macd_algo) === '["full_area","diff_peak"]', JSON.stringify(ov))
-// 勾回基线的单项形态后应恢复干净
-store.setDraftValue('macd_algo', ['full_area'])
+// 勾回基线形态后应恢复干净（基线随档位：默认档为 [peak, full_area]）
+store.setDraftValue('macd_algo', [...kb.macd_algo])
 check('H4 勾回基线值后不再算脏', store.dirtyCount === 0, 'dirty=' + store.dirtyCount)
 
 console.log(fails === 0 ? '__PASS__' : '__FAIL__' + fails)

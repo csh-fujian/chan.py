@@ -165,7 +165,7 @@ def _ensure_tables() -> None:
                     id          SMALLINT PRIMARY KEY DEFAULT 1,
                     config      JSONB NOT NULL DEFAULT '{{}}',
                     overrides   JSONB NOT NULL DEFAULT '{{}}',
-                    preset      VARCHAR NOT NULL DEFAULT 'standard',
+                    preset      VARCHAR NOT NULL DEFAULT 'default',
                     version     BIGINT NOT NULL DEFAULT 1,
                     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_by  VARCHAR,
@@ -365,7 +365,7 @@ def load_with_meta() -> dict:
     """
     conn = _get_pg_conn()
     if conn is None:
-        return {"config": {}, "overrides": {}, "preset": "standard",
+        return {"config": {}, "overrides": {}, "preset": "default",
                 "version": None, "initialized": False}
     try:
         with conn.cursor() as cur:
@@ -374,33 +374,33 @@ def load_with_meta() -> dict:
             )
             row = cur.fetchone()
         if row is None:
-            return {"config": {}, "overrides": {}, "preset": "standard",
+            return {"config": {}, "overrides": {}, "preset": "default",
                     "version": None, "initialized": False}
         version, raw_cfg, raw_ovr, preset = row
         return {
             "config": _drop_retired(_decode_value(raw_cfg or {})),
             "overrides": _drop_retired(_decode_value(raw_ovr or {})),
-            "preset": preset or "standard",
+            "preset": preset or "default",
             "version": version,
             "initialized": True,
         }
     except psycopg2.Error as e:
         log.warning("配置读取失败，降级为内核默认: %s", e)
-        return {"config": {}, "overrides": {}, "preset": "standard",
+        return {"config": {}, "overrides": {}, "preset": "default",
                 "version": None, "initialized": False}
     finally:
         conn.close()
 
 
 def load_preset() -> str:
-    """读取已保存的档位预设名（`preset` 列），不可用时退回 `standard`。
+    """读取已保存的档位预设名（`preset` 列），不可用时退回 `default`（默认档）。
 
     **为什么要单独一个函数**：`bsp_preset` 在库里存的是 `preset` 列，而不是
     `overrides` 里的一个键 —— 前端 `computeOverrides()` 拿它与档位基线相比，
     相等就不写进 overrides（它本来就不是「用户改过的项」）。若计算出口忘了回填，
-    `CChanConfig` 只能看到硬编码默认 `standard`，用户切到 legacy 后一处判据都
-    不会跟着变（实测：`preset=legacy` + 空 overrides 时 `min_zs_cnt` 仍是 2、
-    `divergence_rate` 仍是 0.9、`bsp1_trend` 仍是 True）。
+    `CChanConfig` 只能看到硬编码默认档（default），用户切到 standard/legacy 后
+    一处判据都不会跟着变（实测：`preset=legacy` + 空 overrides 时 `min_zs_cnt`
+    仍是 2、`divergence_rate` 仍是 0.9、`bsp1_trend` 仍是 True）。
 
     走与 `load()` 同一份进程内缓存（`_cached_preset` 随 `version` 一起失效），
     不额外查库。
@@ -408,7 +408,7 @@ def load_preset() -> str:
     global _cached_version, _cached_config, _cached_preset
 
     load()                       # 确保缓存已按当前版本刷新（含 _cached_preset）
-    return _cached_preset or "standard"
+    return _cached_preset or "default"
 
 
 def _preset_injected(conf: dict) -> dict:

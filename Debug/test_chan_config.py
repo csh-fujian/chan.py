@@ -39,17 +39,19 @@ def check(label, cond, detail=""):
 
 
 # ---------------------------------------------------------------------------
-print("\n[1] 默认值（standard 档）")
+print("\n[1] 默认值（默认档 default；2026-12-01 起内核出厂默认不再是 standard）")
 b = CChanConfig({}).bs_point_conf.b_conf
-check("divergence_rate = 0.9", b.divergence_rate == 0.9, b.divergence_rate)
-check("min_zs_cnt = 2", b.min_zs_cnt == 2, b.min_zs_cnt)
-check("bsp3b_mode = standard", b.bsp3b_mode == "standard", b.bsp3b_mode)
-check("bsp1_force_scope = swing", b.bsp1_force_scope == "swing", b.bsp1_force_scope)
-# chan-bsp1-extreme 3.1：默认力度算法由 PEAK 改为 FULL_AREA（legacy 档锁定 PEAK）
-check("macd_algo = FULL_AREA", b.macd_algo is MACD_ALGO.FULL_AREA, b.macd_algo)
-check("macd_algos = [FULL_AREA]", b.macd_algos == [MACD_ALGO.FULL_AREA], b.macd_algos)
-# chan-bsp1-loose-extreme：standard 档不再用严格优，相等极值也算创新极值
-check("bs1_peak_strict = False（standard 宽松）", b.bs1_peak_strict is False,
+check("divergence_rate = inf（默认档关闭力度约束）",
+      b.divergence_rate == float("inf"), b.divergence_rate)
+check("min_zs_cnt = 1（默认档）", b.min_zs_cnt == 1, b.min_zs_cnt)
+check("bsp3b_mode = legacy（默认档）", b.bsp3b_mode == "legacy", b.bsp3b_mode)
+check("bsp1_force_scope = bi（默认档）", b.bsp1_force_scope == "bi", b.bsp1_force_scope)
+# 默认档 macd_algo = [peak, full_area]（双算法），按列表返回
+check("macd_algos = [PEAK, FULL_AREA]",
+      b.macd_algos == [MACD_ALGO.PEAK, MACD_ALGO.FULL_AREA], b.macd_algos)
+check("macd_algo 多选时返回 list", isinstance(b.macd_algo, list), b.macd_algo)
+# chan-bsp1-loose-extreme：默认档同为宽松，相等极值也算创新极值
+check("bs1_peak_strict = False（默认档宽松）", b.bs1_peak_strict is False,
       b.bs1_peak_strict)
 check("target_types 全 6 类",
       [t.value for t in b.target_types] == ["1", "1p", "2", "2s", "3a", "3b"],
@@ -131,10 +133,11 @@ print("\n[5] 字符串型参数的后缀覆盖（exec 二次解释回归）")
 _STR_PARAMS = [
     ("bsp1_trend_mode", "overlap"),
     ("bsp1_new_extreme_mode", "all"),      # 曾静默变成内置 all
-    ("bsp2s_rate_mode", "disp"),
-    ("bsp3b_mode", "legacy"),
+    # 默认档基线分别为 disp / legacy / bi，覆盖值须与之不同才能验证「分侧生效」
+    ("bsp2s_rate_mode", "amp"),
+    ("bsp3b_mode", "standard"),
     ("bsp3_follow_1_mode", "candidate"),
-    ("bsp1_force_scope", "bi"),
+    ("bsp1_force_scope", "swing"),
     ("bsp2_confirm_level", "weak"),
     ("bsp3_confirm_level", "weak"),
 ]

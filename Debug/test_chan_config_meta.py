@@ -216,9 +216,10 @@ print("\n[7] 默认值反射（不硬编码）")
 try:
     # 默认值必须等于直接构造 CChanConfig() 读到的值
     conf = CChanConfig()
-    check("bsp_preset 默认 = standard", by_key["bsp_preset"]["default"] == "standard")
-    check("min_zs_cnt 默认 = 2", by_key["min_zs_cnt"]["default"] == 2)
-    check("bsp1_trend 默认 = True", by_key["bsp1_trend"]["default"] is True)
+    # 2026-12-01：内核出厂默认切到「默认档」default（= 早期 legacy 预设 + 11 项覆盖）
+    check("bsp_preset 默认 = default", by_key["bsp_preset"]["default"] == "default")
+    check("min_zs_cnt 默认 = 1（默认档）", by_key["min_zs_cnt"]["default"] == 1)
+    check("bsp1_trend 默认 = False（默认档）", by_key["bsp1_trend"]["default"] is False)
     check("bi_fx_check 默认 = strict（非 CBiConfig 签名的 half）",
           by_key["bi_fx_check"]["default"] == "strict", by_key["bi_fx_check"]["default"])
     check("zs_combine 默认 = True（属性名为 need_combine）",
@@ -289,21 +290,24 @@ try:
         check(f"{key} 说明表与 choices 完全对齐",
               set(cav) == {str(c) for c in p["choices"]},
               f"{sorted(cav)} vs {p['choices']}")
-    check("预设清单含 standard/legacy",
-          set(schema["presets"]) == {"standard", "legacy"}, str(schema["presets"]))
+    # 2026-12-01：三档 default(默认/推荐) / standard(自定义) / legacy(历史兼容)
+    check("预设清单含 default/standard/legacy",
+          set(schema["presets"]) == {"default", "standard", "legacy"},
+          str(schema["presets"]))
 except Exception as e:
     check("条件项", False, repr(e))
 
 # ---------------------------------------------------------------------------
 print("\n[9] kernel_defaults 不随用户配置漂移")
 try:
-    # 场景：用户已保存 bsp1_zero_axis=False 与 bi_fx_check='loss' 两项覆盖。
-    # params[].default 会跟着变成 False/'loss'（反映当前生效口径），
-    # 但 kernel_defaults 必须仍是内核出厂值 True/'strict'。
+    # 场景：用户已保存 bsp1_zero_axis=True 与 bi_fx_check='loss' 两项覆盖。
+    # 默认档下 bsp1_zero_axis 出厂值已为 False，因此这里显式覆盖为 True，
+    # params[].default 会跟着变成 True/'loss'（反映当前生效口径），
+    # 但 kernel_defaults 必须仍是内核出厂值 False/'strict'。
     # 前端 computeOverrides() 用后者当基线 —— 用错会让已保存的覆盖项在下一次
     # 保存时被静默丢弃（改 A 存一次，再改 B 存一次，A 就没了）。
     overridden = build_schema(CChanConfig({
-        "bsp1_zero_axis": False,
+        "bsp1_zero_axis": True,
         "bi_fx_check": "loss",
     }))
     ov_by_key = {p["key"]: p for p in overridden["params"]}
@@ -311,18 +315,18 @@ try:
 
     check("kernel_defaults 覆盖全部 68 项", len(kd) == 68, str(len(kd)))
     check("覆盖项被反射进 params[].default（当前口径）",
-          ov_by_key["bsp1_zero_axis"]["default"] is False
+          ov_by_key["bsp1_zero_axis"]["default"] is True
           and ov_by_key["bi_fx_check"]["default"] == "loss",
           f"{ov_by_key['bsp1_zero_axis']['default']} / "
           f"{ov_by_key['bi_fx_check']['default']}")
     check("kernel_defaults 仍是内核出厂值（不受覆盖影响）",
-          kd["bsp1_zero_axis"] is True and kd["bi_fx_check"] == "strict",
+          kd["bsp1_zero_axis"] is False and kd["bi_fx_check"] == "strict",
           f"{kd['bsp1_zero_axis']} / {kd['bi_fx_check']}")
     check("两者在覆盖项上确实不同（防止断言退化成恒真）",
           ov_by_key["bsp1_zero_axis"]["default"] != kd["bsp1_zero_axis"]
           and ov_by_key["bi_fx_check"]["default"] != kd["bi_fx_check"])
     check("未覆盖项两者一致",
-          ov_by_key["min_zs_cnt"]["default"] == kd["min_zs_cnt"] == 2)
+          ov_by_key["min_zs_cnt"]["default"] == kd["min_zs_cnt"] == 1)
 
     # 终局保障：无覆盖时 kernel_defaults 与 params[].default 应逐项相等
     drift = [
@@ -338,12 +342,13 @@ except Exception as e:
 print("\n[10] preset_baselines：档位展开后的基线")
 try:
     pb = schema["preset_baselines"]
-    check("覆盖全部档位", set(pb) == {"standard", "legacy"}, str(set(pb)))
+    check("覆盖全部档位", set(pb) == {"default", "standard", "legacy"}, str(set(pb)))
     check("每档覆盖全部 68 项",
           all(len(v) == 68 for v in pb.values()), str({k: len(v) for k, v in pb.items()}))
-    check("standard 基线 = kernel_defaults", pb["standard"] == schema["kernel_defaults"])
+    # 2026-12-01：内核出厂默认 = 默认档(default)，不再是 standard
+    check("default 基线 = kernel_defaults", pb["default"] == schema["kernel_defaults"])
 
-    # legacy 档的预设展开必须体现在基线上 —— 这正是不能用 kernel_defaults
+    # 档位预设展开必须体现在基线上 —— 这正是不能用 kernel_defaults
     # 当覆盖基线的理由：否则这十几项会被误判成用户覆盖写死进 overrides。
     legacy_base = pb["legacy"]
     check("legacy 基线含预设展开值（min_zs_cnt=1 / bsp1_trend=False / macd_algo=[peak]）",
@@ -357,6 +362,13 @@ try:
           str(sum(1 for k in legacy_base
                   if repr(legacy_base[k]) != repr(pb["standard"][k]))))
     check("legacy 基线自带 bsp_preset=legacy", legacy_base["bsp_preset"] == "legacy")
+    # 默认档 = legacy 判据 + 11 项覆盖（介入点全开、macd_algo 带 full_area）
+    default_base = pb["default"]
+    check("default 基线含 11 项覆盖（bsp1_entry=True / macd_algo 双算法）",
+          default_base["bsp1_entry"] is True
+          and default_base["macd_algo"] == ["peak", "full_area"],
+          f"{default_base['bsp1_entry']} / {default_base['macd_algo']}")
+    check("default 基线自带 bsp_preset=default", default_base["bsp_preset"] == "default")
 except Exception as e:
     check("preset_baselines", False, repr(e))
 

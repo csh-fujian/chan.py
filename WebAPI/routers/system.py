@@ -21,6 +21,7 @@ from ..llm_store import (
     get_provider,
     list_providers,
     resolve_llm_config,
+    update_provider,
 )
 from ..config import get_llm_env
 from ..system_store import (
@@ -59,6 +60,13 @@ class LlmProviderCreate(BaseModel):
     base_url: str
     api_key: str
     model: str
+
+
+class LlmProviderUpdate(BaseModel):
+    name: str
+    base_url: str
+    model: str
+    api_key: Optional[str] = None
 
 
 class LlmTestBody(BaseModel):
@@ -116,6 +124,21 @@ async def llm_test(body: LlmTestBody, current_user: dict = Depends(require_manag
         return {"ok": True, "detail": "连接成功"}
     except LLMError as e:
         return {"ok": False, "detail": str(e)}
+
+
+@router.put("/llm/{provider_id}")
+async def llm_update(
+    provider_id: int,
+    body: LlmProviderUpdate,
+    current_user: dict = Depends(require_manage),
+):
+    """更新供应商预设；api_key 留空表示不修改。"""
+    ok = update_provider(
+        provider_id, body.name, body.base_url, body.model, body.api_key
+    )
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"LLM provider {provider_id} not found")
+    return {"success": True}
 
 
 @router.post("/llm/{provider_id}/activate")

@@ -518,9 +518,9 @@ class AkshareGUI(QMainWindow):
             "bi_strict": self.bi_strict_cb.isChecked(),  # 笔严格模式
             "trigger_step": False,  # 不启用逐步触发模式
             "skip_step": 0,
-            # 买卖点判定走内核默认档位（标准缠论口径），不在此处覆盖
-            # divergence_rate / min_zs_cnt / bs1_peak / macd_algo；
-            # 如需旧口径用 "bsp_preset": "legacy"。
+            # 买卖点判定走内核默认档位（2026-12-01 起为「默认档」default，推荐口径），
+            # 不在此处覆盖 divergence_rate / min_zs_cnt / bs1_peak / macd_algo；
+            # 如需更严的自定义口径用 "bsp_preset": "standard"。
             # （macd_algo 曾在此处硬写 "peak"，与「不覆盖」的约定矛盾，且会让本入口
             #  成为唯一偏离内核默认 full_area 的入口，已移除）
             "bsp2_follow_1": False,  # 二类买卖点不跟随一类（小转大场景）

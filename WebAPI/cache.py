@@ -40,6 +40,34 @@ class ChanCache:
     def __init__(self, pg_dsn: Optional[str] = None):
         self.pg_dsn = pg_dsn
         self._conn = None
+        self._ensure_cols()
+
+    def _ensure_cols(self) -> None:
+        """惰性 DDL：klines_json/pattern_json 列（完整响应体短路缓存）。
+
+        2026-11-29 新增：22 种形态检测让单股 /api/klines 涨到 10~15 秒，
+        超过前端 15 秒超时。形态结果与缠论结构同源同版本，一并缓存后
+        命中时无需重算。失败静默（无此两列时 get 返回未命中，走全量路径）。
+        """
+        if not self.pg_dsn:
+            return
+        try:
+            import psycopg2
+            conn = psycopg2.connect(self.pg_dsn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "ALTER TABLE chan_stable_prefix "
+                    "ADD COLUMN IF NOT EXISTS klines_json JSONB")
+                cur.execute(
+                    "ALTER TABLE chan_stable_prefix "
+                    "ADD COLUMN IF NOT EXISTS pattern_json JSONB")
+                cur.execute(
+                    "ALTER TABLE chan_stable_prefix "
+                    "ADD COLUMN IF NOT EXISTS kline_last_ts BIGINT")
+            conn.commit()
+            conn.close()
+        except Exception:
+            pass
 
     def _ensure_conn(self) -> bool:
         """建立 PG 连接，失败返回 False。"""
@@ -55,7 +83,9 @@ class ChanCache:
             return False
 
     def get(self, code: str, kl_type: KL_TYPE,
-            fingerprint: Optional[str] = None) -> Tuple[bool, Optional[Dict[str, Any]]]:
+            fingerprint: Optional[str] = None,
+            kline_last_ts: Optional[int] = None
+            ) -> Tuple[bool, Optional[Dict[str, Any]]]:
         """查询缓存。
 
         参数:
@@ -63,6 +93,10 @@ class ChanCache:
                 （兼容尚无配置上下文的只读调用方）；提供时，与缓存行中
                 记录的指纹不一致即视为未命中——否则切档位后会直接返回
                 旧口径的 JSON，表现为「改了配置但输出没变」。
+            kline_last_ts: 当前 DuckDB 里该股该周期最新 K 线的时间戳（毫秒）。
+                提供时与缓存行 kline_last_ts 比对——不等即未命中（新 K 线
+                落库后缠论结构/形态都可能变化，缓存必须失效）。为 None 时
+                跳过该校验（DuckDB 不可读时不因数据层故障拒绝缓存）。
 
         Returns:
             (True, data_dict) — 缓存命中，data_dict 就是 API 返回体
@@ -74,7 +108,8 @@ class ChanCache:
             with self._conn.cursor() as cur:
                 cur.execute(
                     """SELECT last_sure_ts, bi_json, seg_json, zs_json,
-                              seg_zs_json, bsp_json, config_fingerprint
+                              seg_zs_json, bsp_json, config_fingerprint,
+                              klines_json, pattern_json, kline_last_ts
                        FROM chan_stable_prefix
                        WHERE code=%s AND kl_type=%s""",
                     (code, kl_type.name),
@@ -83,11 +118,18 @@ class ChanCache:
                 if row is None:
                     return False, None
                 (last_sure_ts, bi_json, seg_json, zs_json,
-                 seg_zs_json, bsp_json, cached_fp) = row
+                 seg_zs_json, bsp_json, cached_fp,
+                 klines_json, pattern_json, cached_kl_ts) = row
                 if fingerprint is not None and cached_fp != fingerprint:
                     return False, None
-                # 缓存中不包含 klines — klines 每次都从 DuckDB 重读
-                # klines 字段由调用方填充
+                if kline_last_ts is not None and cached_kl_ts != kline_last_ts:
+                    return False, None
+                # 完整响应体短路（2026-11-29）：klines/pattern 与缠论结构同源
+                # （同一 DuckDB 快照 + 同一形态检测版本），一并缓存后命中时
+                # 无需重算 17 秒的形态检测。klines_json 为 NULL 的存量行
+                # 视为未命中（走旧全量路径，回写时补上）。
+                if klines_json is None or pattern_json is None:
+                    return False, None
                 return True, {
                     "last_sure_ts": last_sure_ts,
                     "bi": bi_json,
@@ -95,12 +137,15 @@ class ChanCache:
                     "zs": zs_json,
                     "seg_zs": seg_zs_json,
                     "bsp": bsp_json,
+                    "klines": klines_json,
+                    "pattern": pattern_json,
                 }
         except Exception:
             return False, None
 
     def set(self, code: str, kl_type: KL_TYPE, result: Dict[str, Any],
-            fingerprint: Optional[str] = None) -> None:
+            fingerprint: Optional[str] = None,
+            kline_last_ts: Optional[int] = None) -> None:
         """写入缓存（upsert）。"""
         if not self._ensure_conn():
             return
@@ -118,8 +163,9 @@ class ChanCache:
                 cur.execute(
                     """INSERT INTO chan_stable_prefix
                           (code, kl_type, last_sure_ts, bi_json, seg_json,
-                           zs_json, seg_zs_json, bsp_json, config_fingerprint)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           zs_json, seg_zs_json, bsp_json, config_fingerprint,
+                           klines_json, pattern_json, kline_last_ts)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (code, kl_type) DO UPDATE SET
                           last_sure_ts = EXCLUDED.last_sure_ts,
                           bi_json = EXCLUDED.bi_json,
@@ -127,7 +173,10 @@ class ChanCache:
                           zs_json = EXCLUDED.zs_json,
                           seg_zs_json = EXCLUDED.seg_zs_json,
                           bsp_json = EXCLUDED.bsp_json,
-                          config_fingerprint = EXCLUDED.config_fingerprint""",
+                          config_fingerprint = EXCLUDED.config_fingerprint,
+                          klines_json = EXCLUDED.klines_json,
+                          pattern_json = EXCLUDED.pattern_json,
+                          kline_last_ts = EXCLUDED.kline_last_ts""",
                     (
                         code,
                         kl_type.name,
@@ -138,6 +187,9 @@ class ChanCache:
                         json.dumps(result.get("seg_zs", []), ensure_ascii=False),
                         json.dumps(result.get("bsp", []), ensure_ascii=False),
                         fingerprint,
+                        json.dumps(result.get("klines", []), ensure_ascii=False),
+                        json.dumps(result.get("pattern", []), ensure_ascii=False),
+                        kline_last_ts,
                     ),
                 )
             self._conn.commit()

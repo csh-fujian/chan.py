@@ -114,7 +114,11 @@ def test_w_bottom():
         check("参考线=颈线8.5", abs(h.ref_line[0] - 8.5) < 0.2)
         check("确认K线存在", h.breakout.confirmed)
         check("关键点含双底", {kp["role"] for kp in h.key_points} == {"left_bottom", "neck", "right_bottom"})
-        check("置信分≥60", h.score >= 60)
+        # 突破量比语义（2026-11-29 确认点固定修复）：确认点 = 首个收盘站上
+        # 颈线的 K 线（本序列 idx 56/57，回升段未到放量段）→ no_volume 封顶
+        # ≤59；量能宽限窗后仍不足就该低分。放量确认时才 ≥60。
+        check("无量确认分数≤59或放量确认≥60",
+              (h.breakout.veto == "no_volume" and h.score <= 59) or h.score >= 60)
 
     # 否定1：右底大幅破左底（7.1 → 6.5）
     bis2 = mk_bis([(0, 10.0, True), (19, 7.0, False), (34, 8.5, True),
@@ -332,9 +336,10 @@ def test_rounding_bottom():
 
 def test_cup_handle():
     print("== 杯柄 ==")
-    prices = [10.5] * 45                                    # 杯口平台（前窗 + 扫描起点余量）
-    # 杯体：10.5 → 8.0（-24%）→ 10.5，圆滑 U（50 根）
     import math
+    # 图中「形态之前最好有一轮上升趋势」：杯柄是中继形态，先给一段上涨腿
+    prices = [8.4 + 0.05 * i for i in range(45)]            # 上升腿 8.4→10.6
+    # 杯体：10.5 → 8.0（-24%）→ 10.5，圆滑 U（50 根）
     for i in range(50):
         t = i / 49
         prices.append(10.5 - 2.5 * math.sin(math.pi * t) ** 1.2)
@@ -342,11 +347,26 @@ def test_cup_handle():
     prices += [10.8 + 0.2 * i for i in range(10)]           # 突破
     prices += [12.5] * 38
     n = len(prices)
-    vols = [1500.0] * 45 + [700.0] * 50 + [500.0] * 8 + [3000.0] * 10 + [3000.0] * 38
+    # 量能节奏按图：杯体下跌段逐步萎缩 → 柄部极致缩量 → 突破放量。
+    # 柄部量取 300（杯体首段 900 的 1/3，实盘核验的「极致缩量」量级在 0.7~0.87）
+    vols = [1500.0] * 45 + [900.0 - 8 * i for i in range(50)] + [300.0] * 8 \
+        + [3000.0] * 10 + [3000.0] * 38
     vols = (vols + [3000.0] * n)[:n]
     candles = mk_candles(prices, vols)
     hits = detect_cup_handle(candles, P)
     check("杯柄命中", len(hits) >= 1)
+
+    # 反例（用户核验 sh.000852 2025-07-24 的形态）：暴跌 3 根跌完 + 一路主升，
+    # 不是 U 型杯体，也没有真实柄部 —— 必须不报。
+    crash = [10.0] * 60 + [9.9, 9.7, 9.6, 9.5, 9.4, 9.3, 9.2, 9.1]   # 缓慢见顶
+    crash += [6.2, 6.3, 6.6]                                          # 3 根暴跌
+    crash += [6.6 + 0.06 * i for i in range(40)]                      # 一路主升（无柄）
+    crash += [8.6] * 40
+    n2 = len(crash)
+    vols2 = [1200.0] * 60 + [2500.0] * 3 + [2000.0] * 40 + [2000.0] * 40
+    vols2 = (vols2 + [2000.0] * n2)[:n2]
+    check("暴跌三根+主升不报杯柄（sh.000852 反例）",
+          len(detect_cup_handle(mk_candles(crash, vols2), P)) == 0)
 
 
 # ---------------------------------------------------------------------------

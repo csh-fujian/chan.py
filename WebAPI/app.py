@@ -283,6 +283,9 @@ app.state.wecom_bot = None
 
 # ---- CORS 中间件 ----
 # 5174 = Vite 在 5173 被占时的自动换端口（本地开发便利）
+# 私有网段正则：用局域网 IP / WSL / Docker 宿主地址（如 172.22.0.1）访问 dev server
+# 时，浏览器 Origin 不是 localhost，Vite 代理会原样转发给后端；不放开会 400
+# 「Disallowed CORS origin」（登录直接失败）。仅放行 http + 私有地址。
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -291,6 +294,12 @@ app.add_middleware(
         "http://localhost:5174",
         "http://127.0.0.1:5174",
     ],
+    allow_origin_regex=(
+        r"^http://(localhost|127\.0\.0\.1|"
+        r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+        r"172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+        r"192\.168\.\d{1,3}\.\d{1,3})(:\d{1,5})?$"
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

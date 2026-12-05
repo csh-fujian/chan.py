@@ -188,6 +188,51 @@ CChan (ChanAnalyse/Chan.py)  ← 门面，接收 stock code + CChanConfig
 - **`ConfigWithCheck.get()` 会 del 传进去的 dict** —— `validate_config()` 必须传副本，否则报错时字典已空、定不出哪个参数非法。
 - **指纹已结构化**（`config_fingerprint.collect_config()` 分 `bsp`/`seg_bsp`/`bi`/`seg`/`zs`/`macd`/`indicator` 七段），结构参数改动也会强制全量重算。这是 BREAKING 变更，存量快照首次重算一律走全量。
 
+## 形态预测（XXX-预）
+
+范围类形态在**突破颈线之前**给出预测标识，让投资者更早拿到更低的筹码；预测点之后随行情演化为「预测确认 / 预测失败」，三点都上图。**买向与卖向同构镜像**（2026-11-29 起 14 种卖向形态全部有预测）：卖向预测的是「跌破颈线/支撑之前」的提前逃顶，两族判据取反（上攻衰减 + 抛压增强）。
+
+| 模块 | 职责 |
+|------|------|
+| `WebAPI/pattern_detector.py` | `attach_prediction()` / `_predict_segments()`（买）/ `_predict_segments_sell()`（卖）/ `_predict_score(is_sell=)`：两族判据打分 + 三态演化 |
+| `WebAPI/pattern_meta.py` | `PREDICT_PARAMS`（门槛）、`PREDICT_AXES`（三轴权重）、`PREDICT_META` / `PREDICT_DESC` / `PREDICT_VETO_TEXT`（文案） |
+| `WebAPI/serializer.py` | `_predict_payload()`：`/api/klines` 的 `pattern[].predict`（含 `pre_ref_price` 目标位） |
+| `WebAPI/pattern_store.py` / `routers/pattern.py` | `detail.predict` 落库 + `predict=any/pending/confirmed/failed` 筛选 |
+| `Front/src/components/chan/chan_predict.ts` | `chan_predict` overlay：三态虚线/三角/胶囊标签 + 竖线到参考线的距离 |
+| `Front/src/components/charts/KLineChart.vue` | `buildPredictOverlay()` + 预测浮窗（两族证据 + 三态 + 风控） |
+
+- **卖向参考线不能取 ref_line**：结构类取颈线**下沿**；蜡烛类（单/双/三 K）取**形态日最低价**——它的 `ref_line` 是前阳实体上下沿，且形态日就已跌破，拿它当预测线窗口第一根即判「已跌破」。预测时实际用的价位记在 `PatternHit.pre_ref_price`，经 `predict.pre_ref_price` 给前端画竖向目标线。
+- **蜡烛类的预点语义相反**：确认点就是形态日，`pre_idx > confirm_idx` 是正常的（「形态日之后、支撑破位之前」的离场窗）；三态演化循环的 `limit` 不能用 `confirm_idx` 截断，否则永远判不出「跌破支撑/收复形态高」。
+- **`_parabola_fit` 的 ok 只表示「锅底」**：`a <= 0`（开口向下 = 圆弧顶）时也**必须**返回特征字典（`{"a","r2","vertex_pos"}`），否则圆弧顶检测器读不到 `fit["a"]`，全天库恒 0 命中（实测 6276 个窗口报 0 个）。
+- **圆弧底的锅沿（rim）必须取左沿价位，不能取右段最高 high**（2026-11-29 修复）：滑动窗一旦把突破后的主升段包进右段，「右段最高 high」就远超左沿——实测 sz.000026 2025-06 那条 rim=14.87 vs 左沿 10.90，预测点距目标线 20.7%、确认点等价格离开锅底 50% 才触发；全库 58% 的圆弧底 rim/左沿 >1.15（最夸张 4.06）。现在 rim = 左起点邻域高点，且右段价格首次越过 `左沿 × arc_rim_break_ratio(1.05)` 即截断为结构终点（突破后的主升段不属于圆弧）。
+- **圆弧底改口径后必须同步检查预测分段**：`_predict_segments` 的 `struct_end` 不能直接用 `hit.struct_end_idx`——截断后它等于「回锅沿前一根」，预测窗口起点 struct_end+1 已站上 rim，`crossed()` 首根即 break，预测率会从 67% 塌到 15%。圆弧底的预点语义是「弧底之后、回锅沿之前」，`struct_end` 取「弧底 + base_win」贴住弧底侧。
+- **改检测代码不改 K 线时，`chan_stable_prefix` 的响应缓存不会自动失效**：失效键是 DuckDB 最新 K 线水位，代码口径变了水位没变。改完必须
+  `UPDATE chan_stable_prefix SET pattern_json=NULL, klines_json=NULL`，否则前端拿到旧 pattern（本次圆弧底修复后第一次验证就踩了这个）。
+- **无数据周期必须在入口预检，不能让 `CChan` 抛 IndexError**：周/月线不是每只股票都灌了（`ingest_config.all_stocks.json` 只声明 `K_DAY`，全库 49 只仅 9 只有周/月线）。空列表会走到 `KLine_List.cal_seg_and_zs` 的 `self.lst[-1]` 抛 `IndexError: list index out of range`，被 `main.py` 外层包装成「symbol may not exist / data source may be unavailable」——用户完全看不出是「这只股票没灌这个周期」。`chan_service.kline_available()` 在 `_compute_chan` 前查 DuckDB 行数（阈值 3 根），不足则 404 并给出可直接执行的灌数命令。DuckDB 文件缺失/锁冲突时**失败开放**（宁可让计算自己报错，也不要谎称无数据）。
+- **逐根取值必须走 `_series(candles)`**：预测判据对每根 K 线反复求和，直接调 `_volume(klu)`/`_macd_bar(klu)` 会触发千万级 getattr 链（实测 8100 万次 → 单股 253 秒、全库 >2 小时）。`_series()` 按列表身份预取「量能数组 + MACD 柱数组」，单槽缓存即可（检测单股串行）。优化后 18 秒。
+- **同日多标签压制**：一根 K 线满足多个卖向判据是常态，`_dedup` 按强度序（`high_engulfing_gap` > `deluge` > `evening_star` > `high_engulfing` > `dark_cloud_cover`）吸收，并在同确认点上只留分数最高者（M顶/三重顶/头肩顶常是同一顶部结构的三种读法）。
+
+- **两族判据（W 底四段为模版）**：段3 量柱求和 ＜ 段1（或 MACD 柱求和更不绿）= 抛压衰竭；段4 累计量柱求和 ＞ 段2（或 MACD 更高）= 承接回归。两族都成立才报，单族成立靠 `score_min` 卡住。
+- **预测点必须早于确认点**：`pre_idx < confirm_idx` 是硬约束。判断「是否已突破」必须用**确认价**（确认 K 线收盘），不能用 `max(ref_line)` —— V 反的 `ref_line` 是「收复半程」价位，比确认价低一大截，拿它当尺子会把合法预测全判成已突破。
+- **积分段下标必须归一**：笔端点与窗口滑动产生的 `key_points` 顺序不保证递增（实测出现 `(1778, 1749)` 这种倒序区间 → 采样为空 → 箱体 10 个信号只出 1 个预测）。`_normalize_segments()` 统一保证 `lo <= hi`。
+- **斜线形态必须传 `ref_at`**：头肩底两峰连线、旗面上轨是斜线，`attach_prediction(ref_at=...)` 要与 `confirm_breakout` 共用同一条线，否则预测循环会越过真突破点（实测头肩底「提前量」算出 -4 根）。
+- **`pre_idx` 也要回填年代 offset**：`run_detection` 的涨跌停年代过滤会截断 K 线列表，`struct/confirm/key_points` 都回填了 offset，预测点漏回填会整体左移数百根（实测 W 底预测点被画到 3000 根之前）。
+- **突破类门槛单独放宽**：箱体/三角/旗形内部「缩量」，段2 是箱顶冲击、均量天然高，沿用反转类的 `up_vol_ratio_min=1.0` 会把突破类预测全部卡死（`_predict_thresholds()` 按族覆盖）。
+- **不落库文案**：`detail.predict` 只存分数/三态/证据；「预测中/确认/失败」的白话在 `PREDICT_META` 与前端 `OUTCOME_LABEL` 现算。未产出预测点的行**不含** `predict` 键（存量行显示「无预测」，不猜候选）。
+- **实测基线（sz.000001 日线 8696 根）**：92 个买向信号中 36 个有预测点（39%）；全量 49 只 32.9 万根：3467 信号 / 1378 预测（40%），W 底预测率 73%、平均提前 9.9 根。验证脚本 `Debug/pattern_predict_stats.py`。
+
+### 圆弧底分档预测（`arc_predict_tiers`，2026-11-29 用户方案）
+
+锅沿水平线为 180° 基准、过锅底 B 作垂线交锅沿于 C，右侧 D 与 C 的张角 ∠DCB 刚越过 **30° / 60°** 时各触发一次独立预测点（90° 已回锅沿，交给确认引擎）。角度必须两轴归一化（`X=(j-B.x)/(回锅沿.x-B.x)`、`Y=(close_j-B.px)/(rim-B.px)` 钳 [0,1]）——原始「元 vs 天」量纲不可比，实测只有 0.8~2.3°。
+
+- **判据用 D 为界的两个 T1 天窗口**（T1 = D−B）：`right=[B, D]` vs `left=[B-T1, B-1]`，右侧**均量**>左侧（`arc_vol_up_min`）或均 MACD>左侧即出预点。**不能**按 W 底「段1/段3 缩量 + 段2/段4 承接」口径——圆弧底的档位落在弧内，单档的观察窗在结构终点之后，套上去每档都是 `no_window`。
+- **左窗不能写 `[D-2T1, D-T1-1]`**：D 与 B 的间隔本身就等于 T1，左窗退化成空区间（实测 volUp 恒 0、零预测点）。
+- **分数不当门槛**：结构轴用弧内恢复度 Y（不是突破类的「离参考线 ≤15% 才给满」），score 只表达强度。30° 档恢复度天然低，用 `score_min` 卡会把早档系统性卡死。
+- **`pre_tiers` 必须一起做年代 offset 回填**（`_run_detection_impl`）：漏了整体左移数百根（实测 sz.000001 2006 年那条的 60° 档被画到 2000-10-10）。这是本项目第二次踩同一个坑（第一次是 `pre_idx`）。
+- **落库/下发**：`detail.predict.tiers`（`hit_to_row`）→ `serializer._predict_tiers()`；主预测点 `pre_*` = 首个成立档，`tiers` 缺省 = 单预测点形态（旧行兼容）。前端 `buildPredictOverlay` 按档展开，标签带角度后缀（`-预30°`），hover 回查键从 `(type, preIdx, preTime)` 扩成还要带 `tier`。
+- **新增形态参数**：`arc_predict_tiers`、`arc_vol_up_min` 在 `PREDICT_PARAMS`（`pattern_meta.py`）。
+
+
 ## 买卖点证据分级（`chan-bsp-grading`）
 
 内部阶梯编号（`L2` / `P2|S3|C2|K3|T1` …）是开发者坐标系，普通用户读不出强弱。`WebAPI/bsp_grade.py` 把它翻译成**三层用户可读信息**：强度分 0~100 / 强弱定性 / 操作建议 + 卡在哪一步。

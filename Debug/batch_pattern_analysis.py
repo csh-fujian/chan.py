@@ -1,8 +1,8 @@
 # 批量形态信号分析脚本（任务：全库买卖点信号盘点）
 #
-# 对 Data/kl_store.duckdb 中全部日线股票跑完整缠论计算 + 13 种形态检测
-# （8 买向 + 5 卖向），结果落 PG pattern_signal 表（幂等 upsert），
-# 并输出汇总 JSON 供人工核对。
+# 对 Data/kl_store.duckdb 中全部日线股票跑完整缠论计算 + 22 种形态检测
+# （8 买向 + 14 卖向：原 5 种 + 十二种顶部逃顶形态扩展 9 种），结果落
+# PG pattern_signal 表（幂等 upsert），并输出汇总 JSON 供人工核对。
 import sys
 import json
 import time

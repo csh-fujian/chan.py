@@ -398,3 +398,55 @@ VALUES
     ('market_close', '收盘速览', '17:00', TRUE, 'group_webhook', '{}'::jsonb, TRUE)
 ON CONFLICT (key) DO NOTHING;
 
+-- 2026-11-29 形态预测三态（XXX-预）：预测点存在 detail.predict JSONB 内，
+-- 无需新建列。这里只补一个表达式索引，供形态页按「预测状态」筛选
+-- （detail->'predict'->>'outcome'）。幂等：IF NOT EXISTS。
+CREATE INDEX IF NOT EXISTS idx_pattern_signal_predict
+    ON pattern_signal ((detail->'predict'->>'outcome'));
+
+
+-- 2026-11-29 chan_stable_prefix 加列：完整响应体短路缓存
+-- 背景：22 种形态检测让 /api/klines 单股涨到 10~15 秒，超前端 15 秒超时。
+-- klines/pattern 与缠论结构同源（同一 DuckDB 快照 + 检测代码版本 + 配置
+-- 指纹 + 最新 K 线水位 kline_last_ts），一并缓存后命中直接返回。
+-- 惰性 DDL 真源在 WebAPI/cache.py::_ensure_cols（模块导入时执行）。
+ALTER TABLE chan_stable_prefix ADD COLUMN IF NOT EXISTS klines_json JSONB;
+ALTER TABLE chan_stable_prefix ADD COLUMN IF NOT EXISTS pattern_json JSONB;
+ALTER TABLE chan_stable_prefix ADD COLUMN IF NOT EXISTS kline_last_ts BIGINT;
+
+-- 2026-11-29 圆弧底分档预测（arc_predict_tiers）：分档预测点存在
+-- detail.predict.tiers 数组内，**无需任何 DDL 变更**。
+-- 存量行没有 tiers 键 → 读取侧按单预测点处理（向后兼容）。
+-- 同一形态多个预测点共用同一条 detail.predict，不新增列/索引。
+-- 备注：改检测代码不改 K 线时，chan_stable_prefix 的失效键（DuckDB 最新
+-- K 线水位）不变、缓存不会自动失效，验证前须执行：
+--   UPDATE chan_stable_prefix SET pattern_json=NULL, klines_json=NULL;
+
+-- 2026-12-01 买卖点档位默认值改为「默认档(default)」（用户定案）：
+--   - 内核 _BSP_PRESETS 新增 "default" 键 = 早期 legacy 预设 + 11 项覆盖
+--     （介入点开关全开、macd_algo=[peak,full_area]、bsp1_downgrade_to_pz 等）；
+--   - "legacy" 键保留（内容 = 纯早期 legacy 预设），用于兼容存量 preset='legacy' 行；
+--   - "standard" 改称「自定义档」，仅用户主动切换时使用；
+--   - 未配置/存储不可用时的回退档位由 'standard' 改为 'default'。
+--   - chan_config.preset 的列默认值同步改为 'default'（新建表用）。
+ALTER TABLE chan_config ALTER COLUMN preset SET DEFAULT 'default';
+
+-- 存量行迁移：preset='legacy' + 那 11 项覆盖 == 新默认档展开值，
+-- 迁移为 default + 空 overrides 语义完全等价（已逐项核对 effective 一致）。
+-- 幂等：已迁移过的行 preset 已是 default，条件自然不成立。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM chan_config
+        WHERE id = 1 AND preset = 'legacy'
+    ) THEN
+        UPDATE chan_config
+        SET preset = 'default',
+            overrides = '{}'::jsonb,
+            version = version + 1,
+            updated_at = NOW(),
+            updated_by = 'preset-default-migration'
+        WHERE id = 1;
+    END IF;
+END
+$$;

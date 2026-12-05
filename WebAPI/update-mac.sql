@@ -95,3 +95,42 @@ BEGIN
     END IF;
 END
 $$;
+
+-- 2026-11-29 形态预测三态（XXX-预）：预测点存在 detail.predict JSONB 内，
+-- 无需新建列。这里只补一个表达式索引，供形态页按「预测状态」筛选
+-- （detail->'predict'->>'outcome'）。幂等：IF NOT EXISTS。
+CREATE INDEX IF NOT EXISTS idx_pattern_signal_predict
+    ON pattern_signal ((detail->'predict'->>'outcome'));
+
+
+-- 2026-11-29 圆弧底分档预测（arc_predict_tiers）：分档预测点存在
+-- detail.predict.tiers 数组内，**无需任何 DDL 变更**。
+-- 存量行没有 tiers 键 → 读取侧按单预测点处理（向后兼容）。
+-- 备注：改检测代码不改 K 线时，缓存失效键（DuckDB 最新 K 线水位）不变，
+-- 验证前须执行：UPDATE chan_stable_prefix SET pattern_json=NULL, klines_json=NULL;
+
+-- 2026-12-01 买卖点档位默认值改为「默认档(default)」（用户定案）：
+--   - 内核 _BSP_PRESETS 新增 "default" 键 = 早期 legacy 预设 + 11 项覆盖；
+--   - "legacy" 键保留（内容 = 纯早期 legacy 预设），兼容存量 preset='legacy' 行；
+--   - "standard" 改称「自定义档」，仅用户主动切换时使用；
+--   - 未配置/存储不可用时的回退档位由 'standard' 改为 'default'。
+ALTER TABLE chan_config ALTER COLUMN preset SET DEFAULT 'default';
+
+-- 存量行迁移（幂等）：preset='legacy' + 11 项覆盖 == 新默认档展开值，
+-- 迁移为 default + 空 overrides 语义完全等价（已逐项核对 effective 一致）。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM chan_config
+        WHERE id = 1 AND preset = 'legacy'
+    ) THEN
+        UPDATE chan_config
+        SET preset = 'default',
+            overrides = '{}'::jsonb,
+            version = version + 1,
+            updated_at = NOW(),
+            updated_by = 'preset-default-migration'
+        WHERE id = 1;
+    END IF;
+END
+$$;

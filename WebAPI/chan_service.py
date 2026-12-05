@@ -165,6 +165,84 @@ def _compute_chan(symbol: str, kl_type: KL_TYPE, data_src: str) -> CChan:
     return chan
 
 
+def _duckdb_path() -> str:
+    """DuckDB 单文件路径（Data/kl_store.duckdb）。"""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "Data", "kl_store.duckdb")
+
+
+def _query_kline_meta(symbol: str, kl_type: KL_TYPE) -> tuple[int, Optional[str]]:
+    """DuckDB 该 (code, kl_type) 的 (行数, 最新 time_key)。单次连接查两值。
+
+    DuckDB 文件不存在时返回 (0, None)。只读查询，与计算链路并发安全。
+    """
+    from duckdb import connect as duck_connect
+
+    db = _duckdb_path()
+    if not os.path.exists(db):
+        return 0, None
+    conn = duck_connect(db, read_only=True)
+    try:
+        row = conn.execute(
+            "SELECT count(*), max(time_key) FROM kline "
+            "WHERE code=? AND kl_type=? AND autype=?",
+            [symbol, kl_type.name, AUTYPE.QFQ.name],
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return 0, None
+    return int(row[0] or 0), (str(row[1]) if row[1] else None)
+
+
+def kline_available(symbol: str, kl_type: KL_TYPE,
+                    min_bars: int = 3) -> tuple[bool, int]:
+    """该 (code, kl_type) 是否有可用于缠论计算的 K 线数据。
+
+    返回 (是否可用, 实际行数)。min_bars 默认 3 —— 少于 3 根连一笔都构不成，
+    `CChan` 内部 `KLine_List.cal_seg_and_zs` 会对空/极短列表做 `self.lst[-1]`
+    而 IndexError。提前拦截能把「数据没灌」与「计算真异常」分开，避免
+    用户看到误导性的 "data source may be unavailable"。
+
+    DuckDB 不可读（文件缺失 / 锁冲突）时**失败开放**返回 (True, 0)：宁可让
+    计算链路自己报错，也不要在数据层故障时谎称「没有数据」。
+    """
+    try:
+        n, _ = _query_kline_meta(symbol, kl_type)
+    except Exception:
+        return True, 0
+    # DuckDB 文件不存在时 _query_kline_meta 返回 (0, None)，此时也应失败开放
+    # （可能是配置了别的数据源），只有「文件在、表在、但该股该周期确实没行」才判无数据。
+    if not os.path.exists(_duckdb_path()):
+        return True, 0
+    return n >= min_bars, n
+
+
+def kline_last_timestamp(symbol: str, kl_type: KL_TYPE) -> Optional[int]:
+    """DuckDB 该 (code, kl_type) 最新 K 线时间戳（毫秒）——缓存失效键。
+
+    只读单行查询（DuckDB 并发读安全）。无数据返回 None（调用方跳过校验，
+    走全量计算路径）。供 /api/klines 的缓存命中判定：新 K 线落库后水位
+    变化，缓存自动失效。
+    """
+    try:
+        _, latest = _query_kline_meta(symbol, kl_type)
+    except Exception:
+        return None
+    if not latest:
+        return None
+    # time_key 存 "YYYY-MM-DD HH:MM:SS"（无时区北京时间）。与 serializer 的
+    # klines.timestamp 同口径（int(klu.time.ts * 1000)，CTime 的 auto 规则
+    # 对 00:00:00 会落到 23:59）—— 直接复用 CTime 保证两侧一致。
+    from ChanAnalyse.Common.CTime import CTime
+
+    y, mo, d = latest[:4], latest[5:7], latest[8:10]
+    rest = latest[11:19].split(":")
+    ct = CTime(int(y), int(mo), int(d),
+               int(rest[0]), int(rest[1]), int(rest[2] or 0))
+    return int(ct.ts * 1000)
+
+
 def compute_sub_chan(symbol: str, kl_type: KL_TYPE) -> Optional[CChan]:
     """阶梯佐证轴的子级别计算（chan-bsp-ladder-change D3）。
 

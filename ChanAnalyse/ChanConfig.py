@@ -39,51 +39,80 @@ from ChanAnalyse.ZS.ZSConfig import CZSConfig
 #
 # `legacy` 的目标是**逐笔逐类型**复现改造前输出，所以除了判据开关，
 # 还必须把 `divergence_rate` / `min_zs_cnt` 以及类二、三买B 的口径一并回退。
+#
+# 档位语义（2026-12-01 用户定案）：
+#   - `default`（默认档，推荐）—— 产品默认口径。内容 = 早期 `legacy` 预设 +
+#     当时 sh.000001 的 11 项显式覆盖（介入点开关全开、macd_algo 带 full_area、
+#     bsp1_downgrade_to_pz 等），即「默认档展开后 = sh.000001 当时的生效值」。
+#     未配置时的回退档位也是它。
+#   - `standard`（自定义档）—— 用户主动切换到更严格的算法口径时才用。
+#     预设展开为空，等于内核出厂默认。
+#   - `legacy`（历史档）—— 保留旧键名，内容与 `default` 完全相同，仅供历史
+#     配置/脚本/存量数据兼容引用（`preset='legacy'` 的存量行仍可计算）。
+_DEFAULT_PRESET_AS_LEGACY_PLUS = {
+    "macd_algo": ["peak", "full_area"],
+    "bsp1_entry": True,
+    "bsp2_entry": True,
+    "bsp3_entry": True,
+    "bsp3_follow_1": False,
+    "bsp1_entry_aux": True,
+    "bsp1_entry_qjt": True,
+    "bsp2_entry_aux": True,
+    "bsp2_entry_qjt": True,
+    "bsp3_entry_aux": True,
+    "bsp3_entry_qjt": True,
+    "bsp1_downgrade_to_pz": True,
+}
+
+_LEGACY_PRESET = {
+    "divergence_rate": float("inf"),
+    "min_zs_cnt": 1,
+    "bsp1_trend": False,
+    "bsp1_new_extreme": False,
+    "bsp1_dif_div": False,
+    "bsp1_zero_axis": False,
+    # 已从产品配置下线（chan-config-retire-zs-extend），面板不可改。
+    # legacy 档必须保留 True 才能逐笔复现改造前输出（等价性基线依赖它）。
+    "bsp1_zs_extend_to_seg_end": True,
+    "bsp2_retrace_zs": False,
+    "bsp2s_require_zs": False,
+    "bsp2s_rate_mode": "disp",
+    "bsp3b_mode": "legacy",
+    "bsp3_peak_on_breakout": False,
+    # 降级路由：legacy 下 bsp1_trend=False，趋势判据关闭 → reason 永不为 'trend'，
+    # 降级本来就不触发；显式写入是防御性的（防止将来单独放开 bsp1_trend 时口径意外变化）
+    "bsp1_downgrade_to_pz": False,
+    # 力度口径：legacy 下 divergence_rate=inf 走 >100 分支、根本不计算 metric，
+    # 显式写 "bi" 是防御性的（防止将来单独放开背驰时口径意外变化）
+    "bsp1_force_scope": "bi",
+    # 力度算法：legacy 逐笔等价的必要条件（chan-bsp1-extreme）。standard 档已改为
+    # full_area，不显式写回 "peak" 就会偏离 258/69/318/317/61/50 基线。
+    "macd_algo": "peak",
+    # 极值严格性：legacy 用宽松口径。standard 档自 chan-bsp1-loose-extreme
+    # 起同为 False（严格优不再是产品口径），此处保留显式写入，防止将来
+    # 有人把 standard 改回严格时 legacy 跟着漂移。
+    "bs1_peak_strict": False,
+    # 区间套特征：默认已 False，显式写入防止将来单独调 legacy 判据开关时
+    # 被特征字段污染等价性基线
+    "bsp1_qjt": False,
+    # 介入点候选（chan-entry-point-candidate）：legacy 显式全关——
+    # 防御性写入，防止将来单独放开 legacy 判据开关时介入标记污染等价性基线
+    "bsp1_entry": False,
+    "bsp1_entry_qjt": False,
+    "bsp1_entry_aux": False,
+    "bsp2_entry": False,
+    "bsp2_entry_qjt": False,
+    "bsp2_entry_aux": False,
+    "bsp3_entry": False,
+    "bsp3_entry_qjt": False,
+    "bsp3_entry_aux": False,
+}
+
 _BSP_PRESETS = {
+    "default": {**_LEGACY_PRESET, **_DEFAULT_PRESET_AS_LEGACY_PLUS},
     "standard": {},
-    "legacy": {
-        "divergence_rate": float("inf"),
-        "min_zs_cnt": 1,
-        "bsp1_trend": False,
-        "bsp1_new_extreme": False,
-        "bsp1_dif_div": False,
-        "bsp1_zero_axis": False,
-        # 已从产品配置下线（chan-config-retire-zs-extend），面板不可改。
-        # legacy 档必须保留 True 才能逐笔复现改造前输出（等价性基线依赖它）。
-        "bsp1_zs_extend_to_seg_end": True,
-        "bsp2_retrace_zs": False,
-        "bsp2s_require_zs": False,
-        "bsp2s_rate_mode": "disp",
-        "bsp3b_mode": "legacy",
-        "bsp3_peak_on_breakout": False,
-        # 降级路由：legacy 下 bsp1_trend=False，趋势判据关闭 → reason 永不为 'trend'，
-        # 降级本来就不触发；显式写入是防御性的（防止将来单独放开 bsp1_trend 时口径意外变化）
-        "bsp1_downgrade_to_pz": False,
-        # 力度口径：legacy 下 divergence_rate=inf 走 >100 分支、根本不计算 metric，
-        # 显式写 "bi" 是防御性的（防止将来单独放开背驰时口径意外变化）
-        "bsp1_force_scope": "bi",
-        # 力度算法：legacy 逐笔等价的必要条件（chan-bsp1-extreme）。默认档已改为
-        # full_area，不显式写回 "peak" 就会偏离 258/69/318/317/61/50 基线。
-        "macd_algo": "peak",
-        # 极值严格性：legacy 用宽松口径。standard 档自 chan-bsp1-loose-extreme
-        # 起同为 False（严格优不再是产品口径），此处保留显式写入，防止将来
-        # 有人把 standard 改回严格时 legacy 跟着漂移。
-        "bs1_peak_strict": False,
-        # 区间套特征：默认已 False，显式写入防止将来单独调 legacy 判据开关时
-        # 被特征字段污染等价性基线
-        "bsp1_qjt": False,
-        # 介入点候选（chan-entry-point-candidate）：legacy 显式全关——
-        # 防御性写入，防止将来单独放开 legacy 判据开关时介入标记污染等价性基线
-        "bsp1_entry": False,
-        "bsp1_entry_qjt": False,
-        "bsp1_entry_aux": False,
-        "bsp2_entry": False,
-        "bsp2_entry_qjt": False,
-        "bsp2_entry_aux": False,
-        "bsp3_entry": False,
-        "bsp3_entry_qjt": False,
-        "bsp3_entry_aux": False,
-    },
+    # 历史键：与 default 同内容，兼容存量 preset='legacy' 行与旧脚本
+    "legacy": dict(_LEGACY_PRESET),
 }
 
 
@@ -320,12 +349,14 @@ class CChanConfig:
             "bsp3_time_axis_strong": 0.5,
             "bsp3_time_axis_weak": 1.0,
             # 档位预设
-            "bsp_preset": "standard",
+            # 默认 = 「默认档(default)」：产品推荐口径（= 早期 legacy 预设 + 11 项覆盖）。
+            # 用户显式传 bsp_preset 时以传入值为准；'standard' 只作为自定义档。
+            "bsp_preset": "default",
         }
         # 档位预设展开：先应用预设字典，再让用户显式 key 覆盖
-        # 这样 `bsp_preset="legacy"` 能一键回退改造前的行为，
-        # 而 `bsp_preset="legacy"` + 单项 `bsp1_zero_axis=True` 只让该项生效。
-        preset_name = conf.get("bsp_preset", "standard")
+        # 这样 `bsp_preset="standard"` 可切到更严的自定义口径，
+        # 而 `bsp_preset="standard"` + 单项覆盖只让该项生效。
+        preset_name = conf.get("bsp_preset", "default")
         para_dict["bsp_preset"] = preset_name
         if preset_name not in _BSP_PRESETS:
             raise CChanException(

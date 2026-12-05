@@ -91,8 +91,11 @@ async def query_pattern_signals(
     code: str = Query("", description="精确股票代码"),
     keyword: str = Query("", description="代码/名称模糊匹配"),
     invalid: str = Query("", description="失效状态：'' 全部 / 'true' 仅失效 / 'false' 仅有效"),
-    score_min: Optional[int] = Query(None, description="置信分下限"),
+    score_min: Optional[int] = Query(None, description=(
+        "置信分下限。缺省按展示口径自动取 45（验证报告：45 分以下胜率低于"
+        "随机基线不默认展示）；显式传 0 查全量、传其他值自定义")),
     direction: str = Query("", description="方向：'' 全部 / 'buy' 买向 / 'sell' 卖向"),
+    predict: str = Query("", description="预测三态：'' 全部 / 'any' 有预测 / 'pending' / 'confirmed' / 'failed'"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
@@ -126,9 +129,20 @@ async def query_pattern_signals(
         raise HTTPException(status_code=422, detail=f"未知形态类型: {pattern_type}")
     if direction and direction not in ("buy", "sell"):
         raise HTTPException(status_code=422, detail="direction 需为 '' / 'buy' / 'sell'")
+    if predict and predict not in ("any", "pending", "confirmed", "failed"):
+        raise HTTPException(status_code=422,
+                            detail="predict 需为 '' / 'any' / 'pending' / 'confirmed' / 'failed'")
 
     code = code.strip()
     keyword = keyword.strip()
+
+    # 展示口径默认下限（2026-12-01 买点验证报告结论）：未显式传 score_min
+    # 时取 45 —— <45 分已确认信号的 20 根胜率 21%（低于随机基线），默认
+    # 不展示；显式传 0 可查全量（含历史弱信号，供人工复盘）。未确认的
+    # pending 预测行不受此限（store 层 score 过滤只作用于已确认分数列，
+    # pending 行 score 为预测分语义，详见 pattern_store.query_patterns）。
+    if score_min is None:
+        score_min = 45
 
     # 卖向关注范围过滤（design D5）：显式 code/keyword 视为单股查询，不过滤
     watched_codes: Optional[list[str]] = None
@@ -151,6 +165,7 @@ async def query_pattern_signals(
         invalid=invalid_flag,
         score_min=score_min,
         direction=direction,
+        predict=predict,
         page=page,
         page_size=page_size,
     )
@@ -169,6 +184,12 @@ async def query_pattern_signals(
         it["scoring"] = meta.get("scoring", {})
         it["veto_text"] = VETO_TEXT.get(it.get("veto") or "", None)
         it.setdefault("direction", "buy" if it["pattern_type"] in _BUY_TYPES else "sell")
+        # 预测三态上提（detail.predict → 顶层 predict）：列表页按三态展示/筛选；
+        # 未产出预测的存量行保持 None（前端显示「无预测」）
+        it["predict"] = (it.get("detail") or {}).get("predict")
+        # 未确认标志上提（pending 行）：False = 仅有预测点、形态尚未确认的行，
+        # pattern_date/price 报的是预测 K 线锚定值。存量行缺键 = 已确认。
+        it.setdefault("confirmed", (it.get("detail") or {}).get("confirmed", True))
     return result
 
 

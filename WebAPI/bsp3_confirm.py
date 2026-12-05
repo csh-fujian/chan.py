@@ -43,7 +43,7 @@ _FEAT_ZS_HIGH = "bsp3_zs_high"
 def _zs_bounds(bsp) -> Tuple[Optional[float], Optional[float]]:
     """取登记时锚定的中枢区间 `(low, high)`（design D7）。
 
-    feature 缺失（旧快照 / 非标准档写入）时返回 `(None, None)`，
+    feature 缺失（旧快照 / 非标准判据链写入）时返回 `(None, None)`，
     调用方据此跳过证伪判定（不猜）。
     """
     try:

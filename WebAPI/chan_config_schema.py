@@ -163,19 +163,28 @@ PARAMS: list[dict] = [
     # ================= 买卖点判据 · 通用（7）=================
     _p("bsp_preset", "档位预设", GROUP_BSP, "preset",
        "一套打包好的买卖点参数组合，用来一次性切换「整体算得严还是松」。\n"
-       "「标准档」是当前推荐的算法口径；「旧档」是早期版本的算法，用来复现历史结果、和旧数据做对照。",
+       "「默认档」是当前推荐的产品口径，也是未配置时的默认值；"
+       "「自定义档」是更严格的算法口径，只有你主动切换时才会使用。",
        "切换档位会把这一组里大部分参数一次性换成该档位的预设值。\n"
        "你自己单独改过的项会保留你的取值，不会被档位覆盖。\n"
-       "拿不准就留在「标准档」——所有新功能都以它为默认口径。",
+       "拿不准就留在「默认档」——所有新功能都以它为默认口径。",
        "全部买卖点类型",
-       choices=["standard", "legacy"],
-       choice_labels={"standard": "标准档（推荐）", "legacy": "旧档（回退用）"},
-       choice_order_hint="推荐 → 回退",
+       choices=["default", "standard", "legacy"],
+       choice_labels={
+           "default": "默认档（推荐）",
+           "standard": "自定义档",
+           "legacy": "历史档（兼容旧数据）",
+       },
+       choice_order_hint="推荐 → 自定义 → 兼容",
        choice_hints={
-           "standard": "推荐档。一买要求先有趋势、要求创趋势新低、要求黄白线同步背驰、"
-                       "要求回抽过零轴，背驰力度阈值 0.9。结果更少、更干净。",
-           "legacy": "回退档。上面那几道校验基本关闭，力度改用柱子峰值计算、背驰不设门槛，"
-                     "得到的是改造前的老结果，买卖点明显更多也更杂。只用于复现旧结果。",
+           "default": "推荐档。产品默认口径：一买不强制趋势/新低/零轴这批严判据，"
+                      "力度按柱子峰值计算、背驰不设门槛，同时开启介入点候选标记、"
+                      "macd 同时采用峰值与整段面积。买卖点数量适中。",
+           "standard": "自定义档。一买要求先有趋势、要求创趋势新低、要求黄白线同步背驰、"
+                       "要求回抽过零轴，背驰力度阈值 0.9，力度改用整段柱子面积。"
+                       "结果更少、更干净。只在你想用更严口径时主动切换。",
+           "legacy": "历史档。内容与默认档的判据部分一致但关闭介入点标记、macd 只用峰值，"
+                     "用于复现更早期的结果。仅作兼容，不推荐日常使用。",
        }),
     _p("bs_type", "计算哪几类买卖点", GROUP_BSP, "multi",
        "决定图上要画出哪几类买卖点。只有勾上的类型才会被计算、才会显示。\n"
@@ -238,7 +247,7 @@ PARAMS: list[dict] = [
        "注意它只数「个数」——不管这些中枢是不是一个比一个低，也不管中间有没有别的形态。",
        "只能填 1 或 2（系统上限是 2）。\n"
        "开着「一买要求先有趋势」时，本项形同虚设（趋势判据本身就要求至少两个中枢）；\n"
-       "只有关掉趋势判据（例如切到旧档）时它才真正起作用：填 1 更松、一买更多，填 2 更严、一买更少。",
+       "只有关掉趋势判据（例如切到默认档）时它才真正起作用：填 1 更松、一买更多，填 2 更严、一买更少。",
        "一买/一卖",
        subtype="通用",
        min_value=1, max_value=2, step=1,
@@ -1242,24 +1251,25 @@ def build_schema(conf=None) -> dict:
     三份默认值语义不同，**别混用**：
         - `params[].default` —— 传入 `conf`（即当前已保存配置）反射出的值。
           界面上「这一项现在是多少」用它；用户改过配置后它会跟着变。
-        - `kernel_defaults` —— **内核出厂默认**（`CChanConfig()` 空构造），
-          永远不随用户配置漂移。此时 `bsp_preset=standard`，预设展开为空，
-          因此它等价于「standard 档的基线」。
+        - `kernel_defaults` —— **内核出厂默认**（`CChanConfig()` 空构造）。
+          注意 2026-12-01 起内核空构造已默认 `bsp_preset=default`（默认档），
+          因此它不再等于「standard 档基线」，而是默认档基线。
         - `preset_baselines[档位]` —— 该档位**预设展开后**的默认值
-          （`CChanConfig({"bsp_preset": 档位})`）。`legacy` 与 `standard`
-          在 `min_zs_cnt` / `bsp1_trend` / `macd_algo` 等十几项上不同。
+          （`CChanConfig({"bsp_preset": 档位})`）。`default` / `standard` /
+          `legacy` 在 `min_zs_cnt` / `bsp1_trend` / `macd_algo` 等十几项上不同。
 
     前端判断「某项是否被用户显式改过」、以及「恢复默认恢复到什么」，必须用
     `preset_baselines[当前档位]`（缺失时退回 `kernel_defaults`）：
         - 用 `params[].default` 会漂移 —— 用户改 A 项保存后它等于 A 的新值，
           下次只改 B 项保存时 A 被判成「没改过」而踢出 overrides → A 的改动
           静默丢失。
-        - 用 `kernel_defaults` 会吃掉档位 —— legacy 档下预设展开的那些项
-          （如 `min_zs_cnt=1`）会被当成用户覆盖写进 overrides，从此不再跟随
-          档位切换，档位机制形同虚设。
+        - 用 `kernel_defaults` 会吃掉档位 —— 非默认档下预设展开的那些项
+          （如 standard 的 `min_zs_cnt=2`）会被当成用户覆盖写进 overrides，
+          从此不再跟随档位切换，档位机制形同虚设。
     """
     from ChanAnalyse.ChanConfig import CChanConfig, _BSP_PRESETS
 
+    # 未显式传 conf 时用内核空构造（出厂默认 = 默认档）反射 params[].default
     conf = conf or CChanConfig()
 
     params = []
@@ -1309,8 +1319,8 @@ def build_schema(conf=None) -> dict:
         except Exception:      # 某档位反射失败时跳过，前端会退回 kernel_defaults
             log.warning("档位 %s 的默认值反射失败，跳过", preset_name)
 
-    # 内核出厂默认 = standard 档基线（standard 预设展开为空）
-    kernel_defaults = preset_baselines.get("standard") or {
+    # 内核出厂默认 = 空构造后的实际生效值（2026-12-01 起 = 默认档基线）
+    kernel_defaults = preset_baselines.get("default") or {
         p["key"]: p["default"] for p in params
     }
 
@@ -1333,7 +1343,9 @@ def build_schema(conf=None) -> dict:
     return {
         "groups": groups,
         "params": params,
-        "presets": sorted(_BSP_PRESETS.keys()),
+        # 档位顺序按产品语义（推荐 → 自定义 → 兼容），不用字母序：
+        # sorted() 会排成 default/legacy/standard，与面板分段开关的展示意图不符。
+        "presets": [k for k in ("default", "standard", "legacy") if k in _BSP_PRESETS],
         "counts": {
             "total": len(params),
             "unconditional": sum(1 for p in params if not p["conditional"]),

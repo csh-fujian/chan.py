@@ -151,6 +151,42 @@ def create_provider(name: str, base_url: str, api_key: str, model: str) -> dict[
         conn.close()
 
 
+def update_provider(
+    provider_id: int,
+    name: str,
+    base_url: str,
+    model: str,
+    api_key: Optional[str] = None,
+) -> bool:
+    """更新供应商预设；api_key 为空/None 时保留原值。返回是否存在并更新。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            if api_key:
+                cur.execute(
+                    """UPDATE llm_provider
+                       SET name = %s, base_url = %s, model = %s, api_key = %s
+                       WHERE id = %s""",
+                    (name, base_url, model, api_key, provider_id),
+                )
+            else:
+                cur.execute(
+                    """UPDATE llm_provider
+                       SET name = %s, base_url = %s, model = %s
+                       WHERE id = %s""",
+                    (name, base_url, model, provider_id),
+                )
+            updated = cur.rowcount > 0
+        if not updated:
+            conn.rollback()
+            return False
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
 def activate_provider(provider_id: int) -> bool:
     """激活指定预设：事务内先全部置 false 再置目标 true（active 唯一）。"""
     _ensure_tables()

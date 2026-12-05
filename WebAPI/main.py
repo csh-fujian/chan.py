@@ -146,7 +146,52 @@ async def get_klines(
         fingerprint = config_fingerprint(_make_chan_config())
     except Exception:
         fingerprint = None
-    cached_hit, cached_data = cache.get(symbol, kl_type, fingerprint=fingerprint)
+    # 失效键：DuckDB 当前最新 K 线时间戳（毫秒）。新 K 线落库后缓存必须失效。
+    # 读失败（DuckDB 锁竞争等）时给 None = 跳过该层校验，失败开放。
+    try:
+        from .chan_service import kline_last_timestamp
+        _kl_last = kline_last_timestamp(symbol, kl_type)
+    except Exception:
+        _kl_last = None
+    cached_hit, cached_data = cache.get(symbol, kl_type, fingerprint=fingerprint,
+                                        kline_last_ts=_kl_last)
+    # 完整响应体短路（2026-11-29）：22 种形态检测让全量计算涨到 10~15 秒，
+    # 而缓存的 klines/pattern 与缠论结构同源（同一 DuckDB 快照 + 同一检测
+    # 代码版本 + 同一配置指纹 + 同一最新 K 线水位）。命中时跳过重算直接
+    # 返回；ST 判定已在上面完成，与全量路径同一位置。
+    if cached_hit:
+        try:
+            result = cached_data
+            if end is not None and end > 0:
+                result["klines"] = [k for k in result["klines"] if k["timestamp"] <= end]
+            return result
+        except Exception:
+            log.exception("缓存命中数据组装失败（回退全量计算）: %s", symbol)
+    # 数据存在性预检（2026-11-29）：月线/周线等周期只有部分股票灌了数
+    # （全库 49 只日线，仅 9 只有周/月线）。无数据时 CChan 内部
+    # `KLine_List.cal_seg_and_zs` 会对空列表做 `self.lst[-1]` 抛
+    # `IndexError: list index out of range`，被外层包装成
+    # 「symbol may not exist / data source unavailable」——用户看到月线报错
+    # 却查不出是「这只股票没灌月线」。这里提前拦截给准确提示。
+    try:
+        from .chan_service import kline_available
+        _ok, _n = kline_available(symbol, kl_type)
+        if not _ok:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"{symbol} 的 {period} 周期暂无 K 线数据（库内 {_n} 根，"
+                    f"至少需要 3 根）。请先用 Data/download_kl.py 灌入该周期数据："
+                    f"python Data/download_kl.py --code {symbol} "
+                    f"--kl-type {kl_type.name} --autype QFQ"
+                ),
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        log.warning("K 线数据预检失败（放行计算）: %s %s", symbol, kl_type.name)
+
+    # 未命中 → 全量计算（缓存缺失两列的存量行也走这里，回写时补上）
 
     try:
         chan = _compute_chan(symbol, kl_type, data_src)
@@ -171,7 +216,8 @@ async def get_klines(
         result["klines"] = [k for k in result["klines"] if k["timestamp"] <= end]
     # 缠论 overlay 始终全量返回 -- 按时间戳锚定，与 K 线加载范围解耦
 
-    # 写入缓存（异步容错：失败不影响响应）。指纹与读取时同源
-    cache.set(symbol, kl_type, result, fingerprint=fingerprint)
+    # 写入缓存（异步容错：失败不影响响应）。指纹/水位与读取时同源
+    cache.set(symbol, kl_type, result, fingerprint=fingerprint,
+              kline_last_ts=_kl_last)
 
     return result

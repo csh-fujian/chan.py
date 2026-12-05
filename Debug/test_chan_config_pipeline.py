@@ -128,8 +128,9 @@ try:
         from WebAPI.chan_service import _make_chan_config as api_conf
         c = api_conf()
         check("_make_chan_config() 在 PG 不可达时不抛异常", isinstance(c, CChanConfig))
-        check("降级时取内核默认（divergence_rate=0.9）",
-              _read(c, "divergence_rate") == 0.9, str(_read(c, "divergence_rate")))
+        # 2026-12-01：内核默认档 default 的 divergence_rate = inf（关闭力度约束）
+        check("降级时取内核默认档（divergence_rate=inf）",
+              _read(c, "divergence_rate") == float("inf"), str(_read(c, "divergence_rate")))
 
         raised = False
         try:
@@ -150,8 +151,9 @@ try:
     base = config_fingerprint(CChanConfig())
 
     # 原有能力：买卖点判据改变指纹
+    # 默认档下 bsp1_zero_axis 出厂为 False，故改 True 才能产生差异
     check("仅改 bsp1_zero_axis 使指纹变化",
-          config_fingerprint(CChanConfig({"bsp1_zero_axis": False})) != base)
+          config_fingerprint(CChanConfig({"bsp1_zero_axis": True})) != base)
 
     # 新增能力：结构参数改变指纹
     structural = {

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-将 8 个经典底部起涨形态（圆弧底、W底、头肩底、杯柄、V型反转、箱体突破、上升三角形、低位旗形）实现为可计算的买点信号：统一突破确认引擎检测、置信分评分、PG 落库、独立查询接口，并在 K 线页与买卖点页可视化与筛选。
+将 8 个经典底部起涨形态（圆弧底、W底、头肩底、杯柄、V型反转、箱体突破、上升三角形、低位旗形）实现为可计算的买点信号，并把 12 种顶部逃顶形态（外加历史留存的穿头破脚与矩形顶，共 14 个卖向 `pattern_type`）实现为卖点信号：统一突破/破位确认引擎检测、置信分评分、PG 落库、独立查询接口，并在 K 线页与买卖点页可视化与筛选。买/卖两向都有形态预测点（`-预`）三态。
 
 ## Requirements
 
@@ -103,3 +103,70 @@ K 线页 SHALL 以覆盖层展示形态信号（参考线虚线、关键点标�
 #### Scenario: 双击跳转K线页
 - **WHEN** 用户双击形态信号行
 - **THEN** 跳转 K 线页并定位到该股票与周期
+
+### Requirement: 形态预测三态（XXX-预）
+系统 SHALL 为 8 个买向形态在**突破参考线之前**计算预测点（`-预` 标识），并随交易日推移把预测点演化为「预测中 / 预测确认 / 预测失败」三态，三态 MUST 同时落库与在 K 线图标识。
+
+预测判据 MUST 以「两族判据」为准，W 底四段划分（段1 左跌 → 段2 首反弹 → 段3 右跌 → 段4 右反弹）为模版，其余形态按图形语义映射：
+
+- **第一族 抛压衰竭**：段3 的量柱求和 MUST 小于段1（MACD 柱求和红正绿负，允许以「更不绿」替代）；
+- **第二族 承接回归**：段4 的累计量柱求和 MUST 强于段2（或 MACD 柱求和更高），且逐根推进 —— 每多一根 K 线就重新比较一次，先满足先报；
+- 两族同时成立才产出预测点；只成立一族时分数偏低，低于 `PREDICT_PARAMS.score_min` 不报；
+- 预测点 MUST 落在参考线下方（尚未突破），且 MUST 早于现有确认点（`pre_idx < confirm_idx`）。
+
+#### Scenario: W底突破前给出预测点
+- **WHEN** 右底下跌段相对左底下跌段缩量（或 MACD 绿柱收窄），且右底反弹段的累计量能与动能已超过第一次反弹段，价格仍在颈线下方
+- **THEN** 系统在满足判据的那根 K 线上给出 `-预` 标识，预测分 ≤ `PREDICT_PARAMS.max_score`，且 `pre_idx < confirm_idx`
+
+#### Scenario: 预测随行情演化为确认
+- **WHEN** 预测点之后某根 K 线收盘站上参考线
+- **THEN** 该预测的 outcome 变为 `confirmed`，并记录确认发生的 K 线下标
+
+#### Scenario: 预测失败
+- **WHEN** 预测点之后某根 K 线收盘跌破结构低点下方 `stop_pct`
+- **THEN** 该预测的 outcome 变为 `failed`，并在图上以灰色弱化标识
+
+#### Scenario: 判据未成立不报预测
+- **WHEN** 第二段跌幅未缩量（第一族不成立）或反弹累计量能未超过前段（第二族不成立）
+- **THEN** 系统不产出预测点，只记录原因键（`no_shrink` / `no_resupply` / `stalled` / `too_weak`）
+
+#### Scenario: 预测三态落库与查询
+- **WHEN** 形态检测完成并写入 `pattern_signal`
+- **THEN** `detail.predict` MUST 含 `pre_idx / pre_time / pre_price / pre_score / pre_qual / outcome / outcome_time / evidence`；未产出预测点的行 MUST 不含该键（存量行语义不变）
+- **AND** `GET /api/pattern` MUST 支持 `predict` 参数按 `any / pending / confirmed / failed` 过滤
+
+### Requirement: 卖向顶部形态检测
+系统 SHALL 对全量已加载的 K 线与笔列表检测顶部逃顶形态，`direction='sell'`，判据以 `文档/买卖点走势图/卖点/` 的图集（含「十二种顶部逃顶形态_01-02 … 11-12」6 张图）为依据。卖向形态 MUST 满足与买向同构的位置前提（形态前有一轮上涨、形态位于高位区）与一字板剔除、量能佐证规则。
+
+结构类（笔端点驱动 + 向下破位引擎 `confirm_breakdown`）：`double_top` 双重顶、`triple_top` 三重顶、`head_shoulders_top` 头肩顶、`box_top` 矩形顶、`rounding_top` 圆弧顶（抛物线开口向下拟合）。蜡烛类（形态 K 线收盘即确认）：`dark_cloud_cover` 乌云盖顶、`shooting_star` 射击之星、`hanging_man` 高位吊颈线、`high_engulfing` 高位阴包阳、`high_engulfing_gap` 高位穿头破脚、`bearish_harami` 看跌孕线、`deluge` 倾盆大雨、`counter_attack` 淡友反攻、`evening_star` 黄昏之星。
+
+#### Scenario: 向下破位引擎
+- **WHEN** 结构类形态的关键支撑（颈线下沿 / 箱底 / 圆弧颈线）被收盘价跌破并失守 `stand_bars` 根
+- **THEN** 该形态确认，确认点为首个跌破的 K 线；未跌破前不报确认
+
+#### Scenario: 圆弧顶开口方向
+- **WHEN** 滑动窗口内 K 线中值序列的二次拟合二次项系数 a < 0（开口向下）且 R² 达标、顶点居中、左侧已有涨幅
+- **THEN** 该窗口构成圆弧顶候选；`_parabola_fit` MUST 在 a<0 时仍返回特征字典（a 的正负由调用方判，ok 只表示「锅底」语义）
+
+#### Scenario: 黄昏之星三 K 节奏
+- **WHEN** 出现「首日长阳（实体 ≥1%）→ 中间小实体星线（实体 ≤ 首阳实体 40%，且抬升到首阳收盘上方）→ 第三日长阴」，且长阴收盘切入首阳实体 ≥50%
+- **THEN** 系统报告黄昏之星命中
+
+#### Scenario: 同日多标签压制
+- **WHEN** 同一确认 K 线同时满足多个卖向形态判据
+- **THEN** 按「判据严格包含」强度序（`high_engulfing_gap` > `deluge` > `evening_star` > `high_engulfing` > `dark_cloud_cover`）只保留最强的一个；其余卖向形态在同一确认 K 线上只保留分数最高者，K 线页不叠加多个标签
+
+### Requirement: 卖向预测点（XXX-预）
+系统 SHALL 为卖向形态在**跌破颈线/支撑之前**计算预测点，两族判据取买向的镜像（上攻衰减 + 抛压增强），三态演化与落库口径同买向。
+
+- 结构类参考线取颈线**下沿**（斜颈线用 `pre_ref_at` 与 `confirm_breakdown` 共用同一条线），预测点 MUST 早于确认点；
+- 蜡烛类的确认点即形态日，其预测语义为「形态日之后、支撑破位之前」的提前离场窗，参考线取**形态日最低价**，`pre_idx` MUST 晚于形态日；
+- `predict.pre_ref_price` MUST 输出预测实际对比的目标价位（结构类=颈线下沿 / 蜡烛类=形态日最低价），供前端绘制竖向目标线；不得由 `ref_line` 反推。
+
+#### Scenario: M顶跌破前给出预测点
+- **WHEN** 第二峰上攻段量能不及前高（或 MACD 红柱收缩），且形态后下跌段量能已强于前段回落，价格仍在颈线上方
+- **THEN** 系统在满足判据的那根 K 线上给出 `-预` 标识
+
+#### Scenario: 卖向预测三态
+- **WHEN** 预测点之后收盘跌破参考线
+- **THEN** outcome 变为 `confirmed`；若收盘升破结构最高价上方 `stop_pct` 则变为 `failed`
