@@ -407,6 +407,25 @@ def append_log(
         conn.close()
 
 
+def list_logs(task_id: int, limit: int = 10) -> list[dict[str, Any]]:
+    """某任务最近的推送日志（created_at 倒序，管理页日志抽屉用）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""SELECT {_LOG_COLS} FROM push_log
+                    WHERE task_id = %s
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT %s""",
+                (task_id, int(limit)),
+            )
+            rows = cur.fetchall()
+        return [_row_to_log(r) for r in rows]
+    finally:
+        conn.close()
+
+
 # ---- 信号快照与差分 ----
 
 def _as_text(value: Any) -> str:

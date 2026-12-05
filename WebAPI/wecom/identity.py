@@ -313,3 +313,21 @@ def set_blocked(user_id: int, blocked: bool) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def unbind_identity(user_id: int) -> bool:
+    """删除该用户的企微身份绑定行；返回是否命中。
+
+    只解除绑定，**不删除** app_user——Web 账号可能仍在使用，删除 app_user
+    属于用户管理接口的职责（管理页解绑后用户仍可登录 Web）。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM wecom_identity WHERE user_id = %s", (user_id,))
+            hit = cur.rowcount > 0
+        conn.commit()
+        return hit
+    finally:
+        conn.close()

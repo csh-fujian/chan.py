@@ -294,6 +294,80 @@ def close_session(session_id: int) -> None:
         conn.close()
 
 
+def get_session(session_id: int) -> Optional[dict[str, Any]]:
+    """按 id 取会话（不存在返回 None；权限判断由调用方负责）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_SESSION_COLS} FROM qa_session WHERE id = %s",
+                (session_id,),
+            )
+            row = cur.fetchone()
+        return _row_to_session(row) if row else None
+    finally:
+        conn.close()
+
+
+def list_sessions(
+    user_id: Optional[int] = None, limit: int = 100
+) -> list[dict[str, Any]]:
+    """会话列表（最近活跃优先）；user_id=None 时返回全部（管理页用）。
+
+    limit 由调用方钳制（管理接口上限 500）；这里只做最终 LIMIT。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            if user_id is None:
+                cur.execute(
+                    f"""SELECT {_SESSION_COLS} FROM qa_session
+                        ORDER BY last_active_at DESC, id DESC
+                        LIMIT %s""",
+                    (int(limit),),
+                )
+            else:
+                cur.execute(
+                    f"""SELECT {_SESSION_COLS} FROM qa_session
+                        WHERE user_id = %s
+                        ORDER BY last_active_at DESC, id DESC
+                        LIMIT %s""",
+                    (int(user_id), int(limit)),
+                )
+            rows = cur.fetchall()
+        return [_row_to_session(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def migrate_user(old_user_id: int, new_user_id: int) -> dict[str, int]:
+    """把旧用户名下的会话与消息整体迁移到新用户（企微绑定已有账号时用）。
+
+    顺序按 FK 语义：先 qa_session.user_id，再 qa_message.user_id；目标用户必须
+    已存在（FK 约束兜底）。返回受影响行数 {sessions, messages}，便于审计日志。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE qa_session SET user_id = %s WHERE user_id = %s",
+                (new_user_id, old_user_id),
+            )
+            sessions = cur.rowcount
+            cur.execute(
+                "UPDATE qa_message SET user_id = %s WHERE user_id = %s",
+                (new_user_id, old_user_id),
+            )
+            messages = cur.rowcount
+        conn.commit()
+        return {"sessions": sessions, "messages": messages}
+    finally:
+        conn.close()
+
+
 def touch_session(
     session_id: int,
     last_code: Optional[str] = None,

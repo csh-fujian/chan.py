@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import meta_sync
 from .routers import (
+    agent,
     alerts,
     bsp,
     chan_config,
@@ -26,6 +27,7 @@ from .routers import (
     strategy,
     system,
     watchlist,
+    wecom,
 )
 
 log = logging.getLogger("meta_sync_scheduler")
@@ -231,6 +233,9 @@ async def _lifespan(app: FastAPI):
             bot = None
     else:
         wecom_log.info("企微长连接未启用 (WECOM_ENABLED=0)")
+    # 管理接口通过 app.state.wecom_bot 读取同一个实例（禁用/启动失败时为 None），
+    # 绝不二次构造 bot（否则同一 Bot 双实例会互踢连接）。
+    app.state.wecom_bot = bot
     # 企微推送调度：与长连接共用总开关，但独立于 bot 自身的配置守卫
     # （缺 BOT_ID/SECRET 也要按 WECOM_GROUP_WEBHOOK 发群推送）。
     if WECOM_ENABLED:
@@ -273,6 +278,9 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
+# lifespan 未运行（如直接挂载/单测）时的安全默认；正式启动由 _lifespan 覆盖。
+app.state.wecom_bot = None
+
 # ---- CORS 中间件 ----
 # 5174 = Vite 在 5173 被占时的自动换端口（本地开发便利）
 app.add_middleware(
@@ -301,3 +309,5 @@ app.include_router(system.router)
 app.include_router(qa.router)
 app.include_router(chan_config.router)
 app.include_router(pattern.router)
+app.include_router(agent.router)
+app.include_router(wecom.router)
