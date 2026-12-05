@@ -1,0 +1,387 @@
+# -*- coding: utf-8 -*-
+"""
+企微问答异步管线 — 路由 → agent 工具循环 → 落库（design §8.3）。
+
+调用方（企微回调 / Web `/api/agent/ask`）把同步阻塞的 LLM 与 DB 调用丢进
+`asyncio.to_thread`，本模块负责：
+- 读取会话历史并调用 `route`；
+- clarify / disabled 分支不跑 agent，直接落一条 assistant 行；
+- 用模块级 `asyncio.Semaphore` 限制全局 LLM 并发；
+- 用「线程 → call_soon_threadsafe → asyncio.Queue → 异步消费任务」桥接
+  文本增量，保证 on_delta 收到顺序一致、不丢增量；
+- 无论路由/LLM/工具失败，都落库并返回 `{"message", "route"}`，不向调用方抛。
+
+线程安全：worker 线程只通过 `call_soon_threadsafe` 触碰事件循环；队列的
+消费与 `on_delta` 调用全部固定在事件循环线程内串行执行。
+"""
+
+import asyncio
+import inspect
+import logging
+import os
+import time
+from typing import Any, Awaitable, Callable, Optional
+
+from ..wecom import session_store
+from ..wecom import settings as wecom_settings
+from . import context
+from .registry import effective_agents
+from .router import RouteResult, route
+from .runner import TIMEOUT_TEXT, AgentRunResult, run_agent
+
+log = logging.getLogger("agents.pipeline")
+
+AsyncOnDelta = Callable[[str], Awaitable[None]]
+
+
+def _concurrency() -> int:
+    """LLM 并发闸大小；非法环境变量回退 4，至少为 1。"""
+    try:
+        value = int(os.environ.get("WECOM_LLM_CONCURRENCY", "4"))
+    except (TypeError, ValueError):
+        value = 4
+    return max(value, 1)
+
+
+# 模块级并发闸：企微与 Web 问答共用（跨事件循环复用，Python 3.10+ 惰性绑定）
+_SEMAPHORE = asyncio.Semaphore(_concurrency())
+
+# 增量队列结束哨兵
+_SENTINEL = object()
+
+# 路由目标被禁用时的固定文案
+_DISABLED_TEXT = "这个能力暂时关闭了"
+
+
+# ---------------------------------------------------------------------------
+# 历史与落库辅助
+# ---------------------------------------------------------------------------
+
+def _load_history(session_id: Any, text: str, max_turns: int) -> list[dict]:
+    """读取会话中最近若干轮 user/assistant；当前用户消息若已落库则去重。"""
+    if not session_id:
+        return []
+    try:
+        rows = session_store.list_messages(session_id)
+    except Exception:
+        log.exception("读取会话历史失败: session=%s", session_id)
+        return []
+
+    history: list[dict] = []
+    for row in rows:
+        role = row.get("role")
+        content = row.get("content")
+        if role not in ("user", "assistant") or not content:
+            continue
+        history.append({"role": role, "content": content})
+
+    # handler 约定先落用户消息再跑 agent：构造上下文/路由时去掉末尾重复问题
+    if history and history[-1]["role"] == "user" and history[-1]["content"] == text:
+        history.pop()
+
+    if max_turns <= 0:
+        return []
+    return history[-max_turns * 2 :]
+
+
+def _load_history_sync(session_id: Any, text: str) -> list[dict]:
+    """在线程中读取历史并在同一线程内读设置，避免阻塞事件循环。"""
+    return _load_history(session_id, text, context.max_history_turns())
+
+
+def _entities(route_result: RouteResult) -> dict:
+    """落库实体；固定含 code/period 两键（可为 None）。"""
+    return {"code": route_result.code, "period": route_result.period}
+
+
+def _persist(
+    session_id: Any,
+    user_id: Any,
+    channel: str,
+    *,
+    content: str,
+    agent: Optional[str],
+    intent: Optional[str],
+    confidence: Optional[float],
+    entities: Optional[dict],
+    tool_calls: Optional[list],
+    tokens_in: Optional[int],
+    tokens_out: Optional[int],
+    latency_ms: int,
+    status: str,
+    error: Optional[str],
+) -> dict:
+    """落一条 assistant 行；DB 异常不应让调用方拿到异常。"""
+    if not session_id:
+        log.error("缺少 session_id，无法落库 assistant 消息")
+        return {
+            "role": "assistant",
+            "content": content,
+            "agent": agent,
+            "intent": intent,
+            "status": status,
+            "error": error,
+        }
+    try:
+        return session_store.append_assistant_message(
+            session_id,
+            user_id,
+            channel,
+            content,
+            agent,
+            intent,
+            confidence,
+            entities,
+            tool_calls,
+            tokens_in,
+            tokens_out,
+            latency_ms,
+            status,
+            error,
+            None,
+        )
+    except Exception:
+        log.exception("assistant 消息落库失败: session=%s", session_id)
+        return {
+            "role": "assistant",
+            "content": content,
+            "agent": agent,
+            "intent": intent,
+            "status": status,
+            "error": error,
+        }
+
+
+def _touch(session_id: Any, route_result: RouteResult) -> None:
+    """刷新会话活跃时间，并在有实体时更新 last_code/last_period。"""
+    if not session_id:
+        return
+    try:
+        session_store.touch_session(
+            session_id,
+            last_code=route_result.code,
+            last_period=route_result.period,
+        )
+    except Exception:
+        log.exception("刷新会话失败: session=%s", session_id)
+
+
+def _llm_timeout(user: dict, role: str) -> float:
+    """按角色取 LLM 超时；设置不可用时回退 90 秒。"""
+    try:
+        is_admin = bool(user.get("is_admin")) or role == "admin"
+        limit = wecom_settings.role_limit(role, is_admin) or {}
+        value = limit.get("llm_timeout")
+        return float(value) if value else 90.0
+    except Exception:
+        log.warning("读取 llm_timeout 失败，使用默认 90 秒")
+        return 90.0
+
+
+# ---------------------------------------------------------------------------
+# 增量桥接
+# ---------------------------------------------------------------------------
+
+async def _drain(queue: "asyncio.Queue", on_delta: AsyncOnDelta) -> None:
+    """事件循环内串行消费增量，保证顺序；回调异常只记录不中断。"""
+    while True:
+        item = await queue.get()
+        if item is _SENTINEL:
+            return
+        try:
+            result = on_delta(item)  # type: ignore[arg-type]
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            log.exception("on_delta 回调失败，已忽略该增量")
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+
+async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> dict:
+    """
+    跑完一条问答并落库。
+
+    返回 `{"message": assistant_message_dict, "route": RouteResult}`；
+    clarify / disabled / 路由异常 / LLM 异常都走同一返回契约。
+    """
+    started = time.monotonic()
+    user = user or {}
+    session = session or {}
+
+    session_id = session.get("id")
+    user_id = user.get("id") or session.get("user_id")
+    channel = session.get("channel") or "wecom"
+    role = str(user.get("role") or "viewer")
+
+    def elapsed_ms() -> int:
+        return int(round((time.monotonic() - started) * 1000))
+
+    history = await asyncio.to_thread(_load_history_sync, session_id, text)
+
+    # ---- 路由 ----
+    try:
+        route_result = await asyncio.to_thread(
+            route,
+            text,
+            history,
+            session.get("last_code"),
+            session.get("last_period"),
+        )
+    except Exception as exc:
+        log.exception("路由失败")
+        route_result = RouteResult(agent_key="fallback", confidence=0.0)
+        message = await asyncio.to_thread(
+            _persist,
+            session_id,
+            user_id,
+            channel,
+            content=TIMEOUT_TEXT,
+            agent="fallback",
+            intent="error",
+            confidence=route_result.confidence,
+            entities=_entities(route_result),
+            tool_calls=None,
+            tokens_in=None,
+            tokens_out=None,
+            latency_ms=elapsed_ms(),
+            status="error",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        await asyncio.to_thread(_touch, session_id, route_result)
+        return {"message": message, "route": route_result}
+
+    # ---- clarify：不跑 agent ----
+    if route_result.clarify:
+        message = await asyncio.to_thread(
+            _persist,
+            session_id,
+            user_id,
+            channel,
+            content=route_result.clarify,
+            agent="fallback",
+            intent="clarify",
+            confidence=route_result.confidence,
+            entities=_entities(route_result),
+            tool_calls=None,
+            tokens_in=None,
+            tokens_out=None,
+            latency_ms=elapsed_ms(),
+            status="ok",
+            error=None,
+        )
+        await asyncio.to_thread(_touch, session_id, route_result)
+        return {"message": message, "route": route_result}
+
+    # ---- 目标 agent 是否启用 ----
+    try:
+        agents = await asyncio.to_thread(effective_agents)
+    except Exception as exc:
+        log.exception("读取 agent 注册表失败")
+        message = await asyncio.to_thread(
+            _persist,
+            session_id,
+            user_id,
+            channel,
+            content=TIMEOUT_TEXT,
+            agent=route_result.agent_key,
+            intent="error",
+            confidence=route_result.confidence,
+            entities=_entities(route_result),
+            tool_calls=None,
+            tokens_in=None,
+            tokens_out=None,
+            latency_ms=elapsed_ms(),
+            status="error",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        await asyncio.to_thread(_touch, session_id, route_result)
+        return {"message": message, "route": route_result}
+
+    if route_result.agent_key not in agents:
+        message = await asyncio.to_thread(
+            _persist,
+            session_id,
+            user_id,
+            channel,
+            content=_DISABLED_TEXT,
+            agent=route_result.agent_key,
+            intent="disabled",
+            confidence=route_result.confidence,
+            entities=_entities(route_result),
+            tool_calls=None,
+            tokens_in=None,
+            tokens_out=None,
+            latency_ms=elapsed_ms(),
+            status="ok",
+            error=None,
+        )
+        await asyncio.to_thread(_touch, session_id, route_result)
+        return {"message": message, "route": route_result}
+
+    spec = agents[route_result.agent_key]
+    today = time.strftime("%Y-%m-%d")
+    messages = await asyncio.to_thread(
+        context.build_messages, session, history, text, spec, today, role
+    )
+    timeout = await asyncio.to_thread(_llm_timeout, user, role)
+
+    # ---- 线程增量 → 事件循环队列 → 异步 on_delta（有序无损） ----
+    loop = asyncio.get_running_loop()
+    queue: "asyncio.Queue" = asyncio.Queue()
+
+    def emit(delta: str) -> None:
+        """worker 线程回调：只把增量排进事件循环，不直接触碰 asyncio 对象。"""
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, delta)
+        except RuntimeError:
+            log.warning("事件循环已关闭，丢弃增量: %r", delta)
+
+    consumer = asyncio.create_task(_drain(queue, on_delta))
+
+    try:
+        async with _SEMAPHORE:
+            run_result = await asyncio.to_thread(
+                run_agent, spec, messages, role, emit, timeout
+            )
+    except Exception as exc:  # run_agent 自身已兜底，这里防极端线程错误
+        log.exception("agent 线程异常")
+        run_result = AgentRunResult(
+            content=TIMEOUT_TEXT,
+            tool_calls=[],
+            tokens_in=0,
+            tokens_out=0,
+            status="error",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    finally:
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, _SENTINEL)
+        except RuntimeError:
+            pass
+        try:
+            await consumer
+        except Exception:
+            log.exception("增量消费任务异常")
+
+    message = await asyncio.to_thread(
+        _persist,
+        session_id,
+        user_id,
+        channel,
+        content=run_result.content,
+        agent=route_result.agent_key,
+        intent=route_result.agent_key,
+        confidence=route_result.confidence,
+        entities=_entities(route_result),
+        tool_calls=run_result.tool_calls,
+        tokens_in=run_result.tokens_in,
+        tokens_out=run_result.tokens_out,
+        latency_ms=elapsed_ms(),
+        status=run_result.status,
+        error=run_result.error,
+    )
+    await asyncio.to_thread(_touch, session_id, route_result)
+    return {"message": message, "route": route_result}
