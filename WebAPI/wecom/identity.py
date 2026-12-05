@@ -274,6 +274,32 @@ def bind_identity(user_id: int, wecom_userid: str, display_name: str = "") -> No
         conn.close()
 
 
+def touch_identity(user_id: int, chat_id: str = "") -> None:
+    """刷新身份最近活跃时间；chat_id 非空时一并更新（主动消息需要它）。
+
+    每条消息都会调用，属于观测数据：调用方应容忍失败。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            if chat_id:
+                cur.execute(
+                    """UPDATE wecom_identity
+                       SET last_seen_at = NOW(), chat_id = %s
+                       WHERE user_id = %s""",
+                    (chat_id, user_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE wecom_identity SET last_seen_at = NOW() WHERE user_id = %s",
+                    (user_id,),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def set_blocked(user_id: int, blocked: bool) -> None:
     """设置身份封禁标记（无绑定行时无副作用）。"""
     _ensure_tables()
