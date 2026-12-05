@@ -188,7 +188,7 @@ def _execute_run(
                 )
 
     try:
-        fn(run_id if run_id is not None else 0)
+        result = fn(run_id if run_id is not None else 0)
     except Exception as e:
         # 先落失败终态再原样抛出，调用方（日终链路）仍能看到原始异常
         if run_id is not None:
@@ -199,10 +199,16 @@ def _execute_run(
         _publish(run_id)
         raise
 
+    # 任务函数以 {"skipped": 原因} 表达「无工作可做」：落 skipped 而非 succeeded，
+    # 便于后台一眼看出空跑（如 DuckDB 无标的、KL_INGEST_CONFIG 未配置）。
+    skipped = result.get("skipped") if isinstance(result, dict) else None
+    status = "skipped" if skipped else "succeeded"
     if run_id is not None:
-        task_store.finish_run(run_id, "succeeded")
+        task_store.finish_run(
+            run_id, status, str(skipped) if skipped else None
+        )
     _publish(run_id)
-    return _final_run(kind, params, run_id, "succeeded")
+    return _final_run(kind, params, run_id, status)
 
 
 def record(

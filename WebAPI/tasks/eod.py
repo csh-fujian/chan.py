@@ -41,8 +41,14 @@ KL_INGEST_AT = os.environ.get("KL_INGEST_AT", "15:35")
 EOD_POST_AT = os.environ.get("EOD_POST_AT", "17:00")
 KL_INGEST_TIMEOUT_SECONDS = int(os.environ.get("KL_INGEST_TIMEOUT_SECONDS", "1800"))
 KL_INGEST_CONFIG = os.environ.get("KL_INGEST_CONFIG", "")
-# EOD_CHAIN_ENABLED=0 关闭整条日终链路（回滚手段：关调度即可）
-EOD_CHAIN_ENABLED = os.environ.get("EOD_CHAIN_ENABLED", "1") != "0"
+# EOD_CHAIN_ENABLED=0 关闭整条日终链路（回滚手段：关调度即可）；
+# 兼容 0/false/off/no（大小写不敏感）。
+EOD_CHAIN_ENABLED = os.environ.get("EOD_CHAIN_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "off",
+    "no",
+)
 
 # 灌数临时配置的限频/会话参数：与 Data/ingest_config.example.json 及
 # download_kl 默认值保持同一口径（脚本读不到的值会回退到自身默认）。
@@ -52,11 +58,11 @@ REQUEST_INTERVAL_SECONDS = 0.5
 RETRY_ATTEMPTS = 3
 MAX_CONSECUTIVE_FAILURES = 10
 
-# 后链顺序（单步失败不中断）
+# 后链顺序（单步失败不中断）；每步显式接收当日日期，避免跨零点时用错日期。
 POST_STEPS = (
-    ("signal_sync", lambda run_id: sync.sync_once()),
-    ("outcome_eval", lambda run_id: outcome.evaluate_due(date.today().isoformat())),
-    ("alert_eod", lambda run_id: alert_engine.run_eod()),
+    ("signal_sync", lambda today: sync.sync_once()),
+    ("outcome_eval", lambda today: outcome.evaluate_due(today)),
+    ("alert_eod", lambda today: alert_engine.run_eod()),
 )
 
 
@@ -87,12 +93,18 @@ def _db_path() -> str:
     return DUCKDB_PATH or ""
 
 
-def _list_daily_codes() -> list[str]:
-    """库内已有 ``K_DAY/QFQ`` 的代码（去重升序）；库缺失/不可读返回空。"""
+def _list_daily_codes() -> list[str] | dict:
+    """库内已有 ``K_DAY/QFQ`` 的代码（去重升序）。
+
+    库缺失/不可读/无匹配行时返回 ``{"skipped": ...}``：让 ``task_manager``
+    把本次运行记为 skipped，而不是看起来成功的空跑。
+    """
     db_path = _db_path()
     if not db_path or not os.path.exists(db_path):
-        log.warning("DuckDB 不存在（%s），无可灌数标的", db_path)
-        return []
+        log.warning(
+            "kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path
+        )
+        return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
 
     conn = None
     try:
@@ -105,11 +117,18 @@ def _list_daily_codes() -> list[str]:
         ).fetchall()
     except Exception as e:
         log.warning("读取灌数标的失败（按空处理）: %s", type(e).__name__)
-        return []
+        rows = []
     finally:
         if conn is not None:
             conn.close()
-    return [str(row[0]) for row in rows if row and row[0]]
+
+    codes = [str(row[0]) for row in rows if row and row[0]]
+    if not codes:
+        log.warning(
+            "kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path
+        )
+        return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
+    return codes
 
 
 def _build_ingest_config(codes: list[str], db_path: str) -> dict:
@@ -134,6 +153,27 @@ def _build_ingest_config(codes: list[str], db_path: str) -> dict:
     }
 
 
+def _ingest_env() -> dict[str, str]:
+    """子进程环境：继承当前环境，并把仓库根放进 PYTHONPATH。
+
+    ``Data/download_kl.py`` 以文件方式运行，sys.path[0] 是 ``<repo>/Data``，
+    不补 PYTHONPATH 时 import 不到 ``ChanAnalyse``。
+    """
+    env = dict(os.environ)
+    repo = str(REPO_ROOT)
+    inherited = os.environ.get("PYTHONPATH")
+    env["PYTHONPATH"] = repo + (os.pathsep + inherited if inherited else "")
+    return env
+
+
+def _decode_tail(value) -> str:
+    if not value:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")[-2000:]
+    return str(value)[-2000:]
+
+
 def _run_ingest_script(config_path: str) -> dict:
     """以子进程跑灌数脚本；非零退出/超时转 RuntimeError（带输出尾部）。"""
     cmd = [sys.executable, "Data/download_kl.py", "--config", config_path]
@@ -143,11 +183,16 @@ def _run_ingest_script(config_path: str) -> dict:
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=KL_INGEST_TIMEOUT_SECONDS,
+            env=_ingest_env(),
         )
     except subprocess.TimeoutExpired as e:
+        tail = _decode_tail(e.stderr) or _decode_tail(e.stdout)
         raise RuntimeError(
-            "灌数脚本超时（%ss）: %s" % (KL_INGEST_TIMEOUT_SECONDS, config_path)
+            "灌数脚本超时（%ss）: %s%s"
+            % (KL_INGEST_TIMEOUT_SECONDS, config_path, (": " + tail) if tail else "")
         ) from e
 
     result = {
@@ -169,6 +214,8 @@ def run_kl_ingest(run_id: int) -> dict:
         return _run_ingest_script(KL_INGEST_CONFIG)
 
     codes = _list_daily_codes()
+    if isinstance(codes, dict):
+        return codes
     if not codes:
         return {"skipped": "无可灌数标的"}
 
@@ -231,7 +278,9 @@ def run_post_chain(today: str) -> None:
 
     for kind, fn in POST_STEPS:
         try:
-            task_manager.record(kind, fn)
+            task_manager.record(
+                kind, lambda run_id, _fn=fn, _today=today: _fn(_today)
+            )
         except Exception as e:
             log.exception("日终链路步骤失败: %s", kind)
             _notify_failure(kind, e)

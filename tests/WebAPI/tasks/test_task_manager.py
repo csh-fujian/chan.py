@@ -161,6 +161,23 @@ def test_record_marks_succeeded(fake_store):
     assert fake_store.runs[1]["status"] == "succeeded"
 
 
+def test_record_marks_skipped_when_result_says_so(fake_store):
+    """任务函数返回 {"skipped": 原因} → 终态 skipped、原因落 error。"""
+    run = tm.record("kl_ingest", lambda run_id: {"skipped": "DuckDB 无标的"})
+
+    assert run["status"] == "skipped"
+    assert run["error"] == "DuckDB 无标的"
+    assert fake_store.runs[1]["status"] == "skipped"
+    assert fake_store.runs[1]["error"] == "DuckDB 无标的"
+
+
+def test_record_result_without_skipped_key_still_succeeds(fake_store):
+    run = tm.record("kl_ingest", lambda run_id: {"returncode": 0})
+
+    assert run["status"] == "succeeded"
+    assert fake_store.runs[1]["status"] == "succeeded"
+
+
 def test_record_without_pg_still_runs_fn(monkeypatch):
     monkeypatch.setattr(tm.task_store, "create_run", lambda kind, params=None: None)
     monkeypatch.setattr(tm.task_store, "start_run", _never)

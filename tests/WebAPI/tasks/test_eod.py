@@ -81,6 +81,12 @@ def test_run_kl_ingest_unconfigured_builds_temp_config(monkeypatch):
     assert captured["kwargs"]["capture_output"] is True
     assert captured["kwargs"]["text"] is True
     assert captured["kwargs"]["timeout"] == eod.KL_INGEST_TIMEOUT_SECONDS
+    # 子进程必须继承环境并把仓库根放进 PYTHONPATH（否则 import 不到 ChanAnalyse）
+    assert str(eod.REPO_ROOT) in captured["kwargs"]["env"]["PYTHONPATH"].split(
+        os.pathsep
+    )
+    assert captured["kwargs"]["encoding"] == "utf-8"
+    assert captured["kwargs"]["errors"] == "replace"
 
 
 def test_run_kl_ingest_configured_uses_path_directly(monkeypatch):
@@ -101,14 +107,36 @@ def test_run_kl_ingest_configured_uses_path_directly(monkeypatch):
 
 
 def test_run_kl_ingest_no_codes_skips(monkeypatch):
-    """库内没有任何日线代码 → 不启动脚本，返回 skipped。"""
+    """库内没有 K_DAY/QFQ 代码 → 不启动脚本，run 记为 skipped（不是 succeeded）。"""
     calls: list = []
+    finished: dict = {}
     monkeypatch.setattr(eod, "KL_INGEST_CONFIG", "")
-    monkeypatch.setattr(eod, "_list_daily_codes", lambda: [])
+    monkeypatch.setattr(
+        eod,
+        "_list_daily_codes",
+        lambda: {"skipped": "DuckDB 无 K_DAY/QFQ 股票"},
+    )
     monkeypatch.setattr(eod.subprocess, "run", _fake_run_factory(calls))
+    monkeypatch.setattr(eod.task_store, "create_run", lambda kind, params=None: 5)
+    monkeypatch.setattr(eod.task_store, "start_run", lambda rid: True)
+    monkeypatch.setattr(
+        eod.task_store,
+        "finish_run",
+        lambda rid, status, error=None: finished.update(
+            rid=rid, status=status, error=error
+        ),
+    )
+    monkeypatch.setattr(eod.task_store, "get_run", lambda rid: None)
 
-    assert eod.run_kl_ingest(0) == {"skipped": "无可灌数标的"}
+    run = eod.task_manager.record("kl_ingest", eod.run_kl_ingest)
+
     assert calls == []
+    assert finished == {
+        "rid": 5,
+        "status": "skipped",
+        "error": "DuckDB 无 K_DAY/QFQ 股票",
+    }
+    assert run["status"] == "skipped"
 
 
 def test_run_kl_ingest_nonzero_exit_raises_with_tail(monkeypatch):
@@ -131,7 +159,9 @@ def test_run_kl_ingest_timeout_raises(monkeypatch):
     monkeypatch.setattr(eod, "KL_INGEST_CONFIG", "cfg.json")
 
     def fake_run(cmd, **kwargs):
-        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 0))
+        raise subprocess.TimeoutExpired(
+            cmd, kwargs.get("timeout", 0), output="partial-out", stderr="partial-err"
+        )
 
     monkeypatch.setattr(eod.subprocess, "run", fake_run)
 
@@ -139,6 +169,27 @@ def test_run_kl_ingest_timeout_raises(monkeypatch):
         eod.run_kl_ingest(0)
 
     assert "超时" in str(excinfo.value)
+    # TimeoutExpired 自带的输出尾部也要进错误信息，便于排查卡在哪
+    assert "partial-err" in str(excinfo.value)
+
+
+def test_run_kl_ingest_timeout_removes_temp_file(monkeypatch):
+    """超时同样走 finally，临时配置不得残留。"""
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["path"] = cmd[3]
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 0))
+
+    monkeypatch.setattr(eod, "KL_INGEST_CONFIG", "")
+    monkeypatch.setattr(eod, "_list_daily_codes", lambda: ["sz.000001"])
+    monkeypatch.setattr(eod, "_db_path", lambda: "db.duckdb")
+    monkeypatch.setattr(eod.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError):
+        eod.run_kl_ingest(0)
+
+    assert not os.path.exists(captured["path"])
 
 
 def test_run_kl_ingest_temp_file_removed_on_failure(monkeypatch):
@@ -190,11 +241,30 @@ def test_list_daily_codes_reads_duckdb(monkeypatch, tmp_path):
     assert eod._list_daily_codes() == ["sh.600000", "sz.000001"]
 
 
-def test_list_daily_codes_missing_db_returns_empty(monkeypatch, tmp_path):
+def test_list_daily_codes_missing_db_returns_skipped(monkeypatch, tmp_path):
     import WebAPI.config as config
 
     monkeypatch.setattr(config, "DUCKDB_PATH", str(tmp_path / "absent.duckdb"))
-    assert eod._list_daily_codes() == []
+    assert eod._list_daily_codes() == {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
+
+
+def test_list_daily_codes_empty_table_returns_skipped(monkeypatch, tmp_path):
+    """库可读但没有 K_DAY/QFQ 行 → 同样返回 skipped，而不是空列表。"""
+    duckdb = pytest.importorskip("duckdb")
+    db_path = tmp_path / "empty.duckdb"
+    conn = duckdb.connect(str(db_path))
+    try:
+        conn.execute(
+            "CREATE TABLE kline (code VARCHAR, kl_type VARCHAR, autype VARCHAR, "
+            "time_key TIMESTAMP)"
+        )
+    finally:
+        conn.close()
+
+    import WebAPI.config as config
+
+    monkeypatch.setattr(config, "DUCKDB_PATH", str(db_path))
+    assert eod._list_daily_codes() == {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
 
 
 # ---------------------------------------------------------------- 水位与后链
@@ -313,6 +383,47 @@ def test_eod_loop_ingests_then_posts_in_order(monkeypatch):
 
     assert sleeps[:2] == [1.0, 2.0]
     assert events == ["kl_ingest", "post:" + date.today().isoformat()]
+
+
+def _run_lifespan_with_eod_flag(monkeypatch, enabled: bool) -> list:
+    """跑一次最小化 lifespan；返回 eod_loop 被创建/调用的记录。"""
+    from WebAPI import app as app_module
+
+    created: list = []
+
+    async def fake_loop():
+        created.append("eod")
+
+    async def noop_async():
+        return None
+
+    monkeypatch.setattr(eod, "eod_loop", fake_loop)
+    monkeypatch.setattr(eod, "EOD_CHAIN_ENABLED", enabled)
+    # 关闭其余后台入口：测试不需要真实日历/企微/网络，只验证门控。
+    monkeypatch.setattr(app_module, "BSP_CATCHUP_ENABLED", False)
+    monkeypatch.setattr(app_module, "STRATEGY_SCAN_ENABLED", False)
+    monkeypatch.setattr(app_module, "WECOM_ENABLED", False)
+    monkeypatch.setattr(app_module.signal_sync, "SIGNAL_SYNC_ENABLED", False)
+    monkeypatch.setattr(
+        app_module.system_store, "ensure_permission_seeds", lambda: None
+    )
+    monkeypatch.setattr(app_module.task_manager, "start", noop_async)
+    monkeypatch.setattr(app_module.task_manager, "stop", noop_async)
+
+    async def scenario():
+        async with app_module._lifespan(app_module.app):
+            await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+    return created
+
+
+def test_lifespan_skips_eod_chain_when_disabled(monkeypatch):
+    assert _run_lifespan_with_eod_flag(monkeypatch, False) == []
+
+
+def test_lifespan_starts_eod_chain_when_enabled(monkeypatch):
+    assert _run_lifespan_with_eod_flag(monkeypatch, True) == ["eod"]
 
 
 def test_seconds_until_is_shared_from_eod():
