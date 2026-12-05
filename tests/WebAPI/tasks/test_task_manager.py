@@ -171,6 +171,32 @@ def test_record_marks_skipped_when_result_says_so(fake_store):
     assert fake_store.runs[1]["error"] == "DuckDB 无标的"
 
 
+@pytest.mark.parametrize("value", [0, False, 3])
+def test_record_ignores_non_string_skipped_counts(fake_store, value):
+    """`skipped` 是数量（run_eod 口径）时不能误判为任务级跳过。"""
+    run = tm.record(
+        "alert_eod", lambda run_id: {"evaluated": 2, "skipped": value}
+    )
+
+    assert run["status"] == "succeeded"
+    assert run["error"] is None
+    assert fake_store.runs[1]["status"] == "succeeded"
+
+
+def test_record_marks_skipped_for_skipped_reason(fake_store):
+    run = tm.record("kl_ingest", lambda run_id: {"skipped_reason": " 无数据 "})
+
+    assert run["status"] == "skipped"
+    assert run["error"] == "无数据"
+
+
+def test_record_blank_string_skipped_is_success(fake_store):
+    run = tm.record("kl_ingest", lambda run_id: {"skipped": "   "})
+
+    assert run["status"] == "succeeded"
+    assert fake_store.runs[1]["status"] == "succeeded"
+
+
 def test_record_result_without_skipped_key_still_succeeds(fake_store):
     run = tm.record("kl_ingest", lambda run_id: {"returncode": 0})
 

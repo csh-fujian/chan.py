@@ -87,6 +87,21 @@ def test_run_kl_ingest_unconfigured_builds_temp_config(monkeypatch):
     )
     assert captured["kwargs"]["encoding"] == "utf-8"
     assert captured["kwargs"]["errors"] == "replace"
+    assert captured["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_ingest_env_dedupes_repo_and_sets_io_encoding(monkeypatch):
+    repo = str(eod.REPO_ROOT)
+    # 已包含仓库根：不重复前置
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([repo, "C:/other"]))
+    env = eod._ingest_env()
+    assert env["PYTHONPATH"].split(os.pathsep) == [repo, "C:/other"]
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+    # 未包含仓库根：前置一次
+    monkeypatch.setenv("PYTHONPATH", "C:/other")
+    env = eod._ingest_env()
+    assert env["PYTHONPATH"].split(os.pathsep) == [repo, "C:/other"]
 
 
 def test_run_kl_ingest_configured_uses_path_directly(monkeypatch):

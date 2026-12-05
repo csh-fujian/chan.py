@@ -154,15 +154,20 @@ def _build_ingest_config(codes: list[str], db_path: str) -> dict:
 
 
 def _ingest_env() -> dict[str, str]:
-    """子进程环境：继承当前环境，并把仓库根放进 PYTHONPATH。
+    """子进程环境：继承当前环境，并把仓库根放进 PYTHONPATH（已存在则不重复）。
 
     ``Data/download_kl.py`` 以文件方式运行，sys.path[0] 是 ``<repo>/Data``，
-    不补 PYTHONPATH 时 import 不到 ``ChanAnalyse``。
+    不补 PYTHONPATH 时 import 不到 ``ChanAnalyse``。顺带固定子进程 stdio 编码，
+    避免 Windows 管道下中文日志乱码。
     """
     env = dict(os.environ)
     repo = str(REPO_ROOT)
-    inherited = os.environ.get("PYTHONPATH")
-    env["PYTHONPATH"] = repo + (os.pathsep + inherited if inherited else "")
+    inherited = os.environ.get("PYTHONPATH", "")
+    parts = [part for part in inherited.split(os.pathsep) if part]
+    if repo not in parts:
+        parts.insert(0, repo)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 

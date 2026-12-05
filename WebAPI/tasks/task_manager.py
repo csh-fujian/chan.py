@@ -199,14 +199,19 @@ def _execute_run(
         _publish(run_id)
         raise
 
-    # 任务函数以 {"skipped": 原因} 表达「无工作可做」：落 skipped 而非 succeeded，
-    # 便于后台一眼看出空跑（如 DuckDB 无标的、KL_INGEST_CONFIG 未配置）。
-    skipped = result.get("skipped") if isinstance(result, dict) else None
-    status = "skipped" if skipped else "succeeded"
+    # 任务函数以 {"skipped": "原因"}（或 skipped_reason）表达「无工作可做」：
+    # 落 skipped 而非 succeeded。只认非空字符串——alert_engine.run_eod() 的
+    # skipped 是「跳过的规则/标的数量」，数字不能误判成任务级跳过。
+    skip_reason = None
+    if isinstance(result, dict):
+        for key in ("skipped_reason", "skipped"):
+            value = result.get(key)
+            if isinstance(value, str) and value.strip():
+                skip_reason = value.strip()
+                break
+    status = "skipped" if skip_reason else "succeeded"
     if run_id is not None:
-        task_store.finish_run(
-            run_id, status, str(skipped) if skipped else None
-        )
+        task_store.finish_run(run_id, status, skip_reason)
     _publish(run_id)
     return _final_run(kind, params, run_id, status)
 
