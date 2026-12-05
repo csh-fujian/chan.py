@@ -350,3 +350,51 @@ CREATE TABLE IF NOT EXISTS agent_config (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 2026-12-05 企微推送任务/日志/信号快照
+-- 设计 §9.4：push_task（任务，种子两行）、push_log（发送日志，同日成功唯一）、
+-- push_signal_snapshot（「较昨日新增」的信号键快照，§10.4 差分用）。
+-- 实际惰性 DDL 在 WebAPI/wecom/push_store._ensure_tables()，此处为变更记录；
+-- 两处定义须保持一致。
+-- 幂等：CREATE TABLE / INDEX IF NOT EXISTS；种子行 ON CONFLICT (key) DO NOTHING，
+--       重复执行不会覆盖后台改过的时间/开关/参数。
+CREATE TABLE IF NOT EXISTS push_task (
+    id          SERIAL PRIMARY KEY,
+    key         VARCHAR NOT NULL UNIQUE,       -- 'market_open' / 'market_close'
+    name        VARCHAR NOT NULL,
+    time        VARCHAR NOT NULL,              -- 'HH:MM' 本地时间
+    trading_day_only BOOLEAN NOT NULL DEFAULT TRUE,
+    target      VARCHAR NOT NULL DEFAULT 'group_webhook',
+    params      JSONB NOT NULL DEFAULT '{}',   -- 渲染器参数
+    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    last_run_at TIMESTAMPTZ,
+    last_status VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS push_log (
+    id          SERIAL PRIMARY KEY,
+    task_id     INTEGER NOT NULL REFERENCES push_task(id),
+    task_date   DATE NOT NULL,
+    content     TEXT,
+    status      VARCHAR NOT NULL,              -- ok | skipped | error
+    detail      TEXT,                          -- HTTP 状态 / 跳过原因
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- 同一任务同一天成功只发一次；skipped/error 可重复记录
+CREATE UNIQUE INDEX IF NOT EXISTS uq_push_log_task_ok
+    ON push_log (task_id, task_date) WHERE status = 'ok';
+
+CREATE TABLE IF NOT EXISTS push_signal_snapshot (
+    task_date  DATE NOT NULL,
+    kind       VARCHAR NOT NULL,               -- bsp | pattern
+    sig_key    VARCHAR NOT NULL,               -- bsp: code|kl_type|bsp_date|types
+                                               -- pattern: code|kl_type|type|pre_time|outcome
+                                               -- （基线回退：code|kl_type|type|pattern_date）
+    PRIMARY KEY (task_date, kind, sig_key)
+);
+
+INSERT INTO push_task (key, name, time, trading_day_only, target, params, enabled)
+VALUES
+    ('market_open',  '开盘速览', '09:26', TRUE, 'group_webhook', '{}'::jsonb, TRUE),
+    ('market_close', '收盘速览', '17:00', TRUE, 'group_webhook', '{}'::jsonb, TRUE)
+ON CONFLICT (key) DO NOTHING;
+
