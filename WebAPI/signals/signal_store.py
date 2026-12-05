@@ -154,6 +154,17 @@ def _ensure_tables() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_signal_event_code_kl "
                 "ON signal_event (code, kl_type)"
             )
+            # 每类来源的回填水位：存在行 = 该类已完成首次回填（R13）。
+            # 不再用全局 signal_event 是否为空判断，避免「首轮某类失败/为空」
+            # 导致历史信号在后续轮次被当成新信号。
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS signal_sync_state (
+                    kind          VARCHAR PRIMARY KEY,
+                    backfilled_at TIMESTAMPTZ NOT NULL
+                )
+                """
+            )
         conn.commit()
     finally:
         conn.close()
@@ -165,7 +176,7 @@ def ensure_tables() -> None:
 
 
 def is_empty() -> bool:
-    """台账是否为空（首次同步判定回填用）。PG 不可达按「空」处理。"""
+    """台账是否为空（保留给查询/测试；同步回填已改为按类判定）。"""
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -173,6 +184,23 @@ def is_empty() -> bool:
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT NOT EXISTS (SELECT 1 FROM signal_event)")
+            return bool(cur.fetchone()[0])
+    finally:
+        conn.close()
+
+
+def is_kind_backfilled(kind: str) -> bool:
+    """该类是否已完成首次回填（``signal_sync_state`` 有行）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM signal_sync_state WHERE kind = %s)",
+                (kind,),
+            )
             return bool(cur.fetchone()[0])
     finally:
         conn.close()
@@ -186,21 +214,10 @@ def _dedup_rows(rows: list[SignalRow]) -> list[SignalRow]:
     return list(seen.values())
 
 
-def upsert_many(
-    rows: list[SignalRow], backfilled: bool
-) -> dict[str, Any]:
-    """批量写入信号；返回 ``{"added": [新增事件], "updated": int}``。
-
-    冲突时只更新 ``last_seen_at`` / ``payload`` / ``grade_score``：
-    ``status``（含已失效）、``first_seen_at``、``backfilled`` 均保持原值。
-    """
+def _insert_rows(cur, rows: list[SignalRow], backfilled: bool) -> dict:
+    """在调用方事务内写入一批信号（调用方负责 commit/rollback）。"""
     result: dict[str, Any] = {"added": [], "updated": 0}
     if not rows:
-        return result
-
-    _ensure_tables()
-    conn = _get_pg_conn()
-    if conn is None:
         return result
 
     sql = f"""
@@ -232,17 +249,35 @@ def upsert_many(
         )
         for row in _dedup_rows(rows)
     ]
+    fetched = execute_values(cur, sql, values, template=template, fetch=True)
+    for row in fetched:
+        event = _row_to_event(row[:-1])
+        if row[-1]:
+            result["added"].append(event)
+        else:
+            result["updated"] += 1
+    return result
+
+
+def upsert_many(
+    rows: list[SignalRow], backfilled: bool
+) -> dict[str, Any]:
+    """批量写入信号；返回 ``{"added": [新增事件], "updated": int}``。
+
+    冲突时只更新 ``last_seen_at`` / ``payload`` / ``grade_score``：
+    ``status``（含已失效）、``first_seen_at``、``backfilled`` 均保持原值。
+    """
+    if not rows:
+        return {"added": [], "updated": 0}
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return {"added": [], "updated": 0}
+
     try:
         with conn.cursor() as cur:
-            fetched = execute_values(
-                cur, sql, values, template=template, fetch=True
-            )
-            for row in fetched:
-                event = _row_to_event(row[:-1])
-                if row[-1]:
-                    result["added"].append(event)
-                else:
-                    result["updated"] += 1
+            result = _insert_rows(cur, rows, backfilled)
         conn.commit()
     except Exception as e:  # 台账写失败不能拖垮同步循环
         conn.rollback()
@@ -250,6 +285,53 @@ def upsert_many(
         return {"added": [], "updated": 0}
     finally:
         conn.close()
+    return result
+
+
+def upsert_kind(rows: list[SignalRow], kind: str) -> dict[str, Any]:
+    """按来源类别写入信号，并在同一事务内维护该类回填水位（R13）。
+
+    返回 ``{"added", "updated", "backfilled", "persisted"}``：
+    - 无 ``signal_sync_state`` 行 → 本批全部 ``backfilled=True``，提交前写入
+      状态行；因此适配器读取失败不会留下状态行，下次成功仍按回填处理；
+    - 已有状态行 → 正常 upsert（新键按真实新信号计入 ``added``）；
+    - ``persisted=False`` 表示数据库不可用/写入失败，调用方应视为该类失败。
+    """
+    result: dict[str, Any] = {
+        "added": [],
+        "updated": 0,
+        "backfilled": False,
+        "persisted": False,
+    }
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return result
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM signal_sync_state WHERE kind = %s", (kind,)
+            )
+            backfilled = cur.fetchone() is None
+            inserted = _insert_rows(cur, rows, backfilled)
+            if backfilled:
+                cur.execute(
+                    "INSERT INTO signal_sync_state (kind, backfilled_at) "
+                    "VALUES (%s, NOW()) ON CONFLICT (kind) DO NOTHING",
+                    (kind,),
+                )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        log.warning("按类写入信号台账失败 kind=%s: %s", kind, e)
+        return result
+    finally:
+        conn.close()
+
+    result.update(inserted)
+    result["backfilled"] = backfilled
+    result["persisted"] = True
     return result
 
 

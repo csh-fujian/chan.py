@@ -158,14 +158,48 @@ def test_stats_returns_empty_without_outcome_table(pg_conn, monkeypatch):
     assert signal_store.stats() == []
 
 
+def test_upsert_kind_backfills_once_and_marks_state(pg_conn, monkeypatch):
+    use_pg(monkeypatch, signal_store, pg_conn)
+
+    assert signal_store.is_kind_backfilled("bsp") is False
+
+    first = signal_store.upsert_kind([_row("k1")], "bsp")
+
+    assert first["persisted"] is True
+    assert first["backfilled"] is True
+    assert [e["dedup_key"] for e in first["added"]] == ["k1"]
+    assert signal_store.is_kind_backfilled("bsp") is True
+
+    second = signal_store.upsert_kind([_row("k1"), _row("k2")], "bsp")
+
+    assert second["backfilled"] is False
+    assert [e["dedup_key"] for e in second["added"]] == ["k2"]
+    assert second["updated"] == 1
+
+
+def test_upsert_kind_marks_empty_source_as_backfilled(pg_conn, monkeypatch):
+    use_pg(monkeypatch, signal_store, pg_conn)
+
+    result = signal_store.upsert_kind([], "pattern")
+
+    assert result["persisted"] is True
+    assert result["backfilled"] is True
+    assert result["added"] == []
+    assert signal_store.is_kind_backfilled("pattern") is True
+
+
 def test_store_degrades_without_pg(monkeypatch):
     monkeypatch.setattr(signal_store, "_get_pg_conn", lambda: None)
 
     assert signal_store.is_empty() is True
+    assert signal_store.is_kind_backfilled("bsp") is False
     assert signal_store.upsert_many([_row("k1")], backfilled=True) == {
         "added": [],
         "updated": 0,
     }
+    degraded = signal_store.upsert_kind([_row("k1")], "bsp")
+    assert degraded["persisted"] is False
+    assert degraded["added"] == []
     assert signal_store.active_keys("bsp") == set()
     assert signal_store.invalidate_missing("bsp", set()) == 0
     assert signal_store.list_events()["items"] == []

@@ -156,6 +156,20 @@ def _bsp_row(item: dict, structure_cache: dict) -> SignalRow:
         code, kl_type, bsp_date, is_buy,
         _structure=structure_cache[cache_key],
     )
+    # 同侧校验（R15/D5）：已确认结构可能晚于信号或回退到更早的笔，推导出的
+    # 价位若落在信号价的错误一侧就置空——宁可没有止损/目标，也不给反向导引。
+    price = _num(item.get("price"))
+    if price is not None:
+        if is_buy:
+            if stop is not None and not stop < price:
+                stop = None
+            if target is not None and not price < target:
+                target = None
+        else:
+            if stop is not None and not stop > price:
+                stop = None
+            if target is not None and not price > target:
+                target = None
 
     grade = item.get("grade_score")
     return {
@@ -206,14 +220,35 @@ def _pattern_row(item: dict) -> SignalRow:
     kl_type = str(item.get("kl_type") or "")
     pattern_type = str(item.get("pattern_type") or "")
     confirm_time_key = str(item.get("confirm_time_key") or "")
+    direction = str(item.get("direction") or "buy")
 
     detail = item.get("detail")
     detail = detail if isinstance(detail, dict) else {}
     predict = detail.get("predict")
     predict = predict if isinstance(predict, dict) else None
-    ref_price = None
-    if predict is not None:
-        ref_price = _num(predict.get("pre_ref_price"))
+    price = _num(item.get("price"))
+    ref_price = _num(predict.get("pre_ref_price")) if predict else None
+
+    # 预测参考价是「突破线」：未确认时它是目标位；确认后价格已越过该线，
+    # 再当目标会导致 hit_target 从确认当天起恒为真。确认后它只能作失效线
+    # （止损）；落在错误一侧则两者都不给（D5 允许为空）。
+    stop = None
+    target = None
+    if predict is not None and ref_price is not None and price is not None:
+        outcome = predict.get("outcome")
+        if outcome is None:
+            # 更早的预测行没有 outcome：detail.confirmed=False 即 pending
+            outcome = "pending" if detail.get("confirmed") is False else "confirmed"
+        if outcome == "pending" and (
+            (direction == "buy" and ref_price > price)
+            or (direction != "buy" and ref_price < price)
+        ):
+            target = ref_price
+        elif outcome == "confirmed" and (
+            (direction == "buy" and ref_price < price)
+            or (direction != "buy" and ref_price > price)
+        ):
+            stop = ref_price
 
     score = item.get("score")
     return {
@@ -222,7 +257,7 @@ def _pattern_row(item: dict) -> SignalRow:
         "code": code,
         "kl_type": kl_type,
         "type": pattern_type,
-        "direction": str(item.get("direction") or "buy"),
+        "direction": direction,
         "time_key": confirm_time_key,
         "dedup_key": pattern_dedup_key(
             code, kl_type, pattern_type, confirm_time_key
@@ -234,9 +269,8 @@ def _pattern_row(item: dict) -> SignalRow:
             "score": score,
             "qual": item.get("qual"),
             "predict": predict,
-            # 形态只有预测参考价（design §6.4：kind=pattern 取 pre_ref_price）
-            "stop": None,
-            "target": ref_price,
+            "stop": stop,
+            "target": target,
         },
         "source_ref": PATTERN_SOURCE,
     }

@@ -2,8 +2,11 @@
 """信号同步循环（design D2 / D13）。
 
 每轮把四类来源适配进 ``signal_event``：
-- 首次同步（台账为空）整体标记 ``backfilled=True``，**不**产生任何事件；
-- 之后仅「首次插入」的去重键进入 ``new``，交给 ``dispatch_new_events``；
+- 回填按来源类别独立判定并持久化（R13）：``signal_sync_state`` 中无该类行时，
+  本批全部 ``backfilled=True`` 且不产生事件；状态行只在「读取成功 + 写入成功」
+  后落库，因此首轮某类失败不会把历史信号泄漏成新信号；
+- 只有已存在状态行的类，首次插入的去重键才进入 ``new``，交给
+  ``dispatch_new_events``；
 - 某类适配失败时只记入 ``failed``，不失效该类既有信号（避免一次读失败
   把整类标成 invalidated）；
 - 某类适配成功但某个键不再出现 → ``invalidate_missing`` 标失效。
@@ -40,13 +43,15 @@ _DIRECTION_LABEL = {"buy": "买点", "sell": "卖点", "neutral": "监控"}
 
 
 def sync_once(now=None) -> dict:
-    """执行一轮同步，返回 ``{new, updated, invalidated, backfilled, failed}``。"""
-    backfilled = signal_store.is_empty()
+    """执行一轮同步，返回 ``{new, updated, invalidated, backfilled, failed}``。
+
+    ``backfilled`` 表示本轮是否有任一来源类别完成了首次回填。
+    """
     result: dict = {
         "new": [],
         "updated": 0,
         "invalidated": 0,
-        "backfilled": backfilled,
+        "backfilled": False,
         "failed": [],
     }
 
@@ -62,25 +67,32 @@ def sync_once(now=None) -> dict:
                 "信号适配失败 kind=%s: %s: %s", kind, type(e).__name__, e
             )
             result["failed"].append(kind)
-            # 读取失败不失效该类：宁可保留旧状态，也不把整类误标失效
+            # 读取失败不失效该类、也不写回填状态：下次成功仍按首次回填处理
             continue
 
         try:
-            upserted = signal_store.upsert_many(rows, backfilled=backfilled)
+            upserted = signal_store.upsert_kind(rows, kind)
         except Exception as e:
             log.warning("写入信号台账失败 kind=%s: %s", kind, e)
             result["failed"].append(kind)
             continue
 
-        # 非空输入却既无新增也无更新 = 写入失败（store 降级/异常），
-        # 此时同样不做失效标记：读到了不等于写成功了。
+        # 写入未落库（DB 不可用/异常）或非空输入却无新增无更新：视为该类失败，
+        # 不做失效标记——读到了不等于写成功了。
+        if not upserted.get("persisted"):
+            log.warning("信号台账未落库 kind=%s，跳过失效标记", kind)
+            result["failed"].append(kind)
+            continue
         if rows and not upserted.get("added") and not upserted.get("updated"):
             log.warning("信号台账写入无生效 kind=%s，跳过失效标记", kind)
             result["failed"].append(kind)
             continue
 
         result["updated"] += upserted.get("updated", 0)
-        if not backfilled:
+        result["backfilled"] = result["backfilled"] or bool(
+            upserted.get("backfilled")
+        )
+        if not upserted.get("backfilled"):
             result["new"].extend(upserted.get("added", []))
 
         try:

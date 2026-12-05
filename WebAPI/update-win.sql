@@ -541,3 +541,10 @@ CREATE INDEX IF NOT EXISTS idx_signal_event_kind_status
 
 CREATE INDEX IF NOT EXISTS idx_signal_event_code_kl
     ON signal_event (code, kl_type);
+
+-- 每类来源的首次回填水位（R13）：有行 = 该类已完成回填，后续新键才算新信号。
+-- 适配器读取失败不得写入状态行，否则历史信号会被当成新信号推送。
+CREATE TABLE IF NOT EXISTS signal_sync_state (
+    kind          VARCHAR PRIMARY KEY,
+    backfilled_at TIMESTAMPTZ NOT NULL
+);

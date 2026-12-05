@@ -172,16 +172,73 @@ def test_write_failure_does_not_invalidate_its_kind(pg_conn, monkeypatch):
     monkeypatch.setattr(sync, "adapters", _fake_adapters(bsp=[ROW_A, ROW_B]))
     sync.sync_once()
 
-    monkeypatch.setattr(
-        signal_store,
-        "upsert_many",
-        lambda rows, backfilled: {"added": [], "updated": 0},
-    )
+    real_upsert_kind = signal_store.upsert_kind
+
+    def fake_upsert_kind(rows, kind):
+        if kind == "bsp":
+            return {
+                "added": [],
+                "updated": 0,
+                "backfilled": False,
+                "persisted": False,
+            }
+        return real_upsert_kind(rows, kind)
+
+    monkeypatch.setattr(signal_store, "upsert_kind", fake_upsert_kind)
     result = sync.sync_once()
 
     assert result["failed"] == ["bsp"]
     assert result["invalidated"] == 0
     assert signal_store.get_event_by_key(ROW_B["dedup_key"])["status"] == "active"
+
+
+def test_failed_kind_backfills_on_next_success_without_events(pg_conn, monkeypatch):
+    use_pg(monkeypatch, signal_store, pg_conn)
+    # 首轮 bsp 读取失败：不得写该类的回填状态，也不得把历史当新信号
+    monkeypatch.setattr(
+        sync, "adapters", _fake_adapters(pattern=[ROW_P], fail={"bsp"})
+    )
+    first = sync.sync_once()
+
+    assert first["failed"] == ["bsp"]
+    assert signal_store.is_kind_backfilled("bsp") is False
+    assert signal_store.is_kind_backfilled("pattern") is True
+
+    # 下一轮 bsp 恢复：历史按回填写入，不发事件
+    monkeypatch.setattr(
+        sync, "adapters", _fake_adapters(bsp=[ROW_A], pattern=[ROW_P])
+    )
+    second = sync.sync_once()
+
+    assert second["new"] == []
+    assert second["backfilled"] is True
+    assert signal_store.get_event_by_key(ROW_A["dedup_key"])["backfilled"] is True
+    assert signal_store.is_kind_backfilled("bsp") is True
+
+    third = sync.sync_once()
+    assert third["new"] == []
+    assert third["backfilled"] is False
+
+
+def test_all_empty_first_run_then_new_signal_emits_once(pg_conn, monkeypatch):
+    use_pg(monkeypatch, signal_store, pg_conn)
+    monkeypatch.setattr(sync, "adapters", _fake_adapters())
+
+    first = sync.sync_once()
+
+    assert first["new"] == []
+    assert first["backfilled"] is True
+    for kind in ("bsp", "pattern", "strategy", "monitor"):
+        assert signal_store.is_kind_backfilled(kind) is True
+
+    monkeypatch.setattr(sync, "adapters", _fake_adapters(bsp=[ROW_A]))
+    second = sync.sync_once()
+
+    assert [e["dedup_key"] for e in second["new"]] == [ROW_A["dedup_key"]]
+    assert second["backfilled"] is False
+    assert signal_store.get_event_by_key(ROW_A["dedup_key"])["backfilled"] is False
+
+    assert sync.sync_once()["new"] == []
 
 
 def test_dispatch_new_events_sends_signal_messages(pg_conn, monkeypatch):
