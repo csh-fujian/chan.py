@@ -238,6 +238,29 @@ def test_macd_matches_ema_definition():
     assert abs(dea[-1] - expected_dea[-1]) < 1e-9
 
 
+def test_macd_cross_triggers_when_dif_crosses_today():
+    # 34 根递减 + 今日跳涨：昨日 DIF 仍在 DEA 下方，今日上穿。
+    hist = _hist([40 - i for i in range(34)])
+
+    ok, reason = indicators.evaluate_quote_rule(
+        "macd_cross", {}, _quote(price=100.0), hist
+    )
+
+    assert ok is True
+    assert "上穿" in reason
+
+
+def test_macd_cross_already_above_yesterday_does_not_trigger():
+    # 昨日大跳后 DIF 已在 DEA 上方（金叉发生在昨日），今日不重复触发。
+    hist = _hist([40 - i for i in range(33)] + [100])
+
+    ok, _reason = indicators.evaluate_quote_rule(
+        "macd_cross", {}, _quote(price=101.0), hist
+    )
+
+    assert ok is False
+
+
 def test_macd_cross_needs_35_bars():
     hist_34 = _hist([10 + i * 0.1 for i in range(33)])
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import psycopg2
 
@@ -165,10 +165,23 @@ def ensure_tables() -> None:
 # ---- 序列化辅助 ----
 
 
-def _iso(value) -> str | None:
+def _ms_epoch(value) -> int | None:
+    """TIMESTAMPTZ → 毫秒 epoch（对外时间戳统一为整数，None 原样返回）。"""
     if value is None:
         return None
-    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+    if isinstance(value, datetime):
+        return int(value.timestamp() * 1000)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int_or(value, default: int) -> int:
+    """显式 None/空串才用默认值；``0`` 是合法值（无冷却 / 无上限）。"""
+    if value is None or value == "":
+        return int(default)
+    return int(value)
 
 
 def _json(value) -> str:
@@ -267,9 +280,15 @@ def build_condition(rule_type: str, params: dict | None) -> str:
 
 
 def _codes(value, code: str) -> list[str]:
-    """规整代码列表；为空时回退为 ``[code]``（两者都空则返回空列表）。"""
+    """规整代码列表（保序去重）；为空时回退为 ``[code]``。"""
     raw = value if isinstance(value, (list, tuple)) else []
-    codes = [str(item).strip() for item in raw if str(item or "").strip()]
+    codes: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = str(item or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            codes.append(text)
     if not codes and code:
         codes = [str(code).strip()]
     return codes
@@ -313,7 +332,7 @@ def _rule_row(row, stock_name: str | None) -> dict:
         enabled,
         cooldown_minutes,
         max_triggers_per_day,
-        notify_level,
+        _notify_level,
         trigger_count,
         last_triggered_at,
         created_at,
@@ -333,10 +352,9 @@ def _rule_row(row, stock_name: str | None) -> dict:
         "enabled": bool(enabled),
         "cooldown_minutes": int(cooldown_minutes),
         "max_triggers_per_day": int(max_triggers_per_day),
-        "notify_level": notify_level,
         "trigger_count": int(trigger_count or 0),
-        "last_triggered_at": _iso(last_triggered_at),
-        "created_at": _iso(created_at),
+        "last_triggered_at": _ms_epoch(last_triggered_at),
+        "created_at": _ms_epoch(created_at),
     }
 
 
@@ -346,7 +364,7 @@ def _trigger_row(row) -> dict:
         "id": trigger_id,
         "rule_id": rule_id,
         "code": code,
-        "triggered_at": _iso(triggered_at),
+        "triggered_at": _ms_epoch(triggered_at),
         "snapshot": _dict(snapshot),
         "message": message,
         "dedup_key": dedup_key,
@@ -373,8 +391,8 @@ def _notification_row(row) -> dict:
         "body": body,
         "ref_type": ref_type,
         "ref_id": ref_id,
-        "read_at": _iso(read_at),
-        "created_at": _iso(created_at),
+        "read_at": _ms_epoch(read_at),
+        "created_at": _ms_epoch(created_at),
     }
 
 
@@ -404,8 +422,8 @@ def create_rule(data: dict) -> dict:
         _json(params),
         build_condition(rule_type, params),
         bool(data.get("enabled", True)),
-        int(data.get("cooldown_minutes") or 240),
-        int(data.get("max_triggers_per_day") or 3),
+        _int_or(data.get("cooldown_minutes"), 240),
+        _int_or(data.get("max_triggers_per_day"), 3),
         str(data.get("notify_level") or ""),
     )
     sql = f"""
@@ -455,6 +473,14 @@ def update_rule(rule_id: int, patch: dict) -> dict | None:
             fields = {key: patch[key] for key in _UPDATABLE if key in patch}
             if not fields:
                 return current
+            if "cooldown_minutes" in fields:
+                fields["cooldown_minutes"] = _int_or(
+                    fields["cooldown_minutes"], 240
+                )
+            if "max_triggers_per_day" in fields:
+                fields["max_triggers_per_day"] = _int_or(
+                    fields["max_triggers_per_day"], 3
+                )
 
             rule_type = fields.get("rule_type", current["rule_type"])
             params = fields.get("params", current["params"])
@@ -589,8 +615,16 @@ def list_enabled_rules(rule_types: tuple[str, ...]) -> list[dict]:
 
 
 def count_triggers_since(rule_id: int, since) -> int:
-    """某规则自 ``since`` 起的触发次数（用于冷却与每日上限）。"""
-    if isinstance(since, str):
+    """某规则自 ``since`` 起的触发次数（用于冷却与每日上限）。
+
+    ``since`` 接受毫秒 epoch 整数（对外时间戳口径）、ISO 字符串或 datetime；
+    统一转换为带时区的 datetime 后再与 ``timestamptz`` 比较。
+    """
+    if isinstance(since, (int, float)):
+        since = datetime.fromtimestamp(
+            since / 1000.0, tz=timezone.utc  # noqa: UP017
+        )
+    elif isinstance(since, str):
         try:
             since = datetime.fromisoformat(since)
         except ValueError:
