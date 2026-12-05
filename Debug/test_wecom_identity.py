@@ -17,17 +17,21 @@ os.environ.setdefault(
     "host=127.0.0.1 port=5432 dbname=chan user=postgres password=postgres",
 )
 
+import asyncio
 import time
 import uuid
 
 import psycopg2
 
 from WebAPI import auth, system_store
-from WebAPI.wecom import agent_store, identity, settings
+from WebAPI.agents import pipeline
+from WebAPI.wecom import agent_store, bot, handler, identity, settings
 
 SUFFIX = "%s%s" % (int(time.time()), uuid.uuid4().hex[:6])
 TEMP_SETTING_KEY = "_test.setting.%s" % SUFFIX
 TEMP_AGENT_KEY = "_test.agent.%s" % SUFFIX
+CUSTOM_ROLE_CODE = "_test_ops_%s" % SUFFIX
+CUSTOM_WECOM_USERID = "smk_ops_%s" % SUFFIX
 
 CREATED_USER_IDS: list[int] = []
 
@@ -265,6 +269,155 @@ def _check_blocked_and_list(existing: dict, wecom_userid: str) -> None:
     print("[7] list_identities ok")
 
 
+def _check_custom_admin_role() -> None:
+    """自定义 is_admin=TRUE 角色：身份链带回 is_admin，限流不限、可写自选、可收通知。"""
+    rid = None
+    uid = None
+    orig_add = handler.add_watchlist
+    orig_run = pipeline.run
+    orig_list = identity.list_identities
+
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO role (id, name, code, description, is_admin)
+                   VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM role), %s, %s, %s, TRUE)
+                   RETURNING id""",
+                ("测试运营管理员", CUSTOM_ROLE_CODE, "临时自定义管理员角色"),
+            )
+            rid = cur.fetchone()[0]
+        conn.commit()
+    finally:
+        conn.close()
+
+    try:
+        created = system_store.create_user(
+            username="smk_ops_user_%s" % SUFFIX,
+            nickname="运营管理员",
+            password_hash=auth.hash_password("x" * 12),
+            role_code=CUSTOM_ROLE_CODE,
+        )
+        uid = created["id"]
+        identity.bind_identity(uid, CUSTOM_WECOM_USERID, "运营管理员")
+
+        found = identity.find_user_by_wecom_userid(CUSTOM_WECOM_USERID)
+        assert found is not None and found["is_admin"] is True, found
+        assert found["role"] == CUSTOM_ROLE_CODE, found
+
+        rows = identity.list_identities()
+        row = next(r for r in rows if r["wecom_userid"] == CUSTOM_WECOM_USERID)
+        assert row["is_admin"] is True and row["role"] == CUSTOM_ROLE_CODE, row
+
+        # 自定义管理员角色走 admin 限流档：全 None（不限）
+        assert settings.role_limit(found["role"], found["is_admin"]) == {
+            "per_minute": None,
+            "per_day": None,
+            "llm_timeout": 180,
+        }, settings.role_limit(found["role"], found["is_admin"])
+
+        async def _run() -> None:
+            wl_calls: list[tuple] = []
+
+            def fake_add(code, user_role):
+                wl_calls.append((code, user_role))
+                return "已从自选加入：%s" % code
+
+            async def fake_run(user, session, text, on_delta):
+                await on_delta("回答")
+                return {
+                    "message": {"content": "回答", "status": "ok"},
+                    "route": None,
+                }
+
+            class Rec:
+                def __init__(self):
+                    self.chunks: list[tuple] = []
+
+                async def __call__(self, text, is_stream, req_id):
+                    self.chunks.append((text, is_stream, req_id))
+
+                def joined(self) -> str:
+                    return "".join(t for t, _, _ in self.chunks)
+
+            handler.add_watchlist = fake_add
+            pipeline.run = fake_run
+            try:
+                # 自选写权限：自定义 is_admin 应放行
+                rec = Rec()
+                await handler.handle_message(
+                    handler.Frame(
+                        userid=CUSTOM_WECOM_USERID,
+                        display_name="运营管理员",
+                        msg_type="text",
+                        text="自选 加 000001",
+                        msg_id=uuid.uuid4().hex,
+                        req_id=uuid.uuid4().hex,
+                        chat_id="",
+                    ),
+                    rec,
+                )
+                assert wl_calls == [("sz.000001", CUSTOM_ROLE_CODE)], wl_calls
+                assert "已从自选加入" in rec.joined(), rec.chunks
+
+                # 不限流：连续 8 条都不应出现「问得太快」
+                for i in range(8):
+                    rec = Rec()
+                    await handler.handle_message(
+                        handler.Frame(
+                            userid=CUSTOM_WECOM_USERID,
+                            display_name="运营管理员",
+                            msg_type="text",
+                            text="自定义管理员第 %d 问" % i,
+                            msg_id=uuid.uuid4().hex,
+                            req_id=uuid.uuid4().hex,
+                            chat_id="",
+                        ),
+                        rec,
+                    )
+                    assert "问得太快" not in rec.joined(), (i, rec.chunks)
+            finally:
+                handler.add_watchlist = orig_add
+                pipeline.run = orig_run
+
+            # 通知目标：chat_id 为空的预绑定管理员回退 wecom_userid
+            class FakeClient:
+                def __init__(self):
+                    self.sent: list[tuple] = []
+
+                async def send_message(self, chatid, body):
+                    self.sent.append((chatid, body))
+
+            fake = FakeClient()
+            wecom_bot = bot.WeComBot(client=fake)
+            await wecom_bot.notify_admins("自定义管理员通知")
+            targets = [chat for chat, _ in fake.sent]
+            assert CUSTOM_WECOM_USERID in targets, targets
+
+        asyncio.run(_run())
+        print("[7b] 自定义 is_admin 角色：限流/自选/通知 ok")
+    finally:
+        identity.list_identities = orig_list
+        _delete_identity_rows([uid] if uid else [])
+        conn = _conn()
+        try:
+            with conn.cursor() as cur:
+                for table in ("qa_message", "qa_session"):
+                    cur.execute("SELECT to_regclass(%s)", (table,))
+                    if cur.fetchone()[0] is None:
+                        continue
+                    cur.execute(
+                        "DELETE FROM %s WHERE user_id = %%s" % table, (uid,)
+                    )
+                if uid is not None:
+                    cur.execute("DELETE FROM app_user WHERE id = %s", (uid,))
+                if rid is not None:
+                    cur.execute("DELETE FROM role WHERE id = %s", (rid,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def _check_agent_store() -> None:
     """种子 5 键 + upsert 覆盖。"""
     overrides = agent_store.load_agent_overrides()
@@ -301,6 +454,7 @@ def main() -> None:
         existing = _check_bind_repoint(first_userid, auto_user)
         second_userid = _check_rebind_other_userid(existing, first_userid)
         _check_blocked_and_list(existing, second_userid)
+        _check_custom_admin_role()
         _check_agent_store()
     finally:
         _cleanup()

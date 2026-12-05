@@ -166,16 +166,27 @@ def _touch(session_id: Any, route_result: RouteResult) -> None:
         log.exception("刷新会话失败: session=%s", session_id)
 
 
+# 设置缺失/非法时的硬回退（与前端的「LLM 超时必须填数值」约定配套）
+_DEFAULT_LLM_TIMEOUT = 180.0
+
+
 def _llm_timeout(user: dict, role: str) -> float:
-    """按角色取 LLM 超时；设置不可用时回退 90 秒。"""
+    """按角色取 LLM 超时；设置不可用或为 null 时回退 180 秒。
+
+    前端已不再提供 llm_timeout「不限」选项；若旧数据/绕过前端写入 null，
+    这里按文档化的硬回退处理并留 warning，避免静默变成 90 秒。
+    """
     try:
         is_admin = bool(user.get("is_admin")) or role == "admin"
         limit = wecom_settings.role_limit(role, is_admin) or {}
         value = limit.get("llm_timeout")
-        return float(value) if value else 90.0
+        if value is None:
+            log.warning("角色 %s 的 llm_timeout 为空，回退 %s 秒", role, _DEFAULT_LLM_TIMEOUT)
+            return _DEFAULT_LLM_TIMEOUT
+        return float(value)
     except Exception:
-        log.warning("读取 llm_timeout 失败，使用默认 90 秒")
-        return 90.0
+        log.warning("读取 llm_timeout 失败，使用默认 %s 秒", _DEFAULT_LLM_TIMEOUT)
+        return _DEFAULT_LLM_TIMEOUT
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +205,21 @@ async def _drain(queue: "asyncio.Queue", on_delta: AsyncOnDelta) -> None:
                 await result
         except Exception:
             log.exception("on_delta 回调失败，已忽略该增量")
+
+
+async def _emit_final(on_delta: AsyncOnDelta, content: str) -> None:
+    """把固定收尾文案也交给 on_delta，避免落库了但用户看不到。
+
+    回调异常只记录，绝不能反过来打断管线/落库。
+    """
+    if not content:
+        return
+    try:
+        result = on_delta(content)  # type: ignore[arg-type]
+        if inspect.isawaitable(result):
+            await result
+    except Exception:
+        log.exception("on_delta 回调失败，固定收尾文案未送达")
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +276,7 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             status="error",
             error=f"{type(exc).__name__}: {exc}",
         )
+        await _emit_final(on_delta, TIMEOUT_TEXT)
         await asyncio.to_thread(_touch, session_id, route_result)
         return {"message": message, "route": route_result}
 
@@ -272,6 +299,7 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             status="ok",
             error=None,
         )
+        await _emit_final(on_delta, route_result.clarify)
         await asyncio.to_thread(_touch, session_id, route_result)
         return {"message": message, "route": route_result}
 
@@ -297,6 +325,7 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             status="error",
             error=f"{type(exc).__name__}: {exc}",
         )
+        await _emit_final(on_delta, TIMEOUT_TEXT)
         await asyncio.to_thread(_touch, session_id, route_result)
         return {"message": message, "route": route_result}
 
@@ -318,6 +347,7 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             status="ok",
             error=None,
         )
+        await _emit_final(on_delta, _DISABLED_TEXT)
         await asyncio.to_thread(_touch, session_id, route_result)
         return {"message": message, "route": route_result}
 

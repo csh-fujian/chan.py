@@ -25,7 +25,7 @@ from ..config import PG_DSN
 log = logging.getLogger("wecom.identity")
 
 _USER_COLS = (
-    "u.id, u.username, u.display_name, r.code, u.enabled, i.blocked, i.wecom_userid"
+    "u.id, u.username, u.display_name, r.code, r.is_admin, u.enabled, i.blocked, i.wecom_userid"
 )
 
 # 自动建档用户名的前缀；改绑时据此判断是否停用旧用户
@@ -81,13 +81,24 @@ def _ms_epoch(dt) -> Optional[int]:
 
 
 def _row_to_user(row: tuple) -> dict[str, Any]:
-    """(id, username, display_name, role_code, enabled, blocked, wecom_userid) → dict。"""
-    user_id, username, nickname, role_code, enabled, blocked, wecom_userid = row
+    """(id, username, display_name, role_code, role_is_admin, enabled, blocked,
+    wecom_userid) → dict。"""
+    (
+        user_id,
+        username,
+        nickname,
+        role_code,
+        role_is_admin,
+        enabled,
+        blocked,
+        wecom_userid,
+    ) = row
     return {
         "id": user_id,
         "username": username,
         "nickname": nickname,
         "role": role_code,
+        "is_admin": bool(role_is_admin),
         "enabled": enabled,
         "blocked": blocked,
         "wecom_userid": wecom_userid,
@@ -106,7 +117,7 @@ def _find_user_id_by_username(cur, username: str) -> Optional[int]:
 def find_user_by_wecom_userid(wecom_userid: str) -> Optional[dict[str, Any]]:
     """按企微 userid 取绑定用户；未绑定 → None。
 
-    返回 {id, username, nickname, role, enabled, blocked, wecom_userid}，
+    返回 {id, username, nickname, role, is_admin, enabled, blocked, wecom_userid}，
     enabled=false 或 blocked=true 也在结果中标记，由调用方决定拒答。
     """
     _ensure_tables()
@@ -136,7 +147,7 @@ def list_identities() -> list[dict[str, Any]]:
             cur.execute(
                 """SELECT i.user_id, i.wecom_userid, i.chat_id, i.display_name,
                           i.blocked, i.first_seen_at, i.last_seen_at,
-                          u.username, u.display_name, r.code, u.enabled
+                          u.username, u.display_name, r.code, r.is_admin, u.enabled
                    FROM wecom_identity i
                    JOIN app_user u ON u.id = i.user_id
                    JOIN role r ON r.id = u.role_id
@@ -155,7 +166,8 @@ def list_identities() -> list[dict[str, Any]]:
                 "username": r[7],
                 "nickname": r[8],
                 "role": r[9],
-                "enabled": r[10],
+                "is_admin": bool(r[10]),
+                "enabled": r[11],
             }
             for r in rows
         ]

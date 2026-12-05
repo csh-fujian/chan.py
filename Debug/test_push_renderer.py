@@ -247,11 +247,12 @@ def test_render_market_close_baseline_and_new():
 
 
 def test_render_market_close_eod_note():
-    """自选代码最新日线为昨日 → 带「日终计算未完成」。"""
+    """自选代码最新日线全部为昨日 → 市场级水位滞后，带「日终计算未完成」。"""
     _stub_common(market_close)
     today = date(2026, 12, 4)
     old_ms = int(datetime.combine(today - timedelta(days=1), dtime(0, 0)).timestamp() * 1000)
     market_close._kline_last_timestamp = lambda code, kl_type: old_ms
+    market_close._eod_marker_is_today = lambda d: True
     market_close.collect_signal_keys = _collect_stub()
     market_close.diff_signals = lambda keys, **kw: {
         "new_bsp": [],
@@ -261,15 +262,20 @@ def test_render_market_close_eod_note():
     md, skip = market_close.render_market_close({}, today)
     assert skip is None and md, (skip, md)
     assert "日终计算未完成" in md, md
-    print("[6] 日终未完成注记（昨日日线）ok")
+    assert "状态未知" not in md, md
+    print("[6] 日终未完成注记（全部滞后）ok")
 
 
-def test_render_market_close_eod_today_bar_no_note():
-    """今日日线（00:00）已存在 → 不误报「日终计算未完成」。"""
+def test_render_market_close_market_level_waterline():
+    """一只滞后、一只今日已有日线 → 市场级水位到今日，不报「未完成」。"""
     _stub_common(market_close)
     today = date(2026, 12, 4)
-    today_bar_ms = int(datetime.combine(today, dtime(0, 0)).timestamp() * 1000)
-    market_close._kline_last_timestamp = lambda code, kl_type: today_bar_ms
+    old_ms = int(datetime.combine(today - timedelta(days=1), dtime(0, 0)).timestamp() * 1000)
+    today_ms = int(datetime.combine(today, dtime(0, 0)).timestamp() * 1000)
+    market_close._kline_last_timestamp = (
+        lambda code, kl_type: old_ms if code == "sh.600000" else today_ms
+    )
+    market_close._eod_marker_is_today = lambda d: True
     market_close.collect_signal_keys = _collect_stub()
     market_close.diff_signals = lambda keys, **kw: {
         "new_bsp": [],
@@ -279,7 +285,47 @@ def test_render_market_close_eod_today_bar_no_note():
     md, skip = market_close.render_market_close({}, today)
     assert skip is None and md, (skip, md)
     assert "日终计算未完成" not in md, md
-    print("[6b] 今日日线不误报日终 ok")
+    print("[6a] 市场级水位：单只滞后不误报日终未完成 ok")
+
+
+def test_render_market_close_eod_today_bar_no_note():
+    """今日日线（00:00）已存在 + 标记今日 → 两种日终注记都不出现。"""
+    _stub_common(market_close)
+    today = date(2026, 12, 4)
+    today_bar_ms = int(datetime.combine(today, dtime(0, 0)).timestamp() * 1000)
+    market_close._kline_last_timestamp = lambda code, kl_type: today_bar_ms
+    market_close._eod_marker_is_today = lambda d: True
+    market_close.collect_signal_keys = _collect_stub()
+    market_close.diff_signals = lambda keys, **kw: {
+        "new_bsp": [],
+        "flipped_patterns": [],
+        "has_baseline": True,
+    }
+    md, skip = market_close.render_market_close({}, today)
+    assert skip is None and md, (skip, md)
+    assert "日终计算未完成" not in md, md
+    assert "状态未知" not in md, md
+    print("[6b] 今日日线 + 今日标记不误报日终 ok")
+
+
+def test_render_market_close_marker_missing_note():
+    """水位已到今日但内存标记不是今天 → 追加「状态未知」注记。"""
+    _stub_common(market_close)
+    today = date(2026, 12, 4)
+    today_bar_ms = int(datetime.combine(today, dtime(0, 0)).timestamp() * 1000)
+    market_close._kline_last_timestamp = lambda code, kl_type: today_bar_ms
+    market_close._eod_marker_is_today = lambda d: False
+    market_close.collect_signal_keys = _collect_stub()
+    market_close.diff_signals = lambda keys, **kw: {
+        "new_bsp": [],
+        "flipped_patterns": [],
+        "has_baseline": True,
+    }
+    md, skip = market_close.render_market_close({}, today)
+    assert skip is None and md, (skip, md)
+    assert "日终计算未完成" not in md, md
+    assert "日终计算状态未知" in md and "以已入库 K 线为准" in md, md
+    print("[6c] 标记缺失 + 水位今日 → 状态未知注记 ok")
 
 
 def test_render_market_close_partial_source_failure():
@@ -305,12 +351,16 @@ def test_render_market_close_partial_source_failure():
     assert "bsp" not in captured["keys"], captured
     assert "买卖点数据源暂不可用" in md, md
     assert "• 买卖点：" not in md, md
-    print("[6c] 单类数据源失败不污染差分 ok")
+    print("[6d] 单类数据源失败不污染差分 ok")
 
 
-def test_render_market_close_all_sources_failed_skip():
-    """两类信号源都失败 → 返回 skip 原因，而不是一张「较昨日新增 ∅」卡片。"""
+def test_render_market_close_all_sources_failed_partial_card():
+    """两类信号源都失败 → 省略差分段并注明暂不可用，其余卡片照常发送。"""
     _stub_common(market_close)
+    today = date(2026, 12, 4)
+    today_ms = int(datetime.combine(today, dtime(0, 0)).timestamp() * 1000)
+    market_close._kline_last_timestamp = lambda code, kl_type: today_ms
+    market_close._eod_marker_is_today = lambda d: True
     market_close.collect_signal_keys = _collect_stub(failed={"bsp", "pattern"})
     called = {"diff": False}
 
@@ -319,11 +369,14 @@ def test_render_market_close_all_sources_failed_skip():
         return {"new_bsp": [], "flipped_patterns": [], "has_baseline": False}
 
     market_close.diff_signals = fake_diff
-    md, skip = market_close.render_market_close({}, date(2026, 12, 4))
-    assert md is None, md
-    assert skip and "数据源不可用" in skip, skip
+    md, skip = market_close.render_market_close({}, today)
+    assert skip is None, skip
+    assert md, "差分段失败不应放弃整张卡片"
     assert called["diff"] is False, "全失败时不应写快照/做差分"
-    print("[6d] 全部信号源失败返回 skip ok: %s" % skip)
+    assert "较昨日新增暂不可用" in md, md
+    assert "较昨日新增**" not in md, md
+    assert "自选异动" in md, md
+    print("[6e] 全部信号源失败仍发送其余卡片 ok")
 
 
 def test_append_log_idempotent_ok():
@@ -456,9 +509,11 @@ def main() -> None:
         test_render_market_open_all_fail_skip()
         test_render_market_close_baseline_and_new()
         test_render_market_close_eod_note()
+        test_render_market_close_market_level_waterline()
         test_render_market_close_eod_today_bar_no_note()
+        test_render_market_close_marker_missing_note()
         test_render_market_close_partial_source_failure()
-        test_render_market_close_all_sources_failed_skip()
+        test_render_market_close_all_sources_failed_partial_card()
         test_append_log_idempotent_ok()
         test_diff_signals_two_days()
         test_collect_signal_keys_reports_pg_failure()

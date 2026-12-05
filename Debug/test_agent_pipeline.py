@@ -211,8 +211,9 @@ def test_timeout_path() -> None:
         yield done_event()
 
     with patch(llm_client, "chat_stream", slow_stream):
+        deltas: list[str] = []
         result = runner.run_agent(
-            spec, [{"role": "user", "content": "超时"}], "viewer", lambda _t: None, timeout=0.1
+            spec, [{"role": "user", "content": "超时"}], "viewer", deltas.append, timeout=0.1
         )
 
     check(result.status == "timeout", f"超时状态不符: {result.status}")
@@ -220,6 +221,8 @@ def test_timeout_path() -> None:
     check(result.content.endswith(TIMEOUT_TEXT), f"应追加固定收尾句: {result.content!r}")
     check("后半句" not in result.content, "超时后不应再追加文本")
     check(bool(result.error), "timeout 也应记录原因")
+    # 固定收尾句必须经 on_delta 送达用户（C1）
+    check(deltas and deltas[-1] == TIMEOUT_TEXT, f"超时收尾句未回调: {deltas}")
 
 
 def test_llm_error_after_deadline_is_timeout() -> None:
@@ -285,10 +288,11 @@ def test_repeated_tool_error_stops() -> None:
 
     old_tool = runner.TOOL_FUNCS["get_chan_structure"]
     runner.TOOL_FUNCS["get_chan_structure"] = broken_tool
+    deltas: list[str] = []
     try:
         with patch(llm_client, "chat_stream", fake_stream):
             result = runner.run_agent(
-                spec, [{"role": "user", "content": "错误"}], "viewer", lambda _t: None, timeout=5
+                spec, [{"role": "user", "content": "错误"}], "viewer", deltas.append, timeout=5
             )
     finally:
         runner.TOOL_FUNCS["get_chan_structure"] = old_tool
@@ -296,6 +300,7 @@ def test_repeated_tool_error_stops() -> None:
     check(len(calls) == 2, f"同类异常两次后应停止，实际执行 {len(calls)} 次")
     check(len(fake_stream.calls) == 2, "第二次异常后不应再请求 LLM")
     check(result.content.endswith(TOOL_ERROR_TEXT), f"应追加固定文案: {result.content!r}")
+    check(deltas and deltas[-1] == TOOL_ERROR_TEXT, f"工具失败收尾文案未回调: {deltas}")
     check(result.status == "ok", f"放弃工具不是管线异常: {result.status}")
     check(len(result.tool_calls) == 2, "两次失败都应记入 tool_calls 元数据")
     check(all(item["ok"] is False for item in result.tool_calls), "失败工具 ok 应为 False")
@@ -554,8 +559,13 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
 
     pipeline.route = clarify_route
     llm_client.chat_stream = must_not_call
+    clarify_deltas: list[str] = []
+
+    async def clarify_delta(text: str) -> None:
+        clarify_deltas.append(text)
+
     try:
-        clarify = await pipeline.run(user, session, "那个呢", on_delta_noop)
+        clarify = await pipeline.run(user, session, "那个呢", clarify_delta)
     finally:
         pipeline.route = real_route
         llm_client.chat_stream = real_stream
@@ -565,6 +575,7 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
           f"clarify 落库字段不符: {cmsg}")
     check(cmsg["content"] == "您想问哪只股票？" and cmsg["status"] == "ok",
           f"clarify 内容/状态不符: {cmsg}")
+    check(clarify_deltas == ["您想问哪只股票？"], f"clarify 文案未经 on_delta 送达: {clarify_deltas}")
 
     # ---- disabled 路径：不进 runner ----
     pipeline_run_streams.clear()
@@ -576,8 +587,13 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
     pipeline.route = disabled_route
     pipeline.effective_agents = lambda: {}
     llm_client.chat_stream = must_not_call
+    disabled_deltas: list[str] = []
+
+    async def disabled_delta(text: str) -> None:
+        disabled_deltas.append(text)
+
     try:
-        disabled = await pipeline.run(user, session, "看结构", on_delta_noop)
+        disabled = await pipeline.run(user, session, "看结构", disabled_delta)
     finally:
         pipeline.route = real_route
         pipeline.effective_agents = real_effective
@@ -586,14 +602,21 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
     dmsg = disabled["message"]
     check(dmsg["intent"] == "disabled", f"disabled intent 不符: {dmsg}")
     check(dmsg["content"] == "这个能力暂时关闭了", f"disabled 文案不符: {dmsg['content']!r}")
+    check(disabled_deltas == ["这个能力暂时关闭了"],
+          f"disabled 文案未经 on_delta 送达: {disabled_deltas}")
 
     # ---- 路由异常：落 error 行且不向调用方抛 ----
     def broken_route(q, history, last_code, last_period):
         raise RuntimeError("路由炸了")
 
     pipeline.route = broken_route
+    failed_deltas: list[str] = []
+
+    async def failed_delta(text: str) -> None:
+        failed_deltas.append(text)
+
     try:
-        failed = await pipeline.run(user, session, "异常", on_delta_noop)
+        failed = await pipeline.run(user, session, "异常", failed_delta)
     finally:
         pipeline.route = real_route
 
@@ -601,6 +624,7 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
     check(emsg["status"] == "error", f"路由异常应落 error: {emsg}")
     check("路由炸了" in (emsg["error"] or ""), f"error 未记录原因: {emsg}")
     check(emsg["content"].endswith(TIMEOUT_TEXT), "异常收尾句不符")
+    check(failed_deltas == [TIMEOUT_TEXT], f"路由异常收尾句未送达: {failed_deltas}")
 
     # ---- LLM 异常：同样落 error 行 ----
     pipeline.route = fake_route
@@ -610,8 +634,13 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
         yield  # pragma: no cover
 
     llm_client.chat_stream = broken_stream
+    llm_deltas: list[str] = []
+
+    async def llm_delta(text: str) -> None:
+        llm_deltas.append(text)
+
     try:
-        llm_failed = await pipeline.run(user, session, "网络异常", on_delta_noop)
+        llm_failed = await pipeline.run(user, session, "网络异常", llm_delta)
     finally:
         pipeline.route = real_route
         llm_client.chat_stream = real_stream
@@ -619,6 +648,8 @@ async def _pipeline_scenarios(uid: int, session: dict) -> None:
     lmsg = llm_failed["message"]
     check(lmsg["status"] == "error", f"LLM 异常应落 error: {lmsg}")
     check("模拟网络失败" in (lmsg["error"] or ""), f"error 未记录 LLM 原因: {lmsg}")
+    check(llm_deltas and llm_deltas[-1] == TIMEOUT_TEXT,
+          f"LLM 异常收尾句未送达: {llm_deltas}")
 
 
 async def on_delta_noop(text: str) -> None:
@@ -653,6 +684,26 @@ def test_pipeline_end_to_end() -> None:
             system_store.delete_user(uid)
 
 
+def test_llm_timeout_null_fallback() -> None:
+    """llm_timeout=null（旧数据/绕过前端）→ 硬回退 180 秒，而不是静默 90 秒。"""
+    real_limit = pipeline.wecom_settings.role_limit
+    pipeline.wecom_settings.role_limit = (
+        lambda role_code, is_admin: {"per_minute": None, "per_day": None, "llm_timeout": None}
+    )
+    try:
+        check(pipeline._llm_timeout({}, "viewer") == 180.0, "null llm_timeout 应回退 180")
+    finally:
+        pipeline.wecom_settings.role_limit = real_limit
+
+    pipeline.wecom_settings.role_limit = (
+        lambda role_code, is_admin: {"per_minute": None, "per_day": None, "llm_timeout": 120}
+    )
+    try:
+        check(pipeline._llm_timeout({}, "trader") == 120.0, "显式数值应原样返回")
+    finally:
+        pipeline.wecom_settings.role_limit = real_limit
+
+
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
@@ -667,6 +718,7 @@ TESTS = [
     ("角色校验与注入", test_role_enforcement_and_injection),
     ("工具白名单", test_tool_whitelist),
     ("上下文构造", test_build_messages),
+    ("llm_timeout null 回退", test_llm_timeout_null_fallback),
     ("管线端到端", test_pipeline_end_to_end),
 ]
 

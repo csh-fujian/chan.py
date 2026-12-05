@@ -309,6 +309,66 @@ def test_eod_pending_market_level_and_marker_primary():
         push_scheduler._WAITING.clear()
 
 
+def test_task_loop_retries_error_in_catch_up_window():
+    """run_due_task 返回 error 且仍在补发窗口内 → 300 秒后重试；窗口外不重试。"""
+    import asyncio as real_asyncio
+
+    class _Stop(real_asyncio.CancelledError):
+        pass
+
+    def _run_case(now: datetime, allow_retries: int):
+        statuses = [{"status": "error", "detail": "HTTP 500"}] * 5
+        calls: list[datetime] = []
+        sleeps: list[float] = []
+
+        def fake_run(task, now_arg):
+            calls.append(now_arg)
+            return statuses.pop(0) if statuses else {"status": "error", "detail": "x"}
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+            if delay == 0.0:
+                return
+            if delay == 300.0 and sleeps.count(300.0) <= allow_retries:
+                return
+            raise _Stop
+
+        class _Shim:
+            sleep = staticmethod(fake_sleep)
+            to_thread = staticmethod(real_asyncio.to_thread)
+            CancelledError = real_asyncio.CancelledError
+
+        class _FakeDateTime:
+            @staticmethod
+            def now():
+                return now
+
+        async def _run_loop():
+            with Patch(push_scheduler, "run_due_task", fake_run), \
+                    Patch(push_scheduler, "asyncio", _Shim), \
+                    Patch(push_scheduler, "datetime", _FakeDateTime):
+                try:
+                    await push_scheduler._task_loop(
+                        _fake_task(params={"wait_for_eod": False})
+                    )
+                except _Stop:
+                    pass
+
+        real_asyncio.run(_run_loop())
+        return calls, sleeps
+
+    # 补发窗口内（17:05，任务 17:00）：error 后 300 秒重试一次，共执行 2 次
+    calls, sleeps = _run_case(datetime(2026, 12, 4, 17, 5), allow_retries=1)
+    assert len(calls) == 2, calls
+    assert sleeps[0] == 0.0 and sleeps[1] == 300.0, sleeps
+
+    # 窗口外（18:30，任务 17:00）：不重试，睡到下一时点
+    calls, sleeps = _run_case(datetime(2026, 12, 4, 18, 30), allow_retries=0)
+    assert len(calls) == 1, calls
+    assert sleeps[0] == 0.0 and sleeps[1] > 300.0, sleeps
+    print("[5c] 瞬时 error：窗口内 300s 重试 / 窗口外睡到下一时点 ok")
+
+
 # ---- 6-7 execute_task ----
 
 def test_send_failure_logged_no_raise():
@@ -620,6 +680,7 @@ def main() -> None:
         test_catch_up_window_boundaries()
         test_wait_for_eod_then_send_after_mark()
         test_eod_pending_market_level_and_marker_primary()
+        test_task_loop_retries_error_in_catch_up_window()
         test_send_failure_logged_no_raise()
         test_already_ok_db_error_still_sends()
         test_renderer_skip_reason()

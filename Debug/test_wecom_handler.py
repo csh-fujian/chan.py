@@ -157,6 +157,25 @@ def _install_pipeline_stub(before_return=None):
     return orig, calls
 
 
+def _install_silent_pipeline(content: str, status: str = "ok"):
+    """替换 pipeline.run：不产生任何增量，只返回落库正文（模拟固定文案分支）。"""
+    orig = pipeline.run
+
+    async def fake_run(user, session, text, on_delta):
+        return {
+            "message": {
+                "content": content,
+                "agent": "fallback",
+                "intent": "clarify",
+                "status": status,
+            },
+            "route": None,
+        }
+
+    pipeline.run = fake_run
+    return orig
+
+
 def _install_watchlist_stubs():
     """替换 add/remove_watchlist；返回 (原函数对, 调用记录)。"""
     orig_add, orig_remove = handler.add_watchlist, handler.remove_watchlist
@@ -513,6 +532,58 @@ async def _check_blocked() -> None:
     print("[7] 封禁用户拒绝 ok")
 
 
+async def _check_blocked_before_rate_limit() -> None:
+    """封禁检查先于限流：超限的封禁用户也应收到「账号已停用」而非「问得太快」。"""
+    from WebAPI.wecom import settings as wecom_settings
+
+    user_id, userid = _make_user("viewer")
+    identity.set_blocked(user_id, True)
+    orig_limit = wecom_settings.role_limit
+    orig_run, calls = _install_pipeline_stub()
+
+    def fake_limit(role_code, is_admin):
+        return {"per_minute": 0, "per_day": 0, "llm_timeout": 90}
+
+    wecom_settings.role_limit = fake_limit
+    try:
+        rec = ReplyRecorder()
+        await handler.handle_message(_frame(userid, text="我被封了吗"), rec)
+        assert "停用" in rec.joined(), rec.texts
+        assert "问得太快" not in rec.joined(), rec.texts
+        assert calls == [], calls
+        assert _messages_of(user_id) == [], "封禁用户不应落消息行"
+    finally:
+        wecom_settings.role_limit = orig_limit
+        identity.set_blocked(user_id, False)
+        pipeline.run = orig_run
+    print("[7b] 封禁检查先于限流 ok")
+
+
+async def _check_final_text_fallback() -> None:
+    """pipeline 未产生增量时，handler 用落库正文兜底（澄清/禁用/超时）。"""
+    _user_id, userid = _make_user("viewer")
+    cases = [
+        ("您想问哪只股票？", "ok"),
+        ("这个能力暂时关闭了", "ok"),
+        ("这个问题我没想完，稍后再试", "timeout"),
+    ]
+    for index, (content, status) in enumerate(cases):
+        orig = _install_silent_pipeline(content, status)
+        try:
+            rec = ReplyRecorder()
+            await handler.handle_message(
+                _frame(userid, text="兜底分支 %d" % index), rec
+            )
+        finally:
+            pipeline.run = orig
+        assert content in rec.joined(), (content, rec.texts)
+        assert rec.stream_ended(), rec.chunks
+        finishes = [c for c in rec.chunks if c[1] is False]
+        # 兜底正文（stream=True）+ 恰好一次结束信号
+        assert len(finishes) == 1 and finishes[0][0] == "", rec.chunks
+    print("[7c] 固定收尾文案 handler 兜底 ok")
+
+
 async def _check_new_user() -> None:
     """新用户自动建档 + 通知管理员 + identity_created 日志。"""
     userid = "smk7_new_%s" % SUFFIX
@@ -771,6 +842,8 @@ async def _run() -> None:
     await _check_duplicate_command()
     await _check_non_text()
     await _check_blocked()
+    await _check_blocked_before_rate_limit()
+    await _check_final_text_fallback()
     await _check_new_user()
     await _check_touch_identity()
     await _check_queue_depth()

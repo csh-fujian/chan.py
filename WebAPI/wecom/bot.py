@@ -513,16 +513,20 @@ class WeComBot:
             if not is_admin or row.get("blocked"):
                 continue
             chat_id = str(row.get("chat_id") or "").strip()
-            if not chat_id:
+            # 单聊主动消息的 chatid 就是 userid（SDK send_message 支持）；
+            # 预绑定管理员尚未发过消息时 chat_id 为空，回退 wecom_userid，
+            # 否则「新用户开通」通知永远发不出去。
+            target = chat_id or str(row.get("wecom_userid") or "").strip()
+            if not target:
                 continue
             try:
                 await client.send_message(
-                    chat_id,
+                    target,
                     {"msgtype": "text", "text": {"content": str(text)}},
                 )
                 sent += 1
             except Exception:
                 log.warning(
-                    "企微管理员通知发送失败: chat_id=%s", chat_id, exc_info=True
+                    "企微管理员通知发送失败: target=%s", target, exc_info=True
                 )
         log.info("企微管理员通知完成: sent=%s", sent)

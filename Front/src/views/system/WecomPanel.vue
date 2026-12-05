@@ -274,7 +274,6 @@
             <el-select v-model="settingsForm.default_role" style="width: 100%">
               <el-option label="viewer（普通）" value="viewer" />
               <el-option label="trader（交易员）" value="trader" />
-              <el-option label="admin（管理员）" value="admin" />
             </el-select>
           </el-form-item>
           <el-form-item label="路由模式 router_mode">
@@ -309,7 +308,7 @@
           </el-form-item>
         </div>
 
-        <div class="settings-subtitle">按角色限流与超时（勾选「不限」= null）</div>
+        <div class="settings-subtitle">按角色限流与超时（per_minute / per_day 勾选「不限」= null；LLM 超时必须填数值）</div>
         <el-table :data="limitRows" size="small" border style="width: 100%">
           <el-table-column label="角色" width="180">
             <template #default="{ row }">{{ row.label }}</template>
@@ -363,12 +362,7 @@
           <el-table-column label="LLM 超时（秒） llm_timeout">
             <template #default="{ row }">
               <div class="limit-cell">
-                <el-checkbox
-                  :model-value="row.unlimited.llm_timeout"
-                  @change="(v: boolean | string | number) => setUnlimited(row, 'llm_timeout', Boolean(v))"
-                >
-                  不限
-                </el-checkbox>
+                <!-- llm_timeout 必须为数值（无「不限」语义，后端对 null 有硬回退） -->
                 <el-input-number
                   :model-value="row.llm_timeout"
                   :min="1"
@@ -376,7 +370,6 @@
                   :precision="0"
                   controls-position="right"
                   size="small"
-                  :disabled="row.unlimited.llm_timeout"
                   class="limit-input"
                   @update:model-value="(v: number | undefined) => updateLimit(row, 'llm_timeout', v)"
                 />
@@ -745,7 +738,7 @@ const statusHint = computed(() => {
   if (state === 'online') return '长连接正常，消息可正常收发'
   if (state === 'connecting') return '正在建立长连接…'
   if (state === 'offline') return '长连接已断开，SDK 自动重连中'
-  if (state === 'disabled') return '机器人已按配置禁用（WECOM_BOT_ENABLED=false）'
+  if (state === 'disabled') return '机器人已按配置禁用（WECOM_ENABLED=0）'
   if (state === 'unconfigured') return '缺少 WECOM_BOT_ID / WECOM_BOT_SECRET 配置'
   return ''
 })
@@ -1186,11 +1179,15 @@ async function loadSettings() {
     for (const row of limitRows) {
       const limit = pick(`limit.${row.role}`)
       Object.assign(row, limit)
-      // null 值即「不限」；但管理员默认值本就是 null，勾选态据实回填
+      // llm_timeout 必须为数值：后端/旧数据为 null 时回填该角色默认值
+      if (limit.llm_timeout == null) {
+        row.llm_timeout = ROLE_DEFAULTS[row.role].llm_timeout
+      }
+      // per_minute / per_day 的 null 值即「不限」；llm_timeout 不提供「不限」
       row.unlimited = {
         per_minute: limit.per_minute == null,
         per_day: limit.per_day == null,
-        llm_timeout: limit.llm_timeout == null,
+        llm_timeout: false,
       }
     }
   } catch (e) {
@@ -1221,7 +1218,8 @@ async function onSaveSettings() {
     const limitOf = (row: LimitRow): WecomRoleLimit => ({
       per_minute: row.unlimited.per_minute ? null : row.per_minute,
       per_day: row.unlimited.per_day ? null : row.per_day,
-      llm_timeout: row.unlimited.llm_timeout ? null : row.llm_timeout,
+      // llm_timeout 始终提交数值（后端对 null 仅做硬回退兜底）
+      llm_timeout: row.llm_timeout ?? ROLE_DEFAULTS[row.role].llm_timeout,
     })
     const payload = {
       default_role: settingsForm.default_role,

@@ -539,6 +539,15 @@ def test_push_tasks(app, holder, admin_id) -> None:
         check("创建后 reload", len(reload_calls) == 1, str(reload_calls))
         task_id = body.get("id") if isinstance(body, dict) else None
 
+        # 同 key 再次创建 → 409（不再静默覆盖）
+        st, dup = call(
+            app,
+            "POST",
+            "/api/wecom/push-tasks",
+            {"key": PUSH_KEY, "name": "覆盖尝试", "time": "09:31"},
+        )
+        check("重复 key POST = 409", st == 409, str(dup)[:200])
+
         st, tasks = call(app, "GET", "/api/wecom/push-tasks")
         check(
             "列表含新任务",
@@ -567,6 +576,32 @@ def test_push_tasks(app, holder, admin_id) -> None:
             },
         )
         check("更新任务 200", st == 200 and body.get("time") == "09:32", str(body)[:200])
+
+        # PUT 改动 key 撞上已有任务 → 409（唯一约束冲突不得 500）
+        st, other = call(
+            app,
+            "POST",
+            "/api/wecom/push-tasks",
+            {"key": PUSH_KEY_2, "name": "占位任务", "time": "09:35"},
+        )
+        check("创建占位任务 200", st == 200, str(other)[:200])
+        other_id = other.get("id") if isinstance(other, dict) else None
+        st, conflict = call(
+            app,
+            "PUT",
+            "/api/wecom/push-tasks/%s" % task_id,
+            {
+                "key": PUSH_KEY_2,
+                "name": "撞 key",
+                "time": "09:32",
+                "trading_day_only": True,
+                "params": {},
+                "enabled": False,
+            },
+        )
+        check("PUT 撞 key = 409", st == 409, str(conflict)[:200])
+        if other_id is not None:
+            call(app, "DELETE", "/api/wecom/push-tasks/%s" % other_id)
 
         st, _ = call(
             app,

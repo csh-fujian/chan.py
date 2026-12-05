@@ -3,10 +3,12 @@
 收盘速览渲染器（design §10.2、§10.4）。
 
 分段：指数收盘 → 自选异动 Top5 → 「较昨日新增」（push_signal_snapshot 差分）
-→ 日终未完成注记。每段独立 try/except，数据源失败只省略该段；日终注记判定
-= 自选任一 code 的最新**日线日期**早于 today（日线 time_key 恒为 00:00，不能
-拿 15:00 当阈值）。文案统一说「较昨日新增」，不说「今日新出」；末尾附证据
-充分度声明。
+→ 日终注记。每段独立 try/except，数据源失败只省略该段；差分段不可用时注明
+「较昨日新增暂不可用」但仍发送其余内容。日终注记判定 = 自选抽样个股最新
+**日线日期**的**最大值**早于 today（市场级水位，与调度器同口径；一只停牌股
+不会每天加注记）；内存完成标记不是今天时另加「状态未知」注记。日线 time_key
+恒为 00:00，不能拿 15:00 当阈值。文案统一说「较昨日新增」，不说「今日新出」；
+末尾附证据充分度声明。
 """
 
 from __future__ import annotations
@@ -81,11 +83,13 @@ def _kline_last_timestamp(symbol: str, kl_type: str = "K_DAY") -> Optional[int]:
 
 
 def _eod_incomplete(watchlist: list[dict[str, Any]], today: date) -> bool:
-    """自选任一 code 的最新日线日期早于 today → 日终计算未完成。
+    """市场级日终水位（抽样个股最新日线日期的最大值）早于 today。
 
-    日线 time_key 的小时/分钟恒为 0；若拿「今日 15:00」当阈值，今日 K 线
-    （today 00:00）会被误判为未完成，导致注记每天出现。
+    与调度器 ``_latest_kline_date`` 口径一致：任一抽样个股今日已有日线即视为
+    当日行情已入库。只按「全部滞后」判定，避免一只停牌股每天都加注记。
+    日线 time_key 的小时/分钟恒为 0，因此按日期比较。
     """
+    dates: list[date] = []
     for s in watchlist[:10]:
         code = s.get("code")
         if not code:
@@ -93,10 +97,22 @@ def _eod_incomplete(watchlist: list[dict[str, Any]], today: date) -> bool:
         ts = _kline_last_timestamp(code, "K_DAY")
         if ts is None:
             continue
-        bar_date = datetime.fromtimestamp(ts / 1000).date()
-        if bar_date < today:
-            return True
-    return False
+        dates.append(datetime.fromtimestamp(ts / 1000).date())
+    if not dates:
+        return False
+    return max(dates) < today
+
+
+def _eod_marker_is_today(today: date) -> bool:
+    """日终流水线的内存完成标记是否为今天；读取失败按「未知」处理。"""
+    try:
+        from ... import incremental_engine
+
+        ok_at = incremental_engine.get_last_eod_ok_at()
+    except Exception as e:
+        log.warning("读取日终完成标记失败（按未知处理）: %s", e)
+        return False
+    return ok_at is not None and ok_at.date() == today
 
 
 def _fmt_bsp_key(key: Any) -> str:
@@ -106,16 +122,16 @@ def _fmt_bsp_key(key: Any) -> str:
     return str(key)
 
 
-def _render_diff(today: date) -> tuple[Optional[str], Optional[str]]:
-    """「较昨日新增」段；返回 (segment, skip_reason)。
+def _render_diff(today: date) -> Optional[str]:
+    """「较昨日新增」段；数据源不可用时返回 None（由调用方注明暂不可用）。
 
     采集失败的数据源既不参与差分也不写当日快照（避免空基线污染次日）；
-    只剩部分类时在段内注明缺失项；两类都失败 → 整张卡片跳过。
+    只剩部分类时在段内注明缺失项；两类都失败 → 省略整段，但不阻断整张卡片。
     """
     keys, failed = collect_signal_keys(days=10, today=today, with_status=True)
     selected = {"bsp", "pattern"} - set(failed)
     if not selected:
-        return None, "信号数据源不可用，跳过本次收盘速览"
+        return None
 
     diff = diff_signals(
         {k: keys.get(k, set()) for k in selected},
@@ -131,13 +147,13 @@ def _render_diff(today: date) -> tuple[Optional[str], Optional[str]]:
 
     if not diff.get("has_baseline"):
         lines.append("首次运行，无对比基线。")
-        return "\n".join(lines), None
+        return "\n".join(lines)
 
     new_bsp = diff.get("new_bsp") or []
     flips = diff.get("flipped_patterns") or []
     if not new_bsp and not flips:
         lines.append("较昨日无新增。")
-        return "\n".join(lines), None
+        return "\n".join(lines)
 
     for key in new_bsp[:10]:
         lines.append("• 买卖点：%s" % _fmt_bsp_key(key))
@@ -153,7 +169,7 @@ def _render_diff(today: date) -> tuple[Optional[str], Optional[str]]:
                 item.get("to") or "",
             )
         )
-    return "\n".join(lines), None
+    return "\n".join(lines)
 
 
 def render_market_close(params: dict, today: date) -> tuple[Optional[str], Optional[str]]:
@@ -179,13 +195,23 @@ def render_market_close(params: dict, today: date) -> tuple[Optional[str], Optio
     except Exception as e:
         log.warning("收盘速览日终注记省略: %s", e)
 
+    # 内存完成标记不是今天（重启/引擎未跑）→ 单独注明状态未知，
+    # 与「未完成」区分：此时只能以已入库 K 线为准。
     try:
-        diff_segment, diff_skip = _render_diff(today)
-        if diff_skip:
-            # 信号源整体失败：不发送一张声称「较昨日新增 ∅」的误导卡片
-            return None, diff_skip
-        segments.append(diff_segment)
+        if not _eod_marker_is_today(today):
+            segments.append("**日终计算状态未知**（以已入库 K 线为准）。")
+    except Exception as e:
+        log.warning("收盘速览日终状态注记省略: %s", e)
+
+    try:
+        diff_segment = _render_diff(today)
+        if diff_segment:
+            segments.append(diff_segment)
+        else:
+            # 信号源整体失败：省略该段但不放弃整张卡片。
+            segments.append("（较昨日新增暂不可用）")
     except Exception as e:
         log.warning("收盘速览差分段省略: %s", e)
+        segments.append("（较昨日新增暂不可用）")
 
     return _finish(_header("收盘速览", params, today), segments)

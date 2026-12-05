@@ -217,6 +217,21 @@ def get_task(task_id: int) -> Optional[dict[str, Any]]:
         conn.close()
 
 
+def get_task_by_key(key: str) -> Optional[dict[str, Any]]:
+    """按唯一键 key 取任务；不存在返回 None（POST 查重用）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_TASK_COLS} FROM push_task WHERE key = %s", (key,)
+            )
+            row = cur.fetchone()
+        return _row_to_task(row) if row else None
+    finally:
+        conn.close()
+
+
 def upsert_task(
     key: str,
     name: str,

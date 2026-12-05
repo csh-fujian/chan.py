@@ -97,6 +97,11 @@ async def _reload_scheduler() -> None:
         log.exception("推送调度 reload 失败（已忽略，管理接口照常返回）")
 
 
+def _is_unique_violation(exc: Exception) -> bool:
+    """psycopg2 唯一约束冲突（SQLSTATE 23505）；不引入顶层 psycopg2 依赖。"""
+    return getattr(exc, "pgcode", None) == "23505" or type(exc).__name__ == "UniqueViolation"
+
+
 def _agent_item(key: str, spec: AgentSpec, override: dict, enabled: bool) -> dict:
     """GET/PUT /agents 的统一行结构（system_prompt 空 = 沿用注册表默认）。"""
     return {
@@ -254,18 +259,31 @@ async def wecom_push_tasks(current_user: dict = Depends(require_menu_system)):
 async def wecom_create_push_task(
     body: PushTaskBody, current_user: dict = Depends(require_manage)
 ):
-    """新建/按 key 覆盖推送任务，随后重载调度（reload 失败不影响响应）。"""
+    """新建推送任务；key 已存在 → 409（不再静默覆盖），随后重载调度。"""
     _validate_hhmm(body.time)
-    task = await asyncio.to_thread(
-        push_store.upsert_task,
-        body.key,
-        body.name,
-        body.time,
-        body.trading_day_only,
-        "group_webhook",
-        body.params,
-        body.enabled,
-    )
+    existing = await asyncio.to_thread(push_store.get_task_by_key, body.key)
+    if existing is not None:
+        raise HTTPException(
+            status_code=409, detail="push task key already exists: %s" % body.key
+        )
+    try:
+        task = await asyncio.to_thread(
+            push_store.upsert_task,
+            body.key,
+            body.name,
+            body.time,
+            body.trading_day_only,
+            "group_webhook",
+            body.params,
+            body.enabled,
+        )
+    except Exception as e:
+        # 预检查与实际 INSERT 之间的并发兜底
+        if _is_unique_violation(e):
+            raise HTTPException(
+                status_code=409, detail="push task key already exists: %s" % body.key
+            ) from e
+        raise
     await _reload_scheduler()
     return task
 
@@ -276,7 +294,7 @@ async def wecom_update_push_task(
     body: PushTaskBody,
     current_user: dict = Depends(require_manage),
 ):
-    """按 id 更新推送任务（保留原 target），随后重载调度。"""
+    """按 id 更新推送任务（保留原 target）；key 撞车 → 409，随后重载调度。"""
     _validate_hhmm(body.time)
     existing = await asyncio.to_thread(push_store.get_task, task_id)
     if existing is None:
@@ -295,6 +313,12 @@ async def wecom_update_push_task(
         )
     except ValueError:
         raise HTTPException(status_code=404, detail="push task not found: %s" % task_id)
+    except Exception as e:
+        if _is_unique_violation(e):
+            raise HTTPException(
+                status_code=409, detail="push task key already exists: %s" % body.key
+            ) from e
+        raise
     await _reload_scheduler()
     return task
 

@@ -422,6 +422,7 @@ async def _handle_command(
     """执行命令（不走 LLM），回复并落 assistant 行；返回（可能已更换的）会话。"""
     user_id = int(user["id"])
     role = str(user.get("role") or "viewer")
+    is_admin = role.lower() == "admin" or bool(user.get("is_admin"))
 
     if kind == "help":
         content = HELP_TEXT
@@ -437,7 +438,7 @@ async def _handle_command(
         if not code:
             # 重名歧义 → 回候选列表；完全没找到 → 索要 6 位代码
             content = hint or ASK_CODE_TEXT
-        elif role.lower() not in ("trader", "admin"):
+        elif not (is_admin or role.lower() in ("trader", "admin")):
             content = PERMISSION_TEXT
         else:
             func = add_watchlist if action == "加" else remove_watchlist
@@ -497,7 +498,20 @@ async def _process(
     # 1) 会话先建：限流回复也要有 session_id 可落库
     session = await _open_session(user_id)
 
-    # 2) 角色限流（per_minute / per_day 为 None → 不限）
+    # 2) 封禁 / 停用先于限流：被停用的账号应收到「账号已停用」，
+    #    而不是被限流句误导成「问得太快」。
+    if user.get("blocked") or user.get("enabled") is False:
+        await _safe_reply(reply, BLOCKED_TEXT, frame.req_id)
+        log_event(
+            "blocked",
+            user_id=user_id,
+            wecom_userid=frame.userid,
+            req_id=frame.req_id,
+            reason="blocked" if user.get("blocked") else "disabled",
+        )
+        return
+
+    # 3) 角色限流（per_minute / per_day 为 None → 不限）
     hit = await _rate_limit_hit(user_id, role, is_admin)
     if hit is not None:
         await _safe_reply(reply, RATE_LIMIT_TEXT, frame.req_id)
@@ -528,18 +542,6 @@ async def _process(
             status="rate_limited",
             started=started,
             text_len=len(text),
-        )
-        return
-
-    # 3) 封禁 / 停用：一句拒绝，不落任何消息行、不跑 LLM
-    if user.get("blocked") or user.get("enabled") is False:
-        await _safe_reply(reply, BLOCKED_TEXT, frame.req_id)
-        log_event(
-            "blocked",
-            user_id=user_id,
-            wecom_userid=frame.userid,
-            req_id=frame.req_id,
-            reason="blocked" if user.get("blocked") else "disabled",
         )
         return
 
@@ -610,8 +612,14 @@ async def _process(
         )
         return
 
-    # 7) 跑问答管线：增量按顺序转发，结束后发空文本信号流结束
+    # 7) 跑问答管线：增量按顺序转发，结束后发空文本信号流结束。
+    #    记录是否真的发出过增量：若管线返回了固定文案却没有走增量（例如线程级
+    #    超时、clarify/disabled 兜底），用落库正文补发一次，避免用户收到空白回复。
+    emitted = {"any": False}
+
     async def on_delta(delta: str) -> None:
+        if delta:
+            emitted["any"] = True
         await reply(delta, True, frame.req_id)
 
     try:
@@ -619,16 +627,25 @@ async def _process(
     except Exception:
         log.exception("企微问答管线异常: user_id=%s", user_id)
         await _safe_reply(reply, ERROR_TEXT, frame.req_id)
+        emitted["any"] = True  # 已直接回复错误文案，不再重复补发
         result = {
             "message": {"status": "error", "agent": None, "intent": "error"},
             "route": None,
         }
-    finally:
-        await _safe_reply(reply, "", frame.req_id)
 
     message = (result or {}).get("message") or {}
     route = (result or {}).get("route")
     final_status = message.get("status") or "ok"
+
+    if not emitted["any"]:
+        content = message.get("content")
+        if content:
+            try:
+                await reply(str(content), True, frame.req_id)
+            except Exception:
+                log.warning("兜底回复发送失败: req_id=%s", frame.req_id, exc_info=True)
+
+    await _safe_reply(reply, "", frame.req_id)
     _log_message(
         frame,
         user_id=user_id,

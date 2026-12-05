@@ -371,7 +371,7 @@ async def case_throttle() -> None:
 
 
 async def case_notify_admins() -> None:
-    """管理员逐个主动发送；空 chat_id / blocked / 非管理员跳过；SDK 异常吞掉。"""
+    """管理员逐个主动发送；预绑定（空 chat_id）回退 userid；blocked/非管理员跳过。"""
     _set_env("bot-notify", SECRET_SENTINEL)
     fake = FakeClient()
     fake.fail_send_for = {"chat-a"}  # 第一个管理员发送失败
@@ -381,6 +381,7 @@ async def case_notify_admins() -> None:
 
     rows = [
         {"user_id": 1, "wecom_userid": "a", "chat_id": "chat-a", "role": "admin", "blocked": False},
+        # 预绑定管理员尚未发过消息：chat_id 为空，单聊应回退 wecom_userid
         {"user_id": 2, "wecom_userid": "b", "chat_id": "", "role": "admin", "blocked": False},
         {"user_id": 3, "wecom_userid": "c", "chat_id": "chat-c", "role": "admin", "blocked": True},
         {"user_id": 4, "wecom_userid": "d", "chat_id": "chat-d", "role": "viewer", "blocked": False},
@@ -395,7 +396,7 @@ async def case_notify_admins() -> None:
         bot_mod.identity.list_identities = orig
 
     sent_chats = [chat for chat, _ in fake.sent]
-    assert sent_chats == ["chat-a", "chat-e"], sent_chats
+    assert sent_chats == ["chat-a", "b", "chat-e"], sent_chats
     for chat, body in fake.sent:
         assert body == {"msgtype": "text", "text": {"content": "张三 已开通问答"}}, (chat, body)
 
@@ -408,7 +409,7 @@ async def case_notify_admins() -> None:
         await bot.notify_admins("再试一次")
     finally:
         bot_mod.identity.list_identities = orig
-    assert [chat for chat, _ in fake.sent] == ["chat-a", "chat-e"], fake.sent
+    assert [chat for chat, _ in fake.sent] == ["chat-a", "b", "chat-e"], fake.sent
 
     await bot.stop()
 

@@ -446,7 +446,8 @@ def _retry_delay_seconds(task: dict, now: datetime) -> float:
 async def _task_loop(task: dict) -> None:
     """单任务循环：启动即判定一次（覆盖重启跨时点补发），之后按时点等待。
 
-    waiting（等日终）每 5 分钟重查；异常且在补发窗口内也每 5 分钟重试；
+    waiting（等日终）每 5 分钟重查；运行结果为 error（发送/渲染等瞬时失败）
+    且仍在补发窗口内时同样每 5 分钟重试，避免一次网络抖动就丢掉当日推送；
     其余结果落定后睡到下一次时点（今天未到则今天，已过则明天）。
     """
     key = task.get("key") or str(task.get("id"))
@@ -456,7 +457,13 @@ async def _task_loop(task: dict) -> None:
         try:
             while True:
                 result = await asyncio.to_thread(run_due_task, task, datetime.now())
-                if result.get("status") == "waiting":
+                status = result.get("status")
+                if status == "waiting":
+                    await asyncio.sleep(EOD_RETRY_SECONDS)
+                    continue
+                # 瞬时失败：仅当仍在补发窗口内才重试；窗口外睡到下一时点。
+                if status == "error" and _in_catch_up_window(task, datetime.now()):
+                    log.info("push task %s -> retry in %ss (error)", key, EOD_RETRY_SECONDS)
                     await asyncio.sleep(EOD_RETRY_SECONDS)
                     continue
                 break

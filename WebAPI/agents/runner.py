@@ -382,6 +382,7 @@ def run_agent(
 
                 if tool_timed_out:
                     parts.append(TOOL_ERROR_TEXT)
+                    _safe_delta(on_delta, TOOL_ERROR_TEXT)
                     stop_loop = True
                 elif is_error:
                     if name == error_tool:
@@ -391,6 +392,7 @@ def run_agent(
                         error_count = 1
                     if error_count >= 2:
                         parts.append(TOOL_ERROR_TEXT)
+                        _safe_delta(on_delta, TOOL_ERROR_TEXT)
                         stop_loop = True
                 else:
                     error_tool = None
@@ -404,16 +406,19 @@ def run_agent(
 
         # 达到步数上限：强制收尾，避免无休止循环
         parts.append(TIMEOUT_TEXT)
+        _safe_delta(on_delta, TIMEOUT_TEXT)
         return _finish(parts, tool_meta, tokens_in, tokens_out)
 
     except _DeadlineExceeded as exc:
         parts.append(TIMEOUT_TEXT)
+        _safe_delta(on_delta, TIMEOUT_TEXT)
         return _finish(
             parts, tool_meta, tokens_in, tokens_out, status="timeout", error=str(exc)
         )
     except Exception as exc:  # LLMError / 断流 / 其他未预期异常
         log.exception("agent 运行失败: %s", getattr(spec, "key", "?"))
         parts.append(TIMEOUT_TEXT)
+        _safe_delta(on_delta, TIMEOUT_TEXT)
         # HTTP 读超时被 llm_client 包成 LLMError；按截止时间与 cause 链判定 timeout
         status = "timeout" if _is_timeout_failure(exc, deadline) else "error"
         return _finish(
