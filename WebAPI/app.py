@@ -34,6 +34,7 @@ from .routers import (
 )
 from .signals import sync as signal_sync
 from .tasks import task_manager
+from .tasks.eod import _seconds_until
 
 log = logging.getLogger("meta_sync_scheduler")
 bsp_log = logging.getLogger("bsp_scheduler")
@@ -120,22 +121,6 @@ async def _bsp_tick_loop() -> None:
             raise
         except Exception:
             bsp_log.exception("bsp catch_up tick failed")
-
-
-def _seconds_until(hhmm: str) -> float:
-    """距下一次 hh:mm（本地时间）的秒数。"""
-    import datetime as _dt
-
-    now = _dt.datetime.now()
-    try:
-        hour, minute = (int(x) for x in hhmm.split(":"))
-        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    except ValueError:
-        bsp_log.warning("BSP_EOD_AT=%r 非法，回退 16:30", hhmm)
-        target = now.replace(hour=16, minute=30, second=0, microsecond=0)
-    if target <= now:
-        target += _dt.timedelta(days=1)
-    return (target - now).total_seconds()
 
 
 async def _bsp_eod_loop() -> None:
@@ -242,6 +227,15 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(signal_sync.sync_loop()))
     else:
         log.info("signal sync scheduler disabled (SIGNAL_SYNC_ENABLED=0)")
+    # 日终链路（design D13 / Task 12）：自动灌数 → 信号同步 → 结果评估 → 日终预警。
+    # EOD_CHAIN_ENABLED=0 关闭（回滚手段）；依赖 task_manager 已启动。
+    eod_log = logging.getLogger("eod.chain")
+    from .tasks import eod as eod_chain
+
+    if eod_chain.EOD_CHAIN_ENABLED:
+        tasks.append(asyncio.create_task(eod_chain.eod_loop()))
+    else:
+        eod_log.info("日终链路未启用 (EOD_CHAIN_ENABLED=0)")
     # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
     # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
     bot = None
