@@ -49,6 +49,8 @@
         <el-button size="small" :loading="routesLoading" @click="loadRoutes">刷新</el-button>
       </div>
 
+      <div v-if="routesLoadFailed" class="load-warning">以下为默认值，未从服务器读取</div>
+
       <el-table
         v-loading="routesLoading"
         :data="routes"
@@ -104,6 +106,7 @@
               type="primary"
               size="small"
               :loading="savingType === row.event_type"
+              :disabled="routesLoadFailed"
               @click="onSaveRoute(row)"
             >
               保存
@@ -162,7 +165,10 @@
         </el-table-column>
         <el-table-column label="状态" width="90" align="center">
           <template #default="{ row }">
-            <span class="badge" :class="statusBadgeClass(row.status)">{{ statusLabel(row.status) }}</span>
+            <span v-if="isKnownStatus(row.status)" class="badge" :class="statusBadgeClass(row.status)">
+              {{ statusLabel(row.status) }}
+            </span>
+            <span v-else>{{ row.status || '—' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="错误" min-width="200">
@@ -209,12 +215,14 @@ const ROLE_OPTIONS = [
 const STATUS_OPTIONS = [
   { value: 'ok', label: '成功' },
   { value: 'failed', label: '失败' },
+  // push_scheduler 的任务推送写 status="error"（与 notifier 的 failed 语义相同）
+  { value: 'error', label: '失败' },
   { value: 'skipped', label: '跳过' },
 ]
 
 /** 事件类型中文名 + 缺省路由（GET /notify/routes 无 PG 时返回空，用种子默认值兜底） */
 const EVENT_DEFS: Array<{ type: string; label: string; channels: string[]; minRole: string }> = [
-  { type: 'signal.new_bsp', label: '新买点', channels: ['in_app'], minRole: 'viewer' },
+  { type: 'signal.new_bsp', label: '新买卖点', channels: ['in_app'], minRole: 'viewer' },
   { type: 'signal.new_pattern', label: '新形态', channels: ['in_app'], minRole: 'viewer' },
   { type: 'signal.new_strategy', label: '新策略信号', channels: ['in_app'], minRole: 'viewer' },
   { type: 'alert.triggered', label: '预警触发', channels: ['in_app', 'wecom_bot'], minRole: 'viewer' },
@@ -284,6 +292,8 @@ async function onTestChannel(name: string) {
 const routes = ref<NotifyRoute[]>([])
 const routesLoading = ref(false)
 const savingType = ref('')
+/** 读取失败时列表是种子默认值；此时禁止保存，直到一次成功读取 */
+const routesLoadFailed = ref(false)
 
 function mergeRoutes(server: NotifyRoute[]): NotifyRoute[] {
   const map = new Map(server.map((r) => [r.event_type, r]))
@@ -304,9 +314,11 @@ async function loadRoutes() {
   routesLoading.value = true
   try {
     routes.value = mergeRoutes(await notifyApi.getRoutes())
+    routesLoadFailed.value = false
   } catch {
-    // 读失败时仍展示种子默认值，避免空表
+    // 读失败时仍展示种子默认值，避免空表；但必须标明非服务器配置并锁住保存
     routes.value = mergeRoutes([])
+    routesLoadFailed.value = true
   } finally {
     routesLoading.value = false
   }
@@ -349,12 +361,16 @@ async function loadDeliveries() {
 }
 
 // ---- 展示辅助 ----
+/** 已知状态集合；未知状态原样展示，不套状态徽章样式 */
+function isKnownStatus(status: string): boolean {
+  return STATUS_OPTIONS.some((s) => s.value === status)
+}
 function statusLabel(status: string): string {
   return STATUS_OPTIONS.find((s) => s.value === status)?.label || status || '—'
 }
 function statusBadgeClass(status: string): string {
   if (status === 'ok') return 'badge--success'
-  if (status === 'failed') return 'badge--rise'
+  if (status === 'failed' || status === 'error') return 'badge--rise'
   return 'badge--default'
 }
 function fmtDateTime(ts: number | null): string {
@@ -409,6 +425,17 @@ onMounted(() => {
 .nr-section__head .spacer,
 .test-result .spacer {
   flex: 1;
+}
+
+/* 读取失败告警（此刻表格为种子默认值，保存已禁用） */
+.load-warning {
+  font-size: 12px;
+  color: var(--warning);
+  background: var(--warning-dim);
+  border: 1px solid var(--warning);
+  border-radius: var(--r-md);
+  padding: var(--sp-sm) var(--sp-md);
+  line-height: 1.5;
 }
 
 /* 渠道状态条 */

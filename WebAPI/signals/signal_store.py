@@ -55,13 +55,23 @@ _OUTCOME_COLS = (
 )
 _OUTCOME_HORIZONS = (1, 3, 5, 10)
 
+# group_by → 完整 SQL 表达式（含表别名；stats 直接内插，不做列名拼接）。
+# 评分区间分桶：空值单独成桶，避免 NULL 被并进 <60。
+_GRADE_BUCKET_SQL = (
+    "CASE WHEN e.grade_score >= 80 THEN '80+' "
+    "WHEN e.grade_score >= 60 THEN '60-79' "
+    "WHEN e.grade_score IS NOT NULL THEN '<60' "
+    "ELSE '未评分' END"
+)
+
 _GROUP_COLS = {
-    "type": "type",
-    "kind": "kind",
-    "code": "code",
-    "kl_type": "kl_type",
-    "direction": "direction",
-    "source_ref": "source_ref",
+    "type": "e.type",
+    "kind": "e.kind",
+    "code": "e.code",
+    "kl_type": "e.kl_type",
+    "direction": "e.direction",
+    "source_ref": "e.source_ref",
+    "grade": _GRADE_BUCKET_SQL,
 }
 
 
@@ -747,7 +757,7 @@ def stats(
     date_to: str = "",
 ) -> list[dict]:
     """按指定维度统计已有 T+1 结果的信号（``signal_outcome`` 未建表时返回空）。"""
-    group_col = _GROUP_COLS.get(group_by, "type")
+    group_expr = _GROUP_COLS.get(group_by, _GROUP_COLS["type"])
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -774,7 +784,7 @@ def stats(
             )
             cur.execute(
                 f"""
-                SELECT e.{group_col} AS key,
+                SELECT {group_expr} AS key,
                        COUNT(DISTINCT e.id) AS total,
                        COUNT(*) AS with_outcome,
                        AVG(o.return_pct) AS avg_return_pct,
@@ -785,7 +795,7 @@ def stats(
                   JOIN signal_outcome o
                     ON o.signal_event_id = e.id AND o.horizon = 1
                   {where_sql}
-                 GROUP BY e.{group_col}
+                 GROUP BY {group_expr}
                  ORDER BY total DESC, key
                 """,
                 params,

@@ -158,6 +158,55 @@ def test_stats_returns_empty_without_outcome_table(pg_conn, monkeypatch):
     assert signal_store.stats() == []
 
 
+def test_stats_grade_buckets_by_grade_score(pg_conn, monkeypatch):
+    """group_by=grade：>=80 / 60-79 / <60 / 未评分 四桶，NULL 不并入 <60。"""
+    use_pg(monkeypatch, signal_store, pg_conn)
+
+    # 各桶条数刻意不同（4/3/2/1），让 ORDER BY total DESC 的顺序稳定可断言。
+    specs = [
+        ("g85a", 85.0),
+        ("g85b", 85.0),
+        ("g85c", 85.0),
+        ("g85d", 85.0),
+        ("g70a", 70.0),
+        ("g70b", 70.0),
+        ("g70c", 70.0),
+        ("g40a", 40.0),
+        ("g40b", 40.0),
+        ("gnull", None),
+    ]
+    added = signal_store.upsert_many(
+        [_row(key, grade_score=score) for key, score in specs],
+        backfilled=False,
+    )["added"]
+
+    signal_store.upsert_outcomes(
+        [
+            {
+                "signal_event_id": event["id"],
+                "horizon": 1,
+                "entry_date": "2026-12-02",
+                "eval_date": "2026-12-03",
+                "return_pct": 1.0,
+                "excess_pct": 0.5,
+                "status": "ok",
+            }
+            for event in added
+        ]
+    )
+
+    rows = signal_store.stats(group_by="grade")
+
+    assert [r["key"] for r in rows] == ["80+", "60-79", "<60", "未评分"]
+    assert [r["total"] for r in rows] == [4, 3, 2, 1]
+    assert [r["with_outcome"] for r in rows] == [4, 3, 2, 1]
+
+    # type 分组保持原列语义（全部 bsp / 同类型），不受 grade 分支影响。
+    by_type = signal_store.stats(group_by="type")
+    assert [r["key"] for r in by_type] == ["1"]
+    assert by_type[0]["total"] == 10
+
+
 def test_upsert_kind_backfills_once_and_marks_state(pg_conn, monkeypatch):
     use_pg(monkeypatch, signal_store, pg_conn)
 

@@ -94,6 +94,24 @@ const KL_LABELS: Record<string, string> = {
   M: '月线',
 }
 
+/** 信号类别（signal_event.kind）中文名 */
+const TYPE_LABELS: Record<string, string> = {
+  bsp: '买卖点',
+  pattern: '形态',
+  strategy: '策略',
+  monitor: '监控',
+  alert: '预警',
+  manual: '手工',
+}
+
+/** 评分区间分桶（后端 grade_score：>=80 / 60~79 / <60 / NULL） */
+const GRADE_LABELS: Record<string, string> = {
+  '80+': '80+ 分',
+  '60-79': '60-79 分',
+  '<60': '60 分以下',
+  未评分: '未评分',
+}
+
 async function load() {
   loading.value = true
   try {
@@ -109,6 +127,8 @@ async function load() {
 function groupLabel(key: string | null): string {
   if (key == null || key === '') return '(空)'
   if (groupBy.value === 'kl_type') return KL_LABELS[key] || key
+  if (groupBy.value === 'grade') return GRADE_LABELS[key] || key
+  if (groupBy.value === 'type') return TYPE_LABELS[key] || key
   return key
 }
 
