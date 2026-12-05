@@ -1,0 +1,49 @@
+# 第三方许可声明 / Third-Party Notices
+
+本文件列出本项目所使用或参考的第三方开源代码及其许可信息。本项目自身代码以仓库根目录的 `LICENSE`（MIT License）发布；下列第三方内容仍受其各自许可条款约束。
+
+## 适用范围
+
+本项目的通知渠道（Notification Channel）协议实现，包括飞书（Feishu）、钉钉（DingTalk）、电子邮件（Email）以及企业微信应用消息（WeCom App Message）等渠道的端口/适配代码，参考并部分移植自 `daily_stock_analysis` 项目。上述渠道代码计划位于 `WebAPI/notify/channels` 目录，将在后续任务中实现；本文件即为覆盖该部分实现所保留的署名与许可声明。
+
+移植或改写自第三方的代码文件，其版权与许可声明均予保留，并适用本文件中对应条目的条款。
+
+---
+
+## daily_stock_analysis
+
+- **来源项目**：`daily_stock_analysis`
+- **版权**：Copyright (c) 2025 DravenTec
+- **许可**：MIT License
+- **使用方式**：本项目通知渠道协议实现参考 / 部分移植自该项目。
+
+```
+MIT License
+
+Copyright (c) 2025 DravenTec
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 维护说明
+
+- 新增第三方代码或依赖时，应在本文件中追加对应条目，并完整保留其版权与许可声明。
+- 若后续渠道代码与原始实现差异较大（仅作协议参考），可相应调整「使用方式」的描述，但 MIT 许可要求保留的版权与许可声明不得删除。
