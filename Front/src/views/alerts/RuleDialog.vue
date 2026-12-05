@@ -496,6 +496,10 @@ function validateParams(): boolean {
     ElMessage.warning('请填写规则阈值')
     return false
   }
+  if (form.rule_type === 'ma_cross' && (!Number.isFinite(form.fast) || !Number.isFinite(form.slow))) {
+    ElMessage.warning('请填写快线与慢线周期')
+    return false
+  }
   if (form.rule_type === 'ma_cross' && form.fast >= form.slow) {
     ElMessage.warning('快线周期必须小于慢线周期')
     return false

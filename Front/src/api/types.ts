@@ -834,7 +834,8 @@ export interface AlertNotification {
   /** Markdown 正文，前端按纯文本展示 */
   body: string
   ref_type: string | null
-  ref_id: number | null
+  /** 后端列为 VARCHAR（写入时 str(ref_id)），按字符串返回 */
+  ref_id: string | null
   read_at: number | null
   created_at: number | null
 }

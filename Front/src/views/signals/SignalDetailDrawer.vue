@@ -249,13 +249,28 @@ const STATUS_LABELS: Record<string, string> = {
   invalidated: '已失效',
 }
 
+/** kl_type 展示映射：兼容前端词表与后端 DuckDB 枚举名（K_DAY 等 legacy 值） */
 const KL_LABELS: Record<string, string> = {
   D: '日线',
-  '60m': '60分钟',
-  '30m': '30分钟',
-  '5m': '5分钟',
   W: '周线',
   M: '月线',
+  '60m': '60分钟',
+  '30m': '30分钟',
+  '15m': '15分钟',
+  '5m': '5分钟',
+  '1m': '1分钟',
+  '1h': '60分钟',
+  K_DAY: '日线',
+  K_WEEK: '周线',
+  K_MON: '月线',
+  K_60M: '60分钟',
+  K_30M: '30分钟',
+  K_15M: '15分钟',
+  K_5M: '5分钟',
+  K_1M: '1分钟',
+  '1d': '日线',
+  '1w': '周线',
+  '1M': '月线',
 }
 
 /** payload 键 → 中文标签（未知键原样展示） */

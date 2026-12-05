@@ -92,7 +92,7 @@
                   <span class="num dim">{{ fmtDateTime(row.first_seen_at) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="代码 / 名称" min-width="150">
+              <el-table-column label="代码 / 类别" min-width="150">
                 <template #default="{ row }">
                   <div class="cell-stock">
                     <span class="nm mono">{{ row.code }}</span>
@@ -218,6 +218,30 @@ const KL_OPTIONS = [
   { value: 'M', label: '月线' },
 ]
 
+/** kl_type 展示映射：兼容前端词表与后端 DuckDB 枚举名（K_DAY 等 legacy 值） */
+const KL_LABELS: Record<string, string> = {
+  D: '日线',
+  W: '周线',
+  M: '月线',
+  '60m': '60分钟',
+  '30m': '30分钟',
+  '15m': '15分钟',
+  '5m': '5分钟',
+  '1m': '1分钟',
+  '1h': '60分钟',
+  K_DAY: '日线',
+  K_WEEK: '周线',
+  K_MON: '月线',
+  K_60M: '60分钟',
+  K_30M: '30分钟',
+  K_15M: '15分钟',
+  K_5M: '5分钟',
+  K_1M: '1分钟',
+  '1d': '日线',
+  '1w': '周线',
+  '1M': '月线',
+}
+
 const query = reactive({
   kind: '',
   status: '',
@@ -325,7 +349,7 @@ function directionClass(direction: string): string {
 }
 
 function klLabel(kl: string): string {
-  return KL_OPTIONS.find((item) => item.value === kl)?.label || kl || '—'
+  return KL_LABELS[kl] || kl || '—'
 }
 
 function fmtScore(score: number | null): string {

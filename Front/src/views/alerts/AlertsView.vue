@@ -49,6 +49,7 @@
               <template #default="{ row }">
                 <el-switch
                   v-model="row.enabled"
+                  :disabled="!canManage"
                   @change="(v: boolean) => onToggleRule(row, v)"
                 />
               </template>
@@ -184,7 +185,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import RuleDialog from './RuleDialog.vue'
 import * as alertsApi from '@/api/modules/alerts'
+import { useAuthStore } from '@/stores/auth'
 import type { AlertNotification, AlertRule, AlertTrigger } from '@/api/types'
+
+const auth = useAuthStore()
+/** 后端 enable/disable 等写接口要求 alert:manage：无权限时开关仅展示、不可操作 */
+const canManage = computed(() => auth.hasPerm('alert:manage'))
 
 const activeTab = ref<'rules' | 'notices'>('rules')
 const rules = ref<AlertRule[]>([])
@@ -239,6 +245,11 @@ function openEdit(row: AlertRule) {
 }
 
 async function onToggleRule(row: AlertRule, enabled: boolean) {
+  // 后端 enable/disable 需要 alert:manage；无权限时回退开关且不发请求。
+  if (!canManage.value) {
+    row.enabled = !enabled
+    return
+  }
   try {
     await (enabled ? alertsApi.enableRule(row.id) : alertsApi.disableRule(row.id))
     ElMessage.success(enabled ? '已启用' : '已停用')
@@ -304,7 +315,8 @@ async function openTriggers(row: AlertRule) {
 async function onMarkRead(n: AlertNotification) {
   try {
     await alertsApi.markRead(n.id)
-    n.read_at = Date.now()
+    // 重新拉取：仅在未读视图下，已读条目应立即从列表消失。
+    await loadNotifications()
   } catch {
     // handled
   }
@@ -313,9 +325,7 @@ async function onMarkRead(n: AlertNotification) {
 async function onMarkAllRead() {
   try {
     await alertsApi.markAllRead()
-    notifications.value.forEach((n) => {
-      if (n.read_at == null) n.read_at = Date.now()
-    })
+    await loadNotifications()
     ElMessage.success('已全部标记为已读')
   } catch {
     // handled
@@ -337,13 +347,28 @@ const RULE_TYPE_LABELS: Record<string, string> = {
   monitor_pnl: '监控浮亏',
 }
 
+/** kl_type 展示映射：兼容前端词表与后端 DuckDB 枚举名（K_DAY 等 legacy 值） */
 const KL_LABELS: Record<string, string> = {
   D: '日线',
-  '60m': '60分钟',
-  '30m': '30分钟',
-  '5m': '5分钟',
   W: '周线',
   M: '月线',
+  '60m': '60分钟',
+  '30m': '30分钟',
+  '15m': '15分钟',
+  '5m': '5分钟',
+  '1m': '1分钟',
+  '1h': '60分钟',
+  K_DAY: '日线',
+  K_WEEK: '周线',
+  K_MON: '月线',
+  K_60M: '60分钟',
+  K_30M: '30分钟',
+  K_15M: '15分钟',
+  K_5M: '5分钟',
+  K_1M: '1分钟',
+  '1d': '日线',
+  '1w': '周线',
+  '1M': '月线',
 }
 
 function ruleTypeLabel(ruleType: string): string {
