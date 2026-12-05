@@ -219,6 +219,19 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 - 设计令牌在 `src/styles/design.css`；红涨绿跌变量 `--rise: #F6465D` / `--fall: #2EBD85`。
 - RBAC：`menu:*` 权限控制菜单显隐，`manage` 权限控制管理按钮，`v-permission` 指令（`directives/permission.ts`），admin 全权限。
 
+## 企业微信接入（2026-12）
+
+- **模块**：`WebAPI/wecom/`（`bot` 长连接 / `handler` 消息编排 / `identity` 身份与设置 / `settings` / `session_store` / `agent_store` / `push_store` / `push_scheduler` 交易日调度 / `interaction_log` / `pushers` 群推送渲染）；`WebAPI/agents/`（`registry` / `router` / `runner` / `context` / `pipeline` / `tools`）。路由在 `WebAPI/routers/wecom.py`、`WebAPI/routers/agent.py`。
+- **数据表**：`wecom_identity`、`wecom_setting`、`qa_session`、`qa_message`、`agent_config`、`push_task`、`push_log`、`push_signal_snapshot` —— 全部走模块内惰性 DDL（`_ensure_tables()` 才是 schema 契约），`WebAPI/update-win.sql` 只是变更记录。
+- **环境变量**：`WECOM_ENABLED`（总开关）、`WECOM_BOT_ID` / `WECOM_BOT_SECRET`（仅从环境读取，绝不落库或写日志）、`WECOM_GROUP_WEBHOOK`、`WECOM_LLM_CONCURRENCY`、`WECOM_LOG_DIR`。
+- **运行不变量**：
+  - 同一机器人同时只允许一条长连接，新连接会踢掉旧连接（后台状态页显示断连 warning）。
+  - 流式回复必须且只能以一次 `done` 收尾；`MsgId` 由 `qa_message.wecom_msg_id` 唯一索引去重，重发不重复执行。
+  - 管理员按角色设置（`limit.admin` 为 null）不限流；viewer / trader 受每分钟与每日配额。
+  - 群推送「较昨日新增」= `push_signal_snapshot` 相邻交易日差分：缠论结论表没有 `first_seen_at`，引擎表答不了「今天新出」，故文案统一说「较昨日新增」。
+  - 形态的 `predict` / `outcome` 字段是可选项（基线数据源可能缺这两列），读取一律用 `.get()` 兼容。
+  - 前端目录名是 `Front/`（大写 F），Linux/macOS 大小写敏感。
+
 ## Spec-driven 开发（openspec）
 
 仓库采用 openspec 的 spec-driven 流程（见 `openspec/`，命令/技能在 `.claude/commands/opsx/` 与 `.claude/skills/openspec-*`）。改动前先查 openspec 是否有进行中变更：
@@ -247,6 +260,8 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `ChanAnalyse/Plot/` | matplotlib 绘图 |
 | `ChanAnalyse/ChanModel/` | ML 特征容器（开源版中不完整） |
 | `WebAPI/` | FastAPI 后端（PG 缠论结论 + 业务元数据） |
+| `WebAPI/wecom/` | 企业微信接入：长连接、身份/会话、问答编排、群推送调度 |
+| `WebAPI/agents/` | 问答 agent 注册 / 路由 / 管线 / 工具集 |
 | `Front/` | Vue3 前端（MSW mock 驱动，后端未落地） |
 | `Data/` | 灌数脚本与配置（download_kl / intraday_poll / gen_stock_list / ingest_config.*.json）+ DuckDB 数据文件 |
 | `Debug/` | 策略演示 / 手动测试脚本 |
