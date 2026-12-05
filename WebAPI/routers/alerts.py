@@ -109,11 +109,18 @@ def _patch_and_validate(existing: dict, body: dict) -> dict:
     return patch
 
 
-async def _visible_rule(rule_id: int, user: dict) -> dict:
-    """读取当前用户可见的规则；不存在或他人规则统一 404。"""
+async def _rule_missing(write: bool) -> HTTPException:
+    """规则未命中：写路径先区分「PG 不可达」（503）与「确实不存在」（404）。"""
+    if write and not await asyncio.to_thread(alert_store.is_available):
+        return HTTPException(status_code=503, detail=_NO_PG)
+    return HTTPException(status_code=404, detail="规则不存在")
+
+
+async def _visible_rule(rule_id: int, user: dict, *, write: bool = False) -> dict:
+    """读取当前用户可见的规则；不存在或他人规则统一 404（写路径见 ``_rule_missing``）。"""
     rule = await asyncio.to_thread(alert_store.get_rule, rule_id)
     if rule is None:
-        raise HTTPException(status_code=404, detail="规则不存在")
+        raise await _rule_missing(write)
     if not user.get("is_admin") and rule.get("owner_user_id") != user.get("id"):
         raise HTTPException(status_code=404, detail="规则不存在")
     return rule
@@ -149,7 +156,7 @@ async def create_rule(body: dict, user: dict = Depends(_WRITE)):
 async def update_rule(rule_id: int, body: dict, user: dict = Depends(_WRITE)):
     """更新规则（仅本人，管理员不限）；归属字段不可修改。"""
     _require_pg()
-    existing = await _visible_rule(rule_id, user)
+    existing = await _visible_rule(rule_id, user, write=True)
     patch = _patch_and_validate(existing, body or {})
     rule = await asyncio.to_thread(alert_store.update_rule, rule_id, patch)
     if rule is None:
@@ -161,7 +168,7 @@ async def update_rule(rule_id: int, body: dict, user: dict = Depends(_WRITE)):
 async def delete_rule(rule_id: int, user: dict = Depends(_WRITE)):
     """删除规则（仅本人，管理员不限）。"""
     _require_pg()
-    await _visible_rule(rule_id, user)
+    await _visible_rule(rule_id, user, write=True)
     deleted = await asyncio.to_thread(alert_store.delete_rule, rule_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="规则不存在")
@@ -170,7 +177,7 @@ async def delete_rule(rule_id: int, user: dict = Depends(_WRITE)):
 
 async def _set_enabled(rule_id: int, enabled: bool, user: dict) -> dict:
     _require_pg()
-    await _visible_rule(rule_id, user)
+    await _visible_rule(rule_id, user, write=True)
     rule = await asyncio.to_thread(
         alert_store.update_rule, rule_id, {"enabled": enabled}
     )
@@ -194,6 +201,9 @@ async def disable_rule(rule_id: int, user: dict = Depends(_WRITE)):
 @router.post("/rules/{rule_id}/test")
 async def test_rule(rule_id: int, user: dict = Depends(_WRITE)):
     """用实时行情试算一次；不写触发记录、不发通知。"""
+    _require_pg()
+    if not await asyncio.to_thread(alert_store.is_available):
+        raise HTTPException(status_code=503, detail=_NO_PG)
     await _visible_rule(rule_id, user)
     return await asyncio.to_thread(alert_engine.test_rule, rule_id)
 

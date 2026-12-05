@@ -3,8 +3,6 @@
 Watchlist 路由 — 自选分组管理 API。
 """
 
-from typing import Optional
-
 from fastapi import APIRouter, HTTPException, Query
 
 from ..watchlist_store import (

@@ -18,16 +18,16 @@ echo "[1/3] 编译检查: compileall"
 
 echo "[2/3] 静态检查: ruff"
 RUFF_TARGETS=()
-for dir in WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks tests; do
+for dir in WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/routers tests; do
     if [ -d "$dir" ]; then
         RUFF_TARGETS+=("$dir")
     fi
 done
-# ruff 使用其默认规则集。
+# ruff 使用默认规则集（显式固定，避免不同 ruff 版本的默认集漂移）。
 if [ "${#RUFF_TARGETS[@]}" -eq 0 ]; then
     echo "  跳过（目标目录尚不存在）"
 else
-    "$PY" -m ruff check "${RUFF_TARGETS[@]}"
+    "$PY" -m ruff check --select E4,E7,E9,F "${RUFF_TARGETS[@]}"
 fi
 
 echo "[3/3] 测试: pytest"

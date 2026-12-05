@@ -26,6 +26,8 @@ _MANAGE = require_perm("notify:manage")
 
 TEST_TITLE = "测试消息"
 TEST_BODY = "这是一条来自 chan.py 的渠道测试消息，收到即代表渠道配置正常。"
+# 按用户投递的渠道需要 target=用户 id；其余渠道读全局配置，target 为空。
+_PER_USER_CHANNELS = ("in_app", "wecom_bot")
 _NO_PG = "数据库未配置"
 
 
@@ -84,8 +86,9 @@ async def test_channel(channel: str, user: dict = Depends(_MANAGE)):
     if target is None:
         raise HTTPException(status_code=404, detail=f"未知渠道：{channel}")
 
+    send_to = str(user.get("id")) if channel in _PER_USER_CHANNELS else ""
     result = await asyncio.to_thread(
-        target.send, "", TEST_TITLE, TEST_BODY, "markdown"
+        target.send, send_to, TEST_TITLE, TEST_BODY, "markdown"
     )
     return {
         "ok": bool(getattr(result, "ok", False)),

@@ -48,7 +48,12 @@ async def test_list_signals_attaches_outcomes_and_keeps_ms(client, user_header, 
 
     monkeypatch.setattr(signal_store, "list_events", fake_list)
     monkeypatch.setattr(
-        signal_store, "list_outcomes", lambda event_id: [{"horizon": 1, "signal_event_id": event_id}]
+        signal_store,
+        "list_outcomes_many",
+        lambda event_ids: {
+            event_id: [{"horizon": 1, "signal_event_id": event_id}]
+            for event_id in event_ids
+        },
     )
 
     resp = await client.get("/api/signals?kind=bsp&page=1&page_size=20", headers=user_header)
@@ -62,6 +67,44 @@ async def test_list_signals_attaches_outcomes_and_keeps_ms(client, user_header, 
     assert calls[0]["page_size"] == 20
 
 
+async def test_list_signals_batches_outcomes_in_one_store_call(client, user_header, monkeypatch):
+    events = [_event(id=event_id) for event_id in (1, 2, 3)]
+    monkeypatch.setattr(
+        signal_store,
+        "list_events",
+        lambda **kwargs: {"items": events, "total": 3, "page": 1, "page_size": 20},
+    )
+    seen: list[list[int]] = []
+
+    def fake_many(event_ids):
+        seen.append(list(event_ids))
+        return {event_id: [{"horizon": 1, "signal_event_id": event_id}] for event_id in event_ids}
+
+    monkeypatch.setattr(signal_store, "list_outcomes_many", fake_many)
+
+    resp = await client.get("/api/signals", headers=user_header)
+
+    assert resp.status_code == 200
+    assert seen == [[1, 2, 3]]
+    assert [item["outcomes"][0]["signal_event_id"] for item in resp.json()["items"]] == [1, 2, 3]
+
+
+async def test_list_signals_clamps_page_size(client, user_header, monkeypatch):
+    seen: list[dict] = []
+
+    def fake_list(**kwargs):
+        seen.append(kwargs)
+        return {"items": [], "total": 0, "page": 1, "page_size": kwargs["page_size"]}
+
+    monkeypatch.setattr(signal_store, "list_events", fake_list)
+
+    resp = await client.get("/api/signals?page_size=100000", headers=user_header)
+
+    assert resp.status_code == 200
+    assert seen[0]["page_size"] == 200
+    assert resp.json()["page_size"] == 200
+
+
 async def test_get_unknown_signal_returns_404(client, user_header, monkeypatch):
     monkeypatch.setattr(signal_store, "get_event", lambda event_id: None)
 
@@ -71,14 +114,27 @@ async def test_get_unknown_signal_returns_404(client, user_header, monkeypatch):
 
 
 async def test_close_unknown_signal_returns_404(client, user_header, monkeypatch):
-    # 模拟「PG 可用但没有该行」：绕过 503 前置检查，store 返回 None。
+    # 模拟「PG 可用但没有该行」：可用性探测为 True，store 返回 None。
     monkeypatch.setattr(signals_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(signal_store, "is_available", lambda: True)
     monkeypatch.setattr(signal_store, "get_event", lambda event_id: None)
     monkeypatch.setattr(signal_store, "close_event", lambda event_id: False)
 
     resp = await client.post("/api/signals/999999/close", headers=user_header)
 
     assert resp.status_code == 404
+
+
+async def test_close_unreachable_pg_returns_503(client, user_header, monkeypatch):
+    # PG_DSN 已配置但不可达：探测返回 False → 503（不能伪装成 404）。
+    monkeypatch.setattr(signals_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(signal_store, "_get_pg_conn", lambda: None)
+    monkeypatch.setattr(signal_store, "get_event", lambda event_id: None)
+
+    resp = await client.post("/api/signals/7/close", headers=user_header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
 
 
 async def test_close_signal_returns_success(client, user_header, monkeypatch):

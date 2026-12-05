@@ -165,6 +165,28 @@ async def test_channel_test_sends_without_delivery_row(client, login, monkeypatc
     assert sent["fmt"] == "markdown"
 
 
+async def test_channel_test_uses_user_id_for_per_user_channels(client, login, monkeypatch):
+    sent: dict = {}
+
+    class FakeInApp:
+        name = "in_app"
+
+        def send(self, target, title, body, fmt):
+            sent["target"] = target
+            return DeliveryResult(ok=True, latency_ms=2)
+
+        def is_configured(self):
+            return True
+
+    monkeypatch.setitem(notify_router.CHANNELS, "in_app", FakeInApp())
+    header = login(id=42, is_admin=False, role="admin", perms=["notify:manage"])
+
+    resp = await client.post("/api/notify/channels/in_app/test", headers=header)
+
+    assert resp.status_code == 200
+    assert sent["target"] == "42"
+
+
 async def test_channel_test_reports_failure(client, login, monkeypatch):
     class FailingChannel:
         name = "failing"

@@ -317,3 +317,23 @@ def test_unsubscribe_stops_delivery(fake_store):
         return empty
 
     assert asyncio.run(scenario()) is True
+
+
+def test_subscriber_queue_is_bounded_and_keeps_newest():
+    """非消费订阅者：队列不超过上限，且保留最新事件（丢最旧）。"""
+
+    async def scenario():
+        queue = tm.subscribe()
+        overflow = 100
+        for index in range(tm.SUBSCRIBER_QUEUE_SIZE + overflow):
+            tm._fanout({"id": index, "status": "queued"})
+        size = queue.qsize()
+        ids = []
+        while not queue.empty():
+            ids.append(queue.get_nowait()["id"])
+        tm.unsubscribe(queue)
+        return size, ids
+
+    size, ids = asyncio.run(scenario())
+    assert size == tm.SUBSCRIBER_QUEUE_SIZE
+    assert ids == list(range(100, tm.SUBSCRIBER_QUEUE_SIZE + 100))

@@ -208,6 +208,18 @@ def ensure_tables() -> None:
     _ensure_tables()
 
 
+def is_available() -> bool:
+    """PG 当前是否可达：探测一次连接后立即关闭（写接口区分 503/404 用）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return True
+
+
 def is_empty() -> bool:
     """台账是否为空（保留给查询/测试；同步回填已改为按类判定）。"""
     _ensure_tables()
@@ -653,6 +665,45 @@ def list_outcomes(event_id: int) -> list[dict]:
             return [_row_to_outcome(row) for row in cur.fetchall()]
     finally:
         conn.close()
+
+
+def list_outcomes_many(event_ids: list[int]) -> dict[int, list[dict]]:
+    """批量取多个事件的结果：一次查询、一条连接，按事件分组。
+
+    返回 ``{signal_event_id: [outcome, ...]}``；请求中的每个 id 都出现在
+    结果键里（无结果为空列表），便于调用方直接取值。无 PG → 空字典。
+    """
+    ids: list[int] = []
+    seen: set[int] = set()
+    for value in event_ids or []:
+        event_id = int(value)
+        if event_id not in seen:
+            seen.add(event_id)
+            ids.append(event_id)
+    if not ids:
+        return {}
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return {}
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_OUTCOME_COLS} FROM signal_outcome "
+                "WHERE signal_event_id = ANY(%s) "
+                "ORDER BY signal_event_id, horizon",
+                (ids,),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    grouped: dict[int, list[dict]] = {event_id: [] for event_id in ids}
+    for row in rows:
+        outcome = _row_to_outcome(row)
+        grouped.setdefault(outcome["signal_event_id"], []).append(outcome)
+    return grouped
 
 
 def events_due_for_eval(kind: str = "") -> list[dict]:

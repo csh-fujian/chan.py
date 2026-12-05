@@ -162,6 +162,18 @@ def ensure_tables() -> None:
     _ensure_tables()
 
 
+def is_available() -> bool:
+    """PG 当前是否可达：探测一次连接后立即关闭（写接口区分 503/404 用）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return True
+
+
 # ---- 序列化辅助 ----
 
 
@@ -826,6 +838,7 @@ __all__ = [
     "delete_rule",
     "ensure_tables",
     "get_rule",
+    "is_available",
     "list_enabled_rules",
     "list_notifications",
     "list_rules",

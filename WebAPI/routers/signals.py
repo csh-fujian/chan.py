@@ -26,6 +26,10 @@ router = APIRouter(prefix="/api/signals", tags=["signals"])
 _READ = require_perm("menu:signals")
 
 
+# 单页上限：每项结果一次批量查询，过大页会拖垮事件循环/数据库。
+MAX_PAGE_SIZE = 200
+
+
 def _require_pg() -> None:
     """写接口前置检查：未配置 PG_DSN 时 503（与其它 store 同口径）。"""
     if not PG_DSN:
@@ -33,18 +37,16 @@ def _require_pg() -> None:
 
 
 async def _with_outcomes(events: list[dict]) -> list[dict]:
-    """给每条事件补 ``outcomes``（分页页大小有限，逐条并发查询）。"""
+    """给整页事件补 ``outcomes``：一次批量查询（一条连接）。"""
     if not events:
         return []
-    results = await asyncio.gather(
-        *(
-            asyncio.to_thread(signal_store.list_outcomes, event["id"])
-            for event in events
-        )
+    grouped = await asyncio.to_thread(
+        signal_store.list_outcomes_many,
+        [event["id"] for event in events],
     )
     return [
-        {**event, "outcomes": list(outcomes)}
-        for event, outcomes in zip(events, results)
+        {**event, "outcomes": list(grouped.get(event["id"]) or [])}
+        for event in events
     ]
 
 
@@ -63,6 +65,7 @@ async def list_signals(
     user: dict = Depends(_READ),
 ):
     """信号台账分页查询：``{items, total, page, page_size}``，每项附 outcomes。"""
+    page_size = max(1, min(int(page_size), MAX_PAGE_SIZE))
     result = await asyncio.to_thread(
         signal_store.list_events,
         kind=kind,
@@ -116,6 +119,9 @@ async def close_signal(event_id: int, user: dict = Depends(_READ)):
     _require_pg()
     event = await asyncio.to_thread(signal_store.get_event, event_id)
     if event is None:
+        # 区分「行不存在」与「PG 已配置但不可达」：后者必须是 503。
+        if not await asyncio.to_thread(signal_store.is_available):
+            raise HTTPException(status_code=503, detail="数据库未配置")
         raise HTTPException(status_code=404, detail="信号不存在")
     await asyncio.to_thread(signal_store.close_event, event_id)
     return {"success": True}

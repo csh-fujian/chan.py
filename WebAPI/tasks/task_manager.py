@@ -4,8 +4,8 @@
   标记 failed 后原样抛出）。
 - ``submit``：异步入队后立即返回 run id；同 kind 按 ``PER_KIND_CONCURRENCY``
   限流，任务函数在 ``asyncio.to_thread`` 中执行，避免阻塞事件循环。
-- ``subscribe`` / ``unsubscribe``：SSE 订阅者；任务状态变化时向所有队列推送
-  run 字典。
+- ``subscribe`` / ``unsubscribe``：SSE 订阅者（队列上限 200，满时丢最旧）；
+  任务状态变化时向所有队列推送 run 字典。
 - ``start`` / ``stop``：启动时清理上次进程遗留的 running 行，启停队列消费协程。
 """
 
@@ -29,6 +29,8 @@ PER_KIND_CONCURRENCY: dict[str, int] = {
 
 # 模块级运行时状态：事件循环、队列、调度协程、每类型信号量、在飞任务
 _subscribers: list[asyncio.Queue] = []
+# 单个订阅者的队列上限：非消费订阅者不得无限增长内存。
+SUBSCRIBER_QUEUE_SIZE = 200
 _queue: asyncio.Queue | None = None
 _queue_loop: asyncio.AbstractEventLoop | None = None
 _dispatcher: asyncio.Task | None = None
@@ -40,8 +42,8 @@ _loop: asyncio.AbstractEventLoop | None = None
 # ---- 订阅（SSE）----
 
 def subscribe() -> asyncio.Queue:
-    """注册一个状态变化订阅队列。"""
-    queue: asyncio.Queue = asyncio.Queue()
+    """注册一个有界状态变化订阅队列（满时丢最旧，见 ``_fanout``）。"""
+    queue: asyncio.Queue = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
     _subscribers.append(queue)
     return queue
 
@@ -54,13 +56,27 @@ def unsubscribe(queue: asyncio.Queue) -> None:
         pass
 
 
+def _offer(queue: asyncio.Queue, run: dict) -> None:
+    """向单个订阅队列投递最新状态；满则丢最旧，绝不让订阅者拖慢生产者。"""
+    try:
+        queue.put_nowait(run)
+        return
+    except asyncio.QueueFull:
+        pass
+    try:
+        queue.get_nowait()
+    except asyncio.QueueEmpty:
+        pass
+    try:
+        queue.put_nowait(run)
+    except asyncio.QueueFull:
+        log.warning("任务订阅队列已满，丢弃事件: run_id=%s", run.get("id"))
+
+
 def _fanout(run: dict) -> None:
-    """在事件循环线程内把 run 字典放入所有订阅队列。"""
-    for queue in _subscribers:
-        try:
-            queue.put_nowait(run)
-        except asyncio.QueueFull:
-            log.warning("任务订阅队列已满，丢弃事件: run_id=%s", run.get("id"))
+    """在事件循环线程内把 run 字典放入所有订阅队列（有界，永不抛出）。"""
+    for queue in list(_subscribers):
+        _offer(queue, run)
 
 
 def _publish(run_id: int | None) -> None:

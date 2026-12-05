@@ -257,6 +257,8 @@ async def test_triggers_require_ownership(client, login, monkeypatch):
 
 
 async def test_test_rule_writes_nothing(client, login, monkeypatch):
+    _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "is_available", lambda: True)
     monkeypatch.setattr(alert_store, "get_rule", lambda rule_id: _rule(owner_user_id=42))
     monkeypatch.setattr(
         alert_engine,
@@ -275,6 +277,39 @@ async def test_test_rule_writes_nothing(client, login, monkeypatch):
 
     assert resp.status_code == 200
     assert resp.json()["triggered"] is False
+
+
+async def test_test_rule_unreachable_pg_returns_503(client, login, monkeypatch):
+    _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "is_available", lambda: False)
+    called: list = []
+    monkeypatch.setattr(alert_engine, "test_rule", lambda rule_id: called.append(rule_id))
+
+    header = login(id=42, **ALERT_WRITE)
+    resp = await client.post("/api/alerts/rules/5/test", headers=header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+    assert called == []
+
+
+async def test_update_unreachable_pg_returns_503(client, login, monkeypatch):
+    _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "_get_pg_conn", lambda: None)
+    monkeypatch.setattr(alert_store, "get_rule", lambda rule_id: None)
+    called: list = []
+    monkeypatch.setattr(
+        alert_store, "update_rule", lambda rule_id, patch: called.append((rule_id, patch))
+    )
+
+    header = login(id=42, **ALERT_WRITE)
+    resp = await client.put(
+        "/api/alerts/rules/5", json={"name": "rename"}, headers=header
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+    assert called == []
 
 
 async def test_notifications_list_only_current_user(client, login, monkeypatch):
