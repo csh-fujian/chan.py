@@ -14,6 +14,7 @@
 线程模型：本模块完全同步，不碰事件循环；`on_delta` 的线程安全由调用方负责。
 """
 
+import concurrent.futures
 import inspect
 import json
 import logging
@@ -114,6 +115,32 @@ def _role_allows(user_role: str, required: str) -> bool:
     current = _ROLE_RANK.get((user_role or "").strip().lower(), 0)
     need = _ROLE_RANK.get((required or "viewer").strip().lower(), 0)
     return current >= need
+
+
+def _is_timeout_failure(exc: Exception, deadline: float) -> bool:
+    """判断异常是否应归入 timeout。
+
+    覆盖三类：
+    - 已到达整体 deadline（模型流卡住/工具执行拖到截止后）；
+    - 内置 TimeoutError；
+    - LLMError 的 cause/context 链里是 requests 的 ReadTimeout/ConnectTimeout
+      （该类不是内置 TimeoutError，按类名识别避免额外依赖）。
+    """
+    if time.monotonic() >= deadline:
+        return True
+    current: Optional[BaseException] = exc
+    for _ in range(8):
+        if current is None:
+            break
+        if isinstance(current, TimeoutError):
+            return True
+        if "Timeout" in type(current).__name__:
+            return True
+        nxt = current.__cause__ or current.__context__
+        if nxt is current:
+            break
+        current = nxt
+    return False
 
 
 def _parse_arguments(raw: Any) -> dict:
@@ -257,6 +284,11 @@ def run_agent(
 
     tool_specs = [TOOL_SPECS[name] for name in spec.tools if name in TOOL_SPECS]
 
+    # 工具的阻塞调用放进单 worker 执行器，用 future.result(timeout=剩余时间) 兜底。
+    # 线程无法强杀：真正挂起的工具会留下一个孤儿线程，但 run_agent 不再等待它，
+    # 且执行器随本次运行关闭，不会把阻塞转嫁给下一次 agent 调用。
+    executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+
     try:
         for step in range(MAX_STEPS):
             remaining = deadline - time.monotonic()
@@ -309,9 +341,35 @@ def run_agent(
             for call in normalized:
                 name = call["function"]["name"]
                 call_started = time.monotonic()
-                result_text, ok, is_error = _call_tool(
-                    spec, name, call["function"]["arguments"], user_role
+                remaining = deadline - call_started
+                if remaining <= 0:
+                    raise _DeadlineExceeded("工具执行前已到整体截止时间")
+
+                if executor is None:
+                    executor = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=1,
+                        thread_name_prefix=f"agent-tool-{spec.key}",
+                    )
+                future = executor.submit(
+                    _call_tool,
+                    spec,
+                    name,
+                    call["function"]["arguments"],
+                    user_role,
                 )
+                tool_timed_out = False
+                try:
+                    result_text, ok, is_error = future.result(timeout=remaining)
+                except concurrent.futures.TimeoutError:
+                    # 工具超时：不等待孤儿线程，按工具错误收尾
+                    future.cancel()
+                    log.error("工具执行超时: %s (agent=%s)", name, spec.key)
+                    result_text, ok, is_error, tool_timed_out = (
+                        TOOL_ERROR_TEXT,
+                        False,
+                        True,
+                        True,
+                    )
                 elapsed_ms = int(round((time.monotonic() - call_started) * 1000))
                 tool_meta.append({"name": name, "ok": bool(ok), "ms": elapsed_ms})
                 messages.append(
@@ -322,7 +380,10 @@ def run_agent(
                     }
                 )
 
-                if is_error:
+                if tool_timed_out:
+                    parts.append(TOOL_ERROR_TEXT)
+                    stop_loop = True
+                elif is_error:
                     if name == error_tool:
                         error_count += 1
                     else:
@@ -353,8 +414,8 @@ def run_agent(
     except Exception as exc:  # LLMError / 断流 / 其他未预期异常
         log.exception("agent 运行失败: %s", getattr(spec, "key", "?"))
         parts.append(TIMEOUT_TEXT)
-        # 明确的超时异常归入 timeout；网络/HTTP 断流仍记 error
-        status = "timeout" if isinstance(exc, TimeoutError) else "error"
+        # HTTP 读超时被 llm_client 包成 LLMError；按截止时间与 cause 链判定 timeout
+        status = "timeout" if _is_timeout_failure(exc, deadline) else "error"
         return _finish(
             parts,
             tool_meta,
@@ -363,3 +424,7 @@ def run_agent(
             status=status,
             error=f"{type(exc).__name__}: {exc}",
         )
+    finally:
+        if executor is not None:
+            # 不等待可能挂起的工具线程；本次运行的结果已经产出
+            executor.shutdown(wait=False, cancel_futures=True)

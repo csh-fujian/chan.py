@@ -331,9 +331,13 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
     # ---- 线程增量 → 事件循环队列 → 异步 on_delta（有序无损） ----
     loop = asyncio.get_running_loop()
     queue: "asyncio.Queue" = asyncio.Queue()
+    # 等待超时后线程可能仍在跑：关闭增量入口，避免队列继续增长
+    state = {"closed": False}
 
     def emit(delta: str) -> None:
         """worker 线程回调：只把增量排进事件循环，不直接触碰 asyncio 对象。"""
+        if state["closed"]:
+            return
         try:
             loop.call_soon_threadsafe(queue.put_nowait, delta)
         except RuntimeError:
@@ -343,9 +347,22 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
 
     try:
         async with _SEMAPHORE:
-            run_result = await asyncio.to_thread(
-                run_agent, spec, messages, role, emit, timeout
+            # run_agent 内部已按 deadline 兜底工具/流；这里再加一层硬上限，
+            # 保证等待线程本身有界，取消时尽快释放 LLM 并发许可。
+            run_result = await asyncio.wait_for(
+                asyncio.to_thread(run_agent, spec, messages, role, emit, timeout),
+                timeout=timeout + 5,
             )
+    except asyncio.TimeoutError:
+        log.error("agent 线程等待超时: %s", route_result.agent_key)
+        run_result = AgentRunResult(
+            content=TIMEOUT_TEXT,
+            tool_calls=[],
+            tokens_in=0,
+            tokens_out=0,
+            status="timeout",
+            error="agent 线程整体超时",
+        )
     except Exception as exc:  # run_agent 自身已兜底，这里防极端线程错误
         log.exception("agent 线程异常")
         run_result = AgentRunResult(
@@ -357,6 +374,7 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             error=f"{type(exc).__name__}: {exc}",
         )
     finally:
+        state["closed"] = True
         try:
             loop.call_soon_threadsafe(queue.put_nowait, _SENTINEL)
         except RuntimeError:

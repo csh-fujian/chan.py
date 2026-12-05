@@ -222,6 +222,54 @@ def test_timeout_path() -> None:
     check(bool(result.error), "timeout 也应记录原因")
 
 
+def test_llm_error_after_deadline_is_timeout() -> None:
+    """HTTP 读超时被包成 LLMError：到达 deadline 后必须记为 timeout 而非 error。"""
+    spec = registry.AGENTS["structure"]
+
+    def stalled_stream(messages, tools=None, timeout=60, config=None, tool_choice=None):
+        time.sleep(0.2)
+        raise llm_client.LLMError("LLM 请求失败: ReadTimeout(...)")
+        yield  # pragma: no cover
+
+    with patch(llm_client, "chat_stream", stalled_stream):
+        result = runner.run_agent(
+            spec, [{"role": "user", "content": "读超时"}], "viewer", lambda _t: None, timeout=0.1
+        )
+
+    check(result.status == "timeout", f"到截止时间的 LLMError 应为 timeout: {result.status}")
+    check(result.content.endswith(TIMEOUT_TEXT), f"收尾句不符: {result.content!r}")
+    check("ReadTimeout" in (result.error or ""), f"error 未保留原因: {result}")
+
+
+def test_tool_execution_bounded_by_deadline() -> None:
+    """挂起的工具不得拖住 run_agent：截止时间到即按工具错误收尾。"""
+    spec = registry.AGENTS["structure"]
+    fake_stream = make_stream([[done_event([tool_call("get_chan_structure", '{"code":"sh.1"}')])]])
+
+    def hanging_tool(code: str, period: str = "1d") -> str:
+        time.sleep(0.6)
+        return "迟到的结果"
+
+    old_tool = runner.TOOL_FUNCS["get_chan_structure"]
+    runner.TOOL_FUNCS["get_chan_structure"] = hanging_tool
+    started = time.monotonic()
+    try:
+        with patch(llm_client, "chat_stream", fake_stream):
+            result = runner.run_agent(
+                spec, [{"role": "user", "content": "挂起"}], "viewer", lambda _t: None, timeout=0.15
+            )
+    finally:
+        runner.TOOL_FUNCS["get_chan_structure"] = old_tool
+    elapsed = time.monotonic() - started
+
+    check(elapsed < 0.5, f"run_agent 应被 deadline 截断，实际耗时 {elapsed:.2f}s")
+    check(result.status == "ok", f"工具超时按工具错误收尾: {result.status}")
+    check(result.content.endswith(TOOL_ERROR_TEXT), f"应追加固定文案: {result.content!r}")
+    check(len(fake_stream.calls) == 1, "工具超时后不应再请求 LLM")
+    check(len(result.tool_calls) == 1 and result.tool_calls[0]["ok"] is False,
+          f"tool_calls 元数据不符: {result.tool_calls}")
+
+
 # ---------------------------------------------------------------------------
 # 4. 连续两次同类工具异常
 # ---------------------------------------------------------------------------
@@ -387,7 +435,9 @@ def _conn():
 
 
 def _purge_user(username: str) -> None:
+    """清掉上次失败运行残留：qa_message → qa_session → app_user。"""
     conn = _conn()
+    uid = None
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM app_user WHERE username = %s", (username,))
@@ -395,11 +445,17 @@ def _purge_user(username: str) -> None:
             if not row:
                 return
             uid = row[0]
-            cur.execute("DELETE FROM qa_message WHERE user_id = %s", (uid,))
-            cur.execute("DELETE FROM qa_session WHERE user_id = %s", (uid,))
+            cur.execute("SELECT to_regclass('qa_message')")
+            if cur.fetchone()[0]:
+                cur.execute("DELETE FROM qa_message WHERE user_id = %s", (uid,))
+            cur.execute("SELECT to_regclass('qa_session')")
+            if cur.fetchone()[0]:
+                cur.execute("DELETE FROM qa_session WHERE user_id = %s", (uid,))
         conn.commit()
     finally:
         conn.close()
+    if uid is not None:
+        system_store.delete_user(uid)
 
 
 async def _pipeline_scenarios(uid: int, session: dict) -> None:
@@ -605,6 +661,8 @@ TESTS = [
     ("两步工具调用", test_two_step_tool_use),
     ("max_steps 上限", test_max_steps_limit),
     ("超时路径", test_timeout_path),
+    ("LLM 读超时状态", test_llm_error_after_deadline_is_timeout),
+    ("工具执行受整体 deadline 约束", test_tool_execution_bounded_by_deadline),
     ("同类工具异常两次", test_repeated_tool_error_stops),
     ("角色校验与注入", test_role_enforcement_and_injection),
     ("工具白名单", test_tool_whitelist),
