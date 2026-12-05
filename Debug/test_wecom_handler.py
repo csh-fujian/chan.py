@@ -358,6 +358,24 @@ async def _check_commands() -> None:
         assert search_calls == ["平安银行"], search_calls
         assert wl_calls == [("add", "sz.000001", "trader")], wl_calls
 
+        # --- 自选 加 平安（搜索命中多个不同代码 → 不写，回候选列表）---
+        wl_calls.clear()
+        orig_search_amb, amb_calls = _install_search_stock_stub(
+            {
+                "平安": "找到多个匹配（2 个），请明确具体标的：\n"
+                "- sz.000001 平安银行\n"
+                "- sz.000002 平安证券"
+            }
+        )
+        try:
+            rec = ReplyRecorder()
+            await handler.handle_message(_frame(trader_userid, text="自选 加 平安"), rec)
+        finally:
+            handler.search_stock = orig_search_amb
+        assert amb_calls == ["平安"], amb_calls
+        assert wl_calls == [], ("重名歧义不应写自选", wl_calls)
+        assert "sz.000001" in rec.joined() and "sz.000002" in rec.joined(), rec.texts
+
         # --- 自选 加 平安银行（搜索未找到 → 要代码，不写）---
         wl_calls.clear()
         orig_search2, search_calls2 = _install_search_stock_stub({})
@@ -391,7 +409,66 @@ async def _check_commands() -> None:
         handler.search_stock = orig_search
         handler.add_watchlist, handler.remove_watchlist = orig_add, orig_remove
         pipeline.run = orig_run
-    print("[4] 命令 帮助 / 新话题 / 自选 加删 / 权限 ok")
+    print("[4] 命令 帮助 / 新话题 / 自选 加删 / 权限 / 重名歧义 ok")
+
+
+async def _check_duplicate_command() -> None:
+    """重复「新话题」MsgId：会话只关/建一次，用户行与助手行各一条。"""
+    user_id, userid = _make_user("trader")
+    orig_run, calls = _install_pipeline_stub()
+    try:
+        msg_id = uuid.uuid4().hex
+        req_id = uuid.uuid4().hex
+        frame = _frame(userid, text="新话题", msg_id=msg_id, req_id=req_id)
+
+        first = ReplyRecorder()
+        await handler.handle_message(frame, first)
+        assert "好的，我们重新开始" in first.joined(), first.texts
+        assert calls == [], calls
+
+        def session_counts() -> tuple:
+            return (
+                _scalar("SELECT count(*) FROM qa_session WHERE user_id = %s", (user_id,)),
+                _scalar(
+                    "SELECT count(*) FROM qa_session WHERE user_id = %s AND status = 'closed'",
+                    (user_id,),
+                ),
+                _scalar(
+                    "SELECT count(*) FROM qa_session WHERE user_id = %s AND status = 'open'",
+                    (user_id,),
+                ),
+            )
+
+        assert session_counts() == (2, 1, 1), session_counts()
+
+        # 回调重发同一 MsgId：静默，不再关/建会话、不再回复
+        second = ReplyRecorder()
+        await handler.handle_message(frame, second)
+        assert second.chunks == [], ("重复命令应静默", second.chunks)
+        assert session_counts() == (2, 1, 1), ("重复命令不应再动会话", session_counts())
+
+        user_rows = _scalar(
+            "SELECT count(*) FROM qa_message WHERE user_id = %s AND role = 'user'",
+            (user_id,),
+        )
+        asst_rows = _scalar(
+            "SELECT count(*) FROM qa_message WHERE user_id = %s AND role = 'assistant'",
+            (user_id,),
+        )
+        assert (user_rows, asst_rows) == (1, 1), (user_rows, asst_rows)
+        # 命令本身作为普通用户消息入库
+        assert (
+            _scalar(
+                "SELECT count(*) FROM qa_message WHERE user_id = %s "
+                "AND role = 'user' AND content = %s",
+                (user_id, "新话题"),
+            )
+            == 1
+        )
+        assert calls == [], calls
+    finally:
+        pipeline.run = orig_run
+    print("[5] 重复命令 MsgId 去重 ok")
 
 
 async def _check_non_text() -> None:
@@ -415,7 +492,7 @@ async def _check_non_text() -> None:
         assert assistants[0]["status"] == "ok", assistants[0]
     finally:
         pipeline.run = orig_run
-    print("[5] 非文本固定回复 ok")
+    print("[6] 非文本固定回复 ok")
 
 
 async def _check_blocked() -> None:
@@ -433,7 +510,7 @@ async def _check_blocked() -> None:
     finally:
         identity.set_blocked(user_id, False)
         pipeline.run = orig_run
-    print("[6] 封禁用户拒绝 ok")
+    print("[7] 封禁用户拒绝 ok")
 
 
 async def _check_new_user() -> None:
@@ -473,7 +550,7 @@ async def _check_new_user() -> None:
         assert created[0]["wecom_userid"] == userid, created[0]
     finally:
         pipeline.run = orig_run
-    print("[7] 新用户 auto_provision / notify_admins ok")
+    print("[8] 新用户 auto_provision / notify_admins ok")
 
 
 async def _check_touch_identity() -> None:
@@ -492,7 +569,7 @@ async def _check_touch_identity() -> None:
     )
     assert row["chat_id"] == "chat_%s" % SUFFIX, row
     assert isinstance(row["last_seen_at"], int), row
-    print("[8] touch_identity 刷新 chat_id / last_seen_at ok")
+    print("[9] touch_identity 刷新 chat_id / last_seen_at ok")
 
 
 async def _check_queue_depth() -> None:
@@ -533,7 +610,7 @@ async def _check_queue_depth() -> None:
         assert len(user_rows) == 3, user_rows
     finally:
         pipeline.run = orig_run
-    print("[9] 每用户串行 / 排队深度 3 ok")
+    print("[10] 每用户串行 / 排队深度 3 ok")
 
 
 async def _check_frame_from_sdk() -> None:
@@ -585,7 +662,7 @@ async def _check_frame_from_sdk() -> None:
     )
     assert f3.userid == "u3" and f3.msg_type == "image" and f3.text == "", f3
     assert f3.req_id == f3.msg_id, f3  # 缺 req_id 时回退 msg_id
-    print("[10] frame_from_sdk 适配 ok")
+    print("[11] frame_from_sdk 适配 ok")
 
 
 async def _check_welcome() -> None:
@@ -597,7 +674,7 @@ async def _check_welcome() -> None:
     assert elapsed < 5, elapsed
     assert "帮助" in rec.joined(), rec.texts
     assert rec.chunks and rec.chunks[0][1] is False, rec.chunks
-    print("[11] handle_enter_chat 静态欢迎 ok")
+    print("[12] handle_enter_chat 静态欢迎 ok")
 
 
 def _check_log_file() -> None:
@@ -639,7 +716,7 @@ def _check_log_file() -> None:
     ), messages[:3]
     assert any(m.get("status") == "rate_limited" for m in messages), messages[:3]
     assert any(m.get("status") == "queue_full" for m in messages), messages[:3]
-    print("[12] interaction.log JSON 行 / 无正文 ok（%d 行）" % len(rows))
+    print("[13] interaction.log JSON 行 / 无正文 ok（%d 行）" % len(rows))
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +768,7 @@ async def _run() -> None:
     await _check_rate_limit()
     await _check_admin_unlimited()
     await _check_commands()
+    await _check_duplicate_command()
     await _check_non_text()
     await _check_blocked()
     await _check_new_user()

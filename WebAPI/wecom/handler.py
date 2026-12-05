@@ -9,15 +9,17 @@
     → 开/取会话
     → 角色限流
     → 封禁/停用检查
+    → 落用户消息（wecom_msg_id 唯一索引去重，None = 回调重发静默丢弃）
     → 命令（不走 LLM）
     → 非文本固定回复
-    → 落用户消息（wecom_msg_id 唯一索引去重）
     → pipeline.run（流式转发）
     → 交互日志
 
 为什么先开会话再限流：限流回复也要落一条 assistant 行，需要 session_id。
-为什么用户消息放到最后落库：插入成功才代表「这条问题被受理」，重复 MsgId
-由 `append_user_message` 返回 None 判定，避免重复跑 LLM。
+为什么用户消息在命令分派前落库：插入成功才代表「这条消息被受理」，重复
+MsgId 由 `append_user_message` 返回 None 判定；命令（含 `新话题`）也必须先过
+这道闸，否则回调重发会把刚建的会话再关一次，且命令消息不会留在会话记录里。
+落库之后各分支共用同一行，不再二次插入。
 
 阻塞 IO：DAO 与工具都是同步 psycopg2 调用，统一丢进 `asyncio.to_thread`，
 避免卡住事件循环；同用户串行由模块级 `asyncio.Lock` 保证。
@@ -375,14 +377,31 @@ async def _rate_limit_hit(
 # 命令
 # ---------------------------------------------------------------------------
 
-async def _resolve_stock_code(token: str) -> Optional[str]:
-    """token → `<sh|sz|bj>.<6位>`：先归一代码，失败再按名称搜索。"""
+async def _resolve_stock_code(token: str) -> tuple[Optional[str], Optional[str]]:
+    """token → `(code, hint)`：先归一代码，失败再按名称搜索。
+
+    - 代码可归一 / 搜索命中**唯一**代码 → `(code, None)`；
+    - 搜索命中多个**不同**代码（重名歧义）→ `(None, 候选列表文本)`，
+      由调用方原样回复，绝不替用户挑第一个；
+    - 未命中 → `(None, None)`。
+    """
     code = normalize_code(token)
     if code:
-        return code
+        return code, None
+
     found = await _db(search_stock, token)
-    match = _CODE_RE.search(found or "")
-    return match.group(0).lower() if match else None
+    found = found if isinstance(found, str) else ""
+    # 同一代码重复出现（如列表重复）不算歧义，按去重后的不同代码计数
+    distinct: list[str] = []
+    for match in _CODE_RE.findall(found):
+        normalized = match.lower()
+        if normalized not in distinct:
+            distinct.append(normalized)
+    if len(distinct) == 1:
+        return distinct[0], None
+    if len(distinct) > 1:
+        return None, found
+    return None, None
 
 
 _REPLY_AGENT = "command"
@@ -412,9 +431,10 @@ async def _handle_command(
     else:  # watchlist
         action = match.group(1)  # 加 / 删
         token = match.group(2).strip()
-        code = await _resolve_stock_code(token)
+        code, hint = await _resolve_stock_code(token)
         if not code:
-            content = ASK_CODE_TEXT
+            # 重名歧义 → 回候选列表；完全没找到 → 索要 6 位代码
+            content = hint or ASK_CODE_TEXT
         elif role.lower() not in ("trader", "admin"):
             content = PERMISSION_TEXT
         else:
@@ -521,7 +541,33 @@ async def _process(
         )
         return
 
-    # 4) 命令（整句匹配，不走 LLM；仅文本消息）
+    # 4) 落用户消息 = 受理该消息；MsgId 重复（回调重发）→ 静默结束。
+    #    命令 / 非文本 / 问答共用这一行，后续分支不再二次插入。
+    if frame.msg_type == "text":
+        content = text
+        stored_type = "text"
+    else:
+        content = frame.text or "（%s）" % (frame.msg_type or "非文本")
+        stored_type = frame.msg_type or "unknown"
+    row = await _db(
+        session_store.append_user_message,
+        session["id"],
+        user_id,
+        CHANNEL,
+        content,
+        stored_type,
+        frame.msg_id or None,
+        frame.req_id or None,
+    )
+    if row is None:
+        log.info(
+            "企微消息去重（未处理）: wecom_userid=%s msg_id=%s",
+            frame.userid,
+            frame.msg_id,
+        )
+        return
+
+    # 5) 命令（整句匹配，不走 LLM；仅文本消息）
     if frame.msg_type == "text":
         command = _match_command(text)
         if command is not None:
@@ -537,21 +583,8 @@ async def _process(
             )
             return
 
-    # 5) 非文本：固定回复；用户行记录真实 msg_type（MsgId 同样去重）
+    # 6) 非文本：固定回复（用户行已在上面落库，msg_type 为真实类型）
     if frame.msg_type != "text":
-        content = frame.text or "（%s）" % (frame.msg_type or "非文本")
-        row = await _db(
-            session_store.append_user_message,
-            session["id"],
-            user_id,
-            CHANNEL,
-            content,
-            frame.msg_type or "unknown",
-            frame.msg_id or None,
-            frame.req_id or None,
-        )
-        if row is None:  # 回调重发，静默丢弃
-            return
         await _safe_reply(reply, NON_TEXT_TEXT, frame.req_id)
         await _persist_assistant(
             session["id"],
@@ -573,21 +606,6 @@ async def _process(
             started=started,
             text_len=len(content),
         )
-        return
-
-    # 6) 落用户消息 = 受理该问题；返回 None 说明 MsgId 重复，静默结束
-    row = await _db(
-        session_store.append_user_message,
-        session["id"],
-        user_id,
-        CHANNEL,
-        text,
-        "text",
-        frame.msg_id or None,
-        frame.req_id or None,
-    )
-    if row is None:
-        log.info("企微消息去重（未处理）: wecom_userid=%s msg_id=%s", frame.userid, frame.msg_id)
         return
 
     # 7) 跑问答管线：增量按顺序转发，结束后发空文本信号流结束
