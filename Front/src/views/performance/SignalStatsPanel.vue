@@ -3,7 +3,8 @@
     <div class="ss-toolbar">
       <span class="ss-label">分组维度</span>
       <el-select v-model="groupBy" size="small" style="width: 140px" @change="load">
-        <el-option label="类型" value="type" />
+        <el-option label="子类型" value="type" />
+        <el-option label="类别" value="kind" />
         <el-option label="周期" value="kl_type" />
         <el-option label="评分区间" value="grade" />
       </el-select>
@@ -128,7 +129,9 @@ function groupLabel(key: string | null): string {
   if (key == null || key === '') return '(空)'
   if (groupBy.value === 'kl_type') return KL_LABELS[key] || key
   if (groupBy.value === 'grade') return GRADE_LABELS[key] || key
-  if (groupBy.value === 'type') return TYPE_LABELS[key] || key
+  if (groupBy.value === 'type' || groupBy.value === 'kind') {
+    return TYPE_LABELS[key] || key
+  }
   return key
 }
 

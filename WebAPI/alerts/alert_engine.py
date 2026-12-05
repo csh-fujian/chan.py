@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import os
+from datetime import datetime, time
 
 from ..notify import Message, notify
 from ..signals.kl_reader import daily_bars
@@ -43,6 +44,37 @@ _MONITOR_TYPE = "monitor_pnl"
 _BODY_LIMIT = 600
 # 盘中/日终评估使用的日线根数。
 _HISTORY_BARS = 60
+
+# ---- 盘中行情规则调度（app._alert_quote_loop 使用）----
+# ALERT_QUOTE_ENABLED=0/false/off/no 关闭盘中定时（回滚手段：关调度即可）；
+# ALERT_QUOTE_SECONDS 为 tick 间隔（默认 300 秒，只在 A 股交易时段真正评估）。
+ALERT_QUOTE_ENABLED = os.environ.get(
+    "ALERT_QUOTE_ENABLED", "1"
+).strip().lower() not in ("0", "false", "off", "no")
+try:
+    ALERT_QUOTE_SECONDS = max(
+        1, int(os.environ.get("ALERT_QUOTE_SECONDS", "300"))
+    )
+except ValueError:
+    ALERT_QUOTE_SECONDS = 300
+
+# A 股连续竞价时段（本地时间，周一至周五；首尾均含）。
+_TRADING_SESSIONS = (
+    (time(9, 30), time(11, 30)),
+    (time(13, 0), time(15, 0)),
+)
+
+
+# ---------------------------------------------------------------- 交易时段
+
+
+def in_trading_hours(now: datetime | None = None) -> bool:
+    """是否处于 A 股交易时段（周一至周五 09:30–11:30 / 13:00–15:00）。"""
+    now = _now(now)
+    if now.weekday() >= 5:
+        return False
+    current = now.time()
+    return any(start <= current <= end for start, end in _TRADING_SESSIONS)
 
 
 # ---------------------------------------------------------------- 基础辅助
@@ -614,6 +646,7 @@ def test_rule(rule_id, now: datetime | None = None) -> dict:
 
 
 __all__ = [
+    "in_trading_hours",
     "on_new_events",
     "run_eod",
     "run_quote_rules",

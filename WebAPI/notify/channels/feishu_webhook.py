@@ -1,8 +1,8 @@
 # ruff: noqa: BLE001
 """飞书群机器人 Webhook 渠道（design D4）。
 
-参考/移植自 daily_stock_analysis（MIT, Copyright (c) 2026 ZhuLinsen，见
-THIRD_PARTY_NOTICES.md）。
+参考/移植自 daily_stock_analysis（上游修订 43857c4；MIT, Copyright (c) 2026
+ZhuLinsen，见 THIRD_PARTY_NOTICES.md）。
 
 协议要点（用 ``requests`` 重写，不引入 lark SDK）：
 - ``POST {"msg_type": "text", "content": {"text": ...}}``，内容上限约 20000 字节；

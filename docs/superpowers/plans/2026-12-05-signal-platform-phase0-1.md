@@ -16,7 +16,7 @@
 - PG 不可用（`_get_pg_conn()` 返回 `None`）时：查询类接口返回空/提示、不抛 500；写入类接口返回 503。不得影响现有看盘功能。
 - 结构数据（分型/笔/线段/中枢/买卖点）只能由 CChan 产出；新模块只读 `bsp_index`、`pattern_signal`、`strategy_signal`、`monitor`、`chan_structure`，**不改这些表的写入逻辑与结构**。
 - 密钥只走环境变量，不入库、不回显：`FEISHU_WEBHOOK_URL`、`DINGTALK_WEBHOOK_URL`、`DINGTALK_SECRET`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASSWORD`、`SMTP_TO`。企微相关沿用 `WECOM_BOT_SECRET`。
-- 新增环境变量及默认值：`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（空则不自动灌数）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`。
+- 新增环境变量及默认值：`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（默认自动灌数；配置则覆盖）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`。
 - 时间戳字段对外统一为毫秒整数（与现有 `_ms_epoch` 口径一致）；股票代码保持 `sz.000001` / `sh.600000` 格式。
 - 界面与提交信息用简体中文；提交信息格式沿用仓库现状（如 `信号中心：统一信号台账与适配器`）。
 - git 2.9：不要用 `git branch --show-current`、`git switch`；用 `git rev-parse --abbrev-ref HEAD`、`git checkout`。访问远端只用 SSH。

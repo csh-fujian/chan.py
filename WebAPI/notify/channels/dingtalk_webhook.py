@@ -1,8 +1,8 @@
 # ruff: noqa: BLE001
 """钉钉群机器人 Webhook 渠道（design D4）。
 
-参考/移植自 daily_stock_analysis（MIT, Copyright (c) 2026 ZhuLinsen，见
-THIRD_PARTY_NOTICES.md）。
+参考/移植自 daily_stock_analysis（上游修订 43857c4；MIT, Copyright (c) 2026
+ZhuLinsen，见 THIRD_PARTY_NOTICES.md）。
 
 协议要点（用 ``requests`` 重写）：
 - 配置 ``DINGTALK_SECRET`` 时，URL 追加 ``timestamp``（毫秒）与 ``sign``：

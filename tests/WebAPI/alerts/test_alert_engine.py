@@ -504,3 +504,84 @@ def test_test_rule_signal_rule_is_not_evaluated(monkeypatch):
     assert result["triggered"] is False
     assert result["quote"] is None
     assert "事件驱动" in result["reason"]
+
+
+# ---------------------------------------------------------------- 盘中调度
+
+
+def test_in_trading_hours_boundaries():
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 9, 29)) is False
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 9, 30)) is True
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 11, 30)) is True
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 11, 31)) is False
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 12, 59)) is False
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 13, 0)) is True
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 15, 0)) is True
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 7, 15, 1)) is False
+    # 周末不评估
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 5, 10, 0)) is False
+    assert alert_engine.in_trading_hours(datetime(2026, 12, 6, 10, 0)) is False
+
+
+def test_alert_quote_loop_ticks_and_survives_errors(monkeypatch):
+    """每 tick 调一次引擎；单轮异常不退出循环，取消时自然结束。"""
+    import asyncio
+
+    from WebAPI import app as app_module
+
+    sleeps: list[int] = []
+    ticks: list[int] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 4:
+            raise asyncio.CancelledError()
+
+    def fake_run():
+        ticks.append(len(ticks) + 1)
+        if len(ticks) == 1:
+            raise RuntimeError("行情源不可用")
+        return {"evaluated": 1, "triggered": [], "skipped": 0, "failed": 0}
+
+    monkeypatch.setattr(app_module.alert_engine, "ALERT_QUOTE_SECONDS", 5)
+    monkeypatch.setattr(
+        app_module.alert_engine, "in_trading_hours", lambda now=None: True
+    )
+    monkeypatch.setattr(app_module.alert_engine, "run_quote_rules", fake_run)
+    monkeypatch.setattr(app_module.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(app_module._alert_quote_loop())
+
+    assert sleeps == [5, 5, 5, 5]
+    assert ticks == [1, 2, 3]
+
+
+def test_alert_quote_loop_skips_outside_trading_hours(monkeypatch):
+    import asyncio
+
+    from WebAPI import app as app_module
+
+    sleeps: list[int] = []
+    ticks: list[int] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(app_module.alert_engine, "ALERT_QUOTE_SECONDS", 1)
+    monkeypatch.setattr(
+        app_module.alert_engine, "in_trading_hours", lambda now=None: False
+    )
+    monkeypatch.setattr(
+        app_module.alert_engine,
+        "run_quote_rules",
+        lambda: ticks.append(1) or {"triggered": []},
+    )
+    monkeypatch.setattr(app_module.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(app_module._alert_quote_loop())
+
+    assert ticks == []

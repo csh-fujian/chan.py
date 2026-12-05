@@ -1,8 +1,8 @@
 # ruff: noqa: BLE001, S110
 """邮件渠道（design D4）：走 ``smtplib``，密钥只来自环境变量。
 
-参考/移植自 daily_stock_analysis（MIT, Copyright (c) 2026 ZhuLinsen，见
-THIRD_PARTY_NOTICES.md）。
+参考/移植自 daily_stock_analysis（上游修订 43857c4；MIT, Copyright (c) 2026
+ZhuLinsen，见 THIRD_PARTY_NOTICES.md）。
 
 环境变量：``SMTP_HOST``、``SMTP_PORT``（默认 465）、``SMTP_USER``、
 ``SMTP_PASSWORD``、``SMTP_TO``（逗号分隔）、``SMTP_FROM``、``SMTP_SSL``

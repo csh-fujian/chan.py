@@ -142,14 +142,17 @@ def bsp_stop_target(
 def _bsp_row(item: dict, structure_cache: dict) -> SignalRow:
     code = str(item.get("code") or "")
     kl_type = str(item.get("kl_type") or "")
+    autype = str(item.get("autype") or "QFQ")
     bsp_type = str(item.get("bsp_type") or "")
     time_key = str(item.get("time_key") or "")
     bsp_date = str(item.get("bsp_date") or "")
     is_buy = bool(item.get("is_buy"))
 
-    cache_key = (code, kl_type)
+    # 结构缓存按 (code, kl_type, autype) 隔离：同一代码的复权口径不同，
+    # 结构价位也不同；漏 autype 会让先读到的口径污染另一口径的止损/目标。
+    cache_key = (code, kl_type, autype)
     if cache_key not in structure_cache:
-        structure = bsp_store.get_chan_structure(code, kl_type)
+        structure = bsp_store.get_chan_structure(code, kl_type, autype)
         # 统一成结构字典，避免缺失结构时每条买卖点都重新读一次
         structure_cache[cache_key] = structure or {"bi": [], "zs": []}
     stop, target = bsp_stop_target(
@@ -277,13 +280,19 @@ def _pattern_row(item: dict) -> SignalRow:
 
 
 def pattern_rows() -> list[SignalRow]:
-    """全部形态信号（分页取全；``query_patterns`` 信封无 page/page_size）。"""
+    """全部形态信号（分页取全；``query_patterns`` 信封无 page/page_size）。
+
+    ``invalid=True`` 的来源行视为已失效：跳过不产出，交由
+    ``invalidate_missing`` 把台账里同键的 active 行标成 invalidated。
+    """
     rows: list[SignalRow] = []
     page = 1
     while True:
         data = pattern_store.query_patterns(page=page, page_size=PAGE_SIZE)
         items = data.get("items") or []
         for item in items:
+            if item.get("invalid"):
+                continue
             rows.append(_pattern_row(item))
         total = data.get("total") or 0
         if not items or page * PAGE_SIZE >= total:
@@ -325,6 +334,8 @@ def _strategy_row(row: dict) -> SignalRow:
             "task_id": task_id,
             "state": state,
             "entry_ref_price": row.get("entry_ref_price"),
+            # stop 供结果评估判定 hit_stop；stop_ref_price 保留展示原值。
+            "stop": row.get("stop_ref_price"),
             "stop_ref_price": row.get("stop_ref_price"),
         },
         "source_ref": STRATEGY_SOURCE,

@@ -233,10 +233,17 @@ async def list_notifications(
     )
 
 
+async def _ensure_reachable() -> None:
+    """PG 已配置但不可达时返回 503（写接口不能伪装成 success=false）。"""
+    _require_pg()
+    if not await asyncio.to_thread(alert_store.is_available):
+        raise HTTPException(status_code=503, detail=_NO_PG)
+
+
 @router.post("/notifications/read-all")
 async def mark_all_read(user: dict = Depends(_READ)):
     """全部标为已读。"""
-    _require_pg()
+    await _ensure_reachable()
     updated = await asyncio.to_thread(alert_store.mark_all_read, user.get("id"))
     return {"success": True, "updated": int(updated or 0)}
 
@@ -244,7 +251,7 @@ async def mark_all_read(user: dict = Depends(_READ)):
 @router.post("/notifications/{notif_id}/read")
 async def mark_read(notif_id: int, user: dict = Depends(_READ)):
     """标记单条已读（不属于本人或已读 → success=false）。"""
-    _require_pg()
+    await _ensure_reachable()
     changed = await asyncio.to_thread(
         alert_store.mark_read, notif_id, user.get("id")
     )

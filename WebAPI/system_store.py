@@ -601,6 +601,10 @@ def ensure_permission_seeds() -> None:
 
     只插入缺失的 permission 行，再为已存在的角色补齐授权；不删除任何既有
     授权，也不创建角色。
+
+    历史导入脚本可能以显式 id 写入 permission/role_permission，而表自增序列
+    仍停在 1；此时种子 INSERT 会主键冲突并整体回滚。因此先按当前 MAX(id)
+    重新对齐两个序列，再执行幂等插入。
     """
     try:
         conn = _get_pg_conn()
@@ -610,6 +614,12 @@ def ensure_permission_seeds() -> None:
 
     try:
         with conn.cursor() as cur:
+            for table in ("permission", "role_permission"):
+                cur.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                    f"GREATEST(COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, 1), "
+                    "false)"
+                )
             for code, name, ptype in SEED_PERMISSIONS:
                 cur.execute(
                     """INSERT INTO permission (code, name, type)

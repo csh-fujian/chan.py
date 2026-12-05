@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import meta_sync, system_store
+from .alerts import alert_engine
 from .routers import (
     agent,
     alerts,
@@ -39,6 +40,7 @@ from .tasks.eod import _seconds_until
 log = logging.getLogger("meta_sync_scheduler")
 bsp_log = logging.getLogger("bsp_scheduler")
 strategy_log = logging.getLogger("strategy_scheduler")
+quote_log = logging.getLogger("alerts.scheduler")
 
 # 到期检查间隔（秒）：默认 3600（小时级），可用环境变量覆盖（可测试性）
 META_SYNC_INTERVAL_SECONDS = int(os.environ.get("META_SYNC_INTERVAL_SECONDS", "3600"))
@@ -196,6 +198,34 @@ async def _strategy_eod_loop() -> None:
             strategy_log.exception("strategy eod scan failed")
 
 
+async def _alert_quote_loop() -> None:
+    """盘中行情规则调度（design §7）：交易时段内每 ALERT_QUOTE_SECONDS 评估一次。
+
+    与信号同步循环同形：``asyncio.to_thread`` 执行阻塞 IO，单轮异常只记日志、
+    不退出循环；非交易时段直接跳过（不读行情）。关停时由 lifespan 取消。
+    """
+    quote_log.info(
+        "alert quote loop started, interval=%ss", alert_engine.ALERT_QUOTE_SECONDS
+    )
+    while True:
+        await asyncio.sleep(alert_engine.ALERT_QUOTE_SECONDS)
+        try:
+            if not alert_engine.in_trading_hours():
+                continue
+            result = await asyncio.to_thread(alert_engine.run_quote_rules)
+            if result.get("triggered"):
+                quote_log.info(
+                    "alert quote tick: evaluated=%s triggered=%s",
+                    result.get("evaluated"),
+                    len(result["triggered"]),
+                )
+        except asyncio.CancelledError:
+            quote_log.info("alert quote loop cancelled")
+            raise
+        except Exception:
+            quote_log.exception("alert quote tick failed")
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     # 权限码种子：启动时补齐信号/预警/选股等新权限与默认角色授权（幂等）。
@@ -227,6 +257,11 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(signal_sync.sync_loop()))
     else:
         log.info("signal sync scheduler disabled (SIGNAL_SYNC_ENABLED=0)")
+    # 盘中行情规则调度：只在交易时段评估，ALERT_QUOTE_ENABLED=0 时关闭。
+    if alert_engine.ALERT_QUOTE_ENABLED:
+        tasks.append(asyncio.create_task(_alert_quote_loop()))
+    else:
+        quote_log.info("alert quote scheduler disabled (ALERT_QUOTE_ENABLED=0)")
     # 日终链路（design D13 / Task 12）：自动灌数 → 信号同步 → 结果评估 → 日终预警。
     # EOD_CHAIN_ENABLED=0 关闭（回滚手段）；依赖 task_manager 已启动。
     eod_log = logging.getLogger("eod.chain")

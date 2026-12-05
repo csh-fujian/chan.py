@@ -743,7 +743,7 @@ export interface SignalPageRes {
 }
 
 /** 信号统计分组维度（GET /api/signals/stats，Task 13b） */
-export type SignalStatsGroupBy = 'type' | 'kl_type' | 'grade'
+export type SignalStatsGroupBy = 'type' | 'kind' | 'kl_type' | 'grade'
 
 /** 信号统计查询参数（kind/日期区间可选） */
 export interface SignalStatsQuery {

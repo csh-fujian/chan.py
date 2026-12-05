@@ -200,6 +200,7 @@ def test_failed_kind_backfills_on_next_success_without_events(pg_conn, monkeypat
 
     assert first["failed"] == ["bsp"]
     assert signal_store.is_kind_backfilled("bsp") is False
+    # pattern 本轮读取非空：已按其自身来源完成回填。
     assert signal_store.is_kind_backfilled("pattern") is True
 
     # 下一轮 bsp 恢复：历史按回填写入，不发事件
@@ -211,7 +212,9 @@ def test_failed_kind_backfills_on_next_success_without_events(pg_conn, monkeypat
     assert second["new"] == []
     assert second["backfilled"] is True
     assert signal_store.get_event_by_key(ROW_A["dedup_key"])["backfilled"] is True
+    assert signal_store.get_event_by_key(ROW_P["dedup_key"])["backfilled"] is True
     assert signal_store.is_kind_backfilled("bsp") is True
+    assert signal_store.is_kind_backfilled("pattern") is True
 
     third = sync.sync_once()
     assert third["new"] == []
@@ -224,17 +227,28 @@ def test_all_empty_first_run_then_new_signal_emits_once(pg_conn, monkeypatch):
 
     first = sync.sync_once()
 
+    # 首次读取为空：不写回填水位、不算回填完成。
     assert first["new"] == []
-    assert first["backfilled"] is True
+    assert first["backfilled"] is False
     for kind in ("bsp", "pattern", "strategy", "monitor"):
-        assert signal_store.is_kind_backfilled(kind) is True
+        assert signal_store.is_kind_backfilled(kind) is False
 
+    # 历史积压到达：整批静默回填，不发事件。
     monkeypatch.setattr(sync, "adapters", _fake_adapters(bsp=[ROW_A]))
+    backlog = sync.sync_once()
+
+    assert backlog["new"] == []
+    assert backlog["backfilled"] is True
+    assert signal_store.get_event_by_key(ROW_A["dedup_key"])["backfilled"] is True
+    assert signal_store.is_kind_backfilled("bsp") is True
+
+    # 之后真正的新键只发一次。
+    monkeypatch.setattr(sync, "adapters", _fake_adapters(bsp=[ROW_A, ROW_C]))
     second = sync.sync_once()
 
-    assert [e["dedup_key"] for e in second["new"]] == [ROW_A["dedup_key"]]
+    assert [e["dedup_key"] for e in second["new"]] == [ROW_C["dedup_key"]]
     assert second["backfilled"] is False
-    assert signal_store.get_event_by_key(ROW_A["dedup_key"])["backfilled"] is False
+    assert signal_store.get_event_by_key(ROW_C["dedup_key"])["backfilled"] is False
 
     assert sync.sync_once()["new"] == []
 

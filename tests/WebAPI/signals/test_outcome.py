@@ -350,3 +350,49 @@ def test_evaluate_due_reads_from_signal_date_for_old_signal(pg_conn, monkeypatch
     stock = [call for call in calls if call[0] == "sz.000001"]
     assert stock and stock[0][1] == "2025-12-26"  # 信号日前 10 天
     assert stock[0][2] == "2026-12-10"
+
+
+def test_evaluate_due_processes_next_batch_and_reads_bars_once_per_code(
+    monkeypatch,
+):
+    """首批满页（2000）后继续取下一批；同代码日线每轮只读一次。"""
+    events = [
+        {
+            "id": event_id,
+            "kind": "bsp",
+            "code": "sz.000001",
+            "direction": "buy",
+            "time_key": "2026-12-01 15:00",
+            "payload": {},
+        }
+        for event_id in range(1, 2002)
+    ]
+    pages = [events[:2000], events[2000:]]
+
+    def fake_due(kind=""):
+        return pages.pop(0) if pages else []
+
+    saved: list[dict] = []
+    reads: list[tuple[str, str]] = []
+
+    def fake_daily_bars(code, autype="QFQ", start="", end=""):
+        reads.append((code, start))
+        if code == outcome.DEFAULT_BENCHMARK:
+            return _bars([100] * 6)
+        return _bars([10, 11, 12, 13, 14, 15])
+
+    monkeypatch.setattr(outcome.signal_store, "events_due_for_eval", fake_due)
+    monkeypatch.setattr(
+        outcome.signal_store, "upsert_outcomes", lambda rows: saved.extend(rows)
+    )
+    monkeypatch.setattr(kl_reader, "daily_bars", fake_daily_bars)
+
+    result = outcome.evaluate_due("2026-12-10")
+
+    assert result["evaluated"] == 2001
+    assert result["failed"] == []
+    # 每事件评出 T+1/T+3 两期。
+    assert len(saved) == 2001 * 2
+    # 基准一次 + 股票一次：2001 个事件共用同一份日线。
+    assert [code for code, _ in reads].count(outcome.DEFAULT_BENCHMARK) == 1
+    assert [code for code, _ in reads].count("sz.000001") == 1

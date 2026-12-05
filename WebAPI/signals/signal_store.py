@@ -270,7 +270,15 @@ def _dedup_rows(rows: list[SignalRow]) -> list[SignalRow]:
 
 
 def _insert_rows(cur, rows: list[SignalRow], backfilled: bool) -> dict:
-    """在调用方事务内写入一批信号（调用方负责 commit/rollback）。"""
+    """在调用方事务内写入一批信号（调用方负责 commit/rollback）。
+
+    冲突处理（I7/I9）：
+    - ``payload``/``grade_score`` 未变且未失效的行跳过（不写 WAL、不推进
+      ``last_seen_at``）；
+    - 之前被标 ``invalidated`` 的同键行在来源重新出现时复活为 ``active``
+      （不产生新事件、不发通知）；
+    - ``updated`` 只统计真正执行了 UPDATE 的行。
+    """
     result: dict[str, Any] = {"added": [], "updated": 0}
     if not rows:
         return result
@@ -283,7 +291,15 @@ def _insert_rows(cur, rows: list[SignalRow], backfilled: bool) -> dict:
         ON CONFLICT (dedup_key) DO UPDATE SET
             last_seen_at = NOW(),
             payload      = EXCLUDED.payload,
-            grade_score  = EXCLUDED.grade_score
+            grade_score  = EXCLUDED.grade_score,
+            status       = CASE
+                               WHEN signal_event.status = 'invalidated'
+                               THEN 'active'
+                               ELSE signal_event.status
+                           END
+        WHERE signal_event.payload IS DISTINCT FROM EXCLUDED.payload
+           OR signal_event.grade_score IS DISTINCT FROM EXCLUDED.grade_score
+           OR signal_event.status = 'invalidated'
         RETURNING {_EVENT_COLS}, (xmax = 0) AS inserted
     """
     template = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)"
@@ -319,8 +335,10 @@ def upsert_many(
 ) -> dict[str, Any]:
     """批量写入信号；返回 ``{"added": [新增事件], "updated": int}``。
 
-    冲突时只更新 ``last_seen_at`` / ``payload`` / ``grade_score``：
-    ``status``（含已失效）、``first_seen_at``、``backfilled`` 均保持原值。
+    冲突时只处理有变化或已失效的行：``payload``/``grade_score`` 有变化才更新
+    并推进 ``last_seen_at``；``invalidated`` 行在同键重新出现时复活为
+    ``active``（不新增事件）。完全未变的行跳过、不写 WAL，
+    ``updated`` 只统计实际更新的行。``first_seen_at``/``backfilled`` 保持原值。
     """
     if not rows:
         return {"added": [], "updated": 0}
@@ -347,10 +365,14 @@ def upsert_kind(rows: list[SignalRow], kind: str) -> dict[str, Any]:
     """按来源类别写入信号，并在同一事务内维护该类回填水位（R13）。
 
     返回 ``{"added", "updated", "backfilled", "persisted"}``：
-    - 无 ``signal_sync_state`` 行 → 本批全部 ``backfilled=True``，提交前写入
-      状态行；因此适配器读取失败不会留下状态行，下次成功仍按回填处理；
+    - 无 ``signal_sync_state`` 行且本批**非空** → 本批全部 ``backfilled=True``，
+      提交前写入状态行；因此适配器读取失败/首次读取为空都不会留下状态行，
+      下次读到数据仍按回填处理（不把历史泄漏成新信号）；
     - 已有状态行 → 正常 upsert（新键按真实新信号计入 ``added``）；
     - ``persisted=False`` 表示数据库不可用/写入失败，调用方应视为该类失败。
+
+    首次成功读取为空时不写水位，该类保持「等待首个数据」状态，下一次非空
+    读取会静默回填。
     """
     result: dict[str, Any] = {
         "added": [],
@@ -370,7 +392,7 @@ def upsert_kind(rows: list[SignalRow], kind: str) -> dict[str, Any]:
             )
             backfilled = cur.fetchone() is None
             inserted = _insert_rows(cur, rows, backfilled)
-            if backfilled:
+            if backfilled and rows:
                 cur.execute(
                     "INSERT INTO signal_sync_state (kind, backfilled_at) "
                     "VALUES (%s, NOW()) ON CONFLICT (kind) DO NOTHING",
@@ -385,7 +407,7 @@ def upsert_kind(rows: list[SignalRow], kind: str) -> dict[str, Any]:
         conn.close()
 
     result.update(inserted)
-    result["backfilled"] = backfilled
+    result["backfilled"] = bool(backfilled and rows)
     result["persisted"] = True
     return result
 
@@ -717,7 +739,7 @@ def list_outcomes_many(event_ids: list[int]) -> dict[int, list[dict]]:
 
 
 def events_due_for_eval(kind: str = "") -> list[dict]:
-    """``active`` 且仍有未写入周期的事件（最多 2000 条）。"""
+    """``active`` 且仍有未写入周期的事件（最多 2000 条，近期优先）。"""
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -740,7 +762,7 @@ def events_due_for_eval(kind: str = "") -> list[dict]:
                           FROM signal_outcome o
                          WHERE o.signal_event_id = e.id
                            AND o.horizon IN ({horizons})) < {len(_OUTCOME_HORIZONS)}
-                 ORDER BY e.first_seen_at ASC, e.id ASC
+                 ORDER BY e.time_key DESC, e.id
                  LIMIT 2000
                 """,
                 params,
@@ -786,10 +808,12 @@ def stats(
                 f"""
                 SELECT {group_expr} AS key,
                        COUNT(DISTINCT e.id) AS total,
-                       COUNT(*) AS with_outcome,
+                       COUNT(*) FILTER (WHERE o.return_pct IS NOT NULL)
+                           AS with_outcome,
                        AVG(o.return_pct) AS avg_return_pct,
-                       AVG(CASE WHEN o.return_pct > 0 THEN 1.0 ELSE 0.0 END)
-                           AS win_rate,
+                       AVG(CASE WHEN o.return_pct IS NULL THEN NULL
+                                WHEN o.return_pct > 0 THEN 1.0
+                                ELSE 0.0 END) AS win_rate,
                        AVG(o.excess_pct) AS avg_excess_pct
                   FROM signal_event e
                   JOIN signal_outcome o

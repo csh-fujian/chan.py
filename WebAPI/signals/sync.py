@@ -3,8 +3,9 @@
 
 每轮把四类来源适配进 ``signal_event``：
 - 回填按来源类别独立判定并持久化（R13）：``signal_sync_state`` 中无该类行时，
-  本批全部 ``backfilled=True`` 且不产生事件；状态行只在「读取成功 + 写入成功」
-  后落库，因此首轮某类失败不会把历史信号泄漏成新信号；
+  本批全部 ``backfilled=True`` 且不产生事件；状态行只在「首次非空读取 + 写入
+  成功」后落库，因此首轮某类失败或首次读取为空都不会把历史信号泄漏成新信号
+  （空首轮保持「等待首个数据」，下次非空读取静默回填）；
 - 只有已存在状态行的类，首次插入的去重键才进入 ``new``，交给
   ``dispatch_new_events``；
 - 某类适配失败时只记入 ``failed``，不失效该类既有信号（避免一次读失败
@@ -78,14 +79,11 @@ def sync_once(now=None) -> dict:
             result["failed"].append(kind)
             continue
 
-        # 写入未落库（DB 不可用/异常）或非空输入却无新增无更新：视为该类失败，
-        # 不做失效标记——读到了不等于写成功了。
+        # 写入未落库（DB 不可用/异常）视为该类失败，不做失效标记——
+        # 读到了不等于写成功了。行内容未变会被 store 跳过（updated=0），
+        # 不是失败，因此不再用「无新增无更新」判断写失败。
         if not upserted.get("persisted"):
             log.warning("信号台账未落库 kind=%s，跳过失效标记", kind)
-            result["failed"].append(kind)
-            continue
-        if rows and not upserted.get("added") and not upserted.get("updated"):
-            log.warning("信号台账写入无生效 kind=%s，跳过失效标记", kind)
             result["failed"].append(kind)
             continue
 

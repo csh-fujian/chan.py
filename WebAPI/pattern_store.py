@@ -256,7 +256,8 @@ def query_patterns(
                        confirm_time_key, price, ref_line_high, ref_line_low,
                        score, qual, invalid, veto, detail, direction
                 FROM pattern_signal WHERE {where_sql}
-                ORDER BY confirm_time_key DESC, code, kl_type, pattern_type
+                ORDER BY confirm_time_key DESC, code, kl_type, pattern_type,
+                         autype
                 LIMIT %s OFFSET %s
                 """,
                 params + [page_size, offset],

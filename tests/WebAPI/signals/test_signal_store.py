@@ -71,7 +71,7 @@ def test_upsert_same_key_twice_keeps_one_row(pg_conn, monkeypatch):
     assert event["backfilled"] is False
 
 
-def test_reappearance_after_invalidation_stays_invalidated(pg_conn, monkeypatch):
+def test_reappearance_after_invalidation_revives_active(pg_conn, monkeypatch):
     use_pg(monkeypatch, signal_store, pg_conn)
 
     signal_store.upsert_many([_row("k1")], backfilled=False)
@@ -81,10 +81,31 @@ def test_reappearance_after_invalidation_stays_invalidated(pg_conn, monkeypatch)
     again = signal_store.upsert_many([_row("k1", payload={"price": 11.0})],
                                      backfilled=False)
 
+    # 来源重新出现：不新增事件，但复活为 active（不发通知）。
     assert again["added"] == []
     event = signal_store.get_event_by_key("k1")
-    assert event["status"] == "invalidated"
+    assert event["status"] == "active"
     assert event["payload"] == {"price": 11.0}
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM signal_event")
+        assert cur.fetchone()[0] == 1
+
+
+def test_unchanged_rows_do_not_advance_last_seen_at(pg_conn, monkeypatch):
+    use_pg(monkeypatch, signal_store, pg_conn)
+
+    signal_store.upsert_many([_row("k1")], backfilled=False)
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE signal_event SET last_seen_at = "
+            "TIMESTAMPTZ '2026-12-01 00:00:00+00' WHERE dedup_key = 'k1'"
+        )
+    before = signal_store.get_event_by_key("k1")["last_seen_at"]
+
+    result = signal_store.upsert_many([_row("k1")], backfilled=False)
+
+    assert result == {"added": [], "updated": 0}
+    assert signal_store.get_event_by_key("k1")["last_seen_at"] == before
 
 
 def test_invalidate_missing_only_affects_active_keys_of_kind(pg_conn, monkeypatch):
@@ -223,17 +244,28 @@ def test_upsert_kind_backfills_once_and_marks_state(pg_conn, monkeypatch):
 
     assert second["backfilled"] is False
     assert [e["dedup_key"] for e in second["added"]] == ["k2"]
-    assert second["updated"] == 1
+    # k1 内容未变被跳过：updated 只统计真正更新的行。
+    assert second["updated"] == 0
 
 
-def test_upsert_kind_marks_empty_source_as_backfilled(pg_conn, monkeypatch):
+def test_upsert_kind_first_empty_read_does_not_mark_backfilled(
+    pg_conn, monkeypatch
+):
     use_pg(monkeypatch, signal_store, pg_conn)
 
     result = signal_store.upsert_kind([], "pattern")
 
     assert result["persisted"] is True
-    assert result["backfilled"] is True
+    assert result["backfilled"] is False
     assert result["added"] == []
+    # 首次读取为空：保持「等待首个数据」，不写回填水位。
+    assert signal_store.is_kind_backfilled("pattern") is False
+
+    again = signal_store.upsert_kind([_row("p1", kind="pattern")], "pattern")
+
+    assert again["backfilled"] is True
+    assert [e["dedup_key"] for e in again["added"]] == ["p1"]
+    assert again["added"][0]["backfilled"] is True
     assert signal_store.is_kind_backfilled("pattern") is True
 
 
@@ -255,3 +287,42 @@ def test_store_degrades_without_pg(monkeypatch):
     assert signal_store.get_event(1) is None
     assert signal_store.get_event_by_key("k1") is None
     assert signal_store.close_event(1) is False
+
+
+def test_stats_excludes_null_returns_from_win_rate(pg_conn, monkeypatch):
+    """unfillable（return_pct=NULL）不计入 with_outcome / 胜率。"""
+    use_pg(monkeypatch, signal_store, pg_conn)
+
+    added = signal_store.upsert_many(
+        [_row("ok", kind="bsp"), _row("unfillable", kind="bsp")],
+        backfilled=False,
+    )["added"]
+    by_key = {event["dedup_key"]: event["id"] for event in added}
+    signal_store.upsert_outcomes(
+        [
+            {
+                "signal_event_id": by_key["ok"],
+                "horizon": 1,
+                "entry_date": "2026-12-02",
+                "eval_date": "2026-12-03",
+                "return_pct": 2.0,
+                "status": "ok",
+            },
+            {
+                "signal_event_id": by_key["unfillable"],
+                "horizon": 1,
+                "entry_date": "2026-12-02",
+                "eval_date": "2026-12-03",
+                "return_pct": None,
+                "status": "unfillable",
+            },
+        ]
+    )
+
+    rows = signal_store.stats(group_by="type")
+
+    assert len(rows) == 1
+    assert rows[0]["total"] == 2
+    assert rows[0]["with_outcome"] == 1
+    assert rows[0]["win_rate"] == pytest.approx(1.0)
+    assert rows[0]["avg_return_pct"] == pytest.approx(2.0)

@@ -77,6 +77,18 @@ def ensure_tables() -> None:
         conn.close()
 
 
+def is_available() -> bool:
+    """PG 当前是否可达：探测一次连接后立即关闭（写接口区分 503 用）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return True
+
+
 # ---- 生命周期 ----
 
 def create_run(kind: str, params: dict | None = None) -> int | None:

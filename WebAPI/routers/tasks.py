@@ -19,11 +19,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ..auth import get_current_user
+from ..config import PG_DSN
 from ..tasks import task_manager, task_store
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
 log = logging.getLogger("tasks.router")
+
+_NO_PG = "数据库未配置"
 
 # 连接时先推送的最近运行条数。
 TASK_STREAM_INITIAL = 50
@@ -87,10 +90,23 @@ async def stream_tasks(user: dict = Depends(get_current_user)):
     )
 
 
+def _require_pg() -> None:
+    if not PG_DSN:
+        raise HTTPException(status_code=503, detail=_NO_PG)
+
+
+async def _ensure_reachable() -> None:
+    """PG 已配置但不可达时返回 503（不能伪装成「取消失败」）。"""
+    _require_pg()
+    if not await asyncio.to_thread(task_store.is_available):
+        raise HTTPException(status_code=503, detail=_NO_PG)
+
+
 @router.post("/{run_id}/cancel")
 async def cancel_task(run_id: int, user: dict = Depends(get_current_user)):
     """取消排队中的任务；需 ``manage`` 权限或管理员。"""
     if not (user.get("is_admin") or "manage" in (user.get("perms") or [])):
         raise HTTPException(status_code=403, detail="无管理权限")
+    await _ensure_reachable()
     success = await task_manager.cancel(run_id)
     return {"success": bool(success)}

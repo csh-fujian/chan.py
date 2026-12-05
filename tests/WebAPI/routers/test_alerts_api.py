@@ -333,6 +333,7 @@ async def test_notifications_list_only_current_user(client, login, monkeypatch):
 
 async def test_mark_notification_read(client, login, monkeypatch):
     _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "is_available", lambda: True)
     seen: list[tuple] = []
     monkeypatch.setattr(
         alert_store, "mark_read", lambda notif_id, user_id: seen.append((notif_id, user_id)) or True
@@ -356,8 +357,27 @@ async def test_mark_notification_read_without_pg_returns_503(client, login, monk
     assert resp.json()["detail"] == "数据库未配置"
 
 
+async def test_mark_notification_read_unreachable_pg_returns_503(
+    client, login, monkeypatch
+):
+    _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "_get_pg_conn", lambda: None)
+    called: list = []
+    monkeypatch.setattr(
+        alert_store, "mark_read", lambda *a, **kw: called.append(a) or True
+    )
+    header = login(id=42, **ALERT_READ)
+
+    resp = await client.post("/api/alerts/notifications/3/read", headers=header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+    assert called == []
+
+
 async def test_mark_all_notifications_read(client, login, monkeypatch):
     _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "is_available", lambda: True)
     monkeypatch.setattr(alert_store, "mark_all_read", lambda user_id: 4)
 
     header = login(id=42, **ALERT_READ)
@@ -365,3 +385,21 @@ async def test_mark_all_notifications_read(client, login, monkeypatch):
 
     assert resp.status_code == 200
     assert resp.json() == {"success": True, "updated": 4}
+
+
+async def test_mark_all_notifications_read_unreachable_pg_returns_503(
+    client, login, monkeypatch
+):
+    _patch_pg(monkeypatch)
+    monkeypatch.setattr(alert_store, "_get_pg_conn", lambda: None)
+    called: list = []
+    monkeypatch.setattr(
+        alert_store, "mark_all_read", lambda user_id: called.append(user_id) or 0
+    )
+    header = login(id=42, **ALERT_READ)
+
+    resp = await client.post("/api/alerts/notifications/read-all", headers=header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+    assert called == []

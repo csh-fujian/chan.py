@@ -363,6 +363,30 @@ def test_post_chain_notifies_each_failure(monkeypatch):
     assert [m.context["kind"] for m in notes] == calls
 
 
+def test_post_chain_dispatches_new_signal_events_once(monkeypatch):
+    """日终 signal_sync 发现的新键必须分发（通知/预警）且只分发一次。"""
+    new = [{"id": 1, "kind": "bsp", "code": "sz.000001", "type": "1"}]
+    dispatched: list = []
+
+    def fake_record(kind, fn, params=None):
+        return fn(0)
+
+    monkeypatch.setattr(eod, "has_today_daily_bar", lambda today: True)
+    monkeypatch.setattr(eod.sync, "sync_once", lambda: {"new": new})
+    monkeypatch.setattr(
+        eod.sync,
+        "dispatch_new_events",
+        lambda events: dispatched.append(events) or events,
+    )
+    monkeypatch.setattr(eod.outcome, "evaluate_due", lambda today: {})
+    monkeypatch.setattr(eod.alert_engine, "run_eod", lambda: {})
+    monkeypatch.setattr(eod.task_manager, "record", fake_record)
+
+    eod.run_post_chain("2026-12-05")
+
+    assert dispatched == [new]
+
+
 # ---------------------------------------------------------------- 循环
 
 
@@ -419,6 +443,9 @@ def _run_lifespan_with_eod_flag(monkeypatch, enabled: bool) -> list:
     monkeypatch.setattr(app_module, "STRATEGY_SCAN_ENABLED", False)
     monkeypatch.setattr(app_module, "WECOM_ENABLED", False)
     monkeypatch.setattr(app_module.signal_sync, "SIGNAL_SYNC_ENABLED", False)
+    monkeypatch.setattr(
+        app_module.alert_engine, "ALERT_QUOTE_ENABLED", False
+    )
     monkeypatch.setattr(
         app_module.system_store, "ensure_permission_seeds", lambda: None
     )

@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from datetime import date, timedelta
 
 from . import kl_reader, signal_store
@@ -26,6 +28,14 @@ log = logging.getLogger("signals.outcome")
 
 HORIZONS = (1, 3, 5, 10)
 DEFAULT_BENCHMARK = "sh.000001"
+
+# 单次 evaluate_due 的墙钟预算（秒）：分批评估时避免一次占满日终链路。
+try:
+    OUTCOME_EVAL_BUDGET_SECONDS = max(
+        1, int(os.environ.get("OUTCOME_EVAL_BUDGET_SECONDS", "900"))
+    )
+except ValueError:
+    OUTCOME_EVAL_BUDGET_SECONDS = 900
 
 _BATCH_SIZE = 200
 _LOOKBACK_DAYS = 60
@@ -259,54 +269,101 @@ def _event_start(signal_date: str, lookback: str) -> str:
     return min(lookback, earlier) if earlier else lookback
 
 
-def evaluate_due(today: str) -> dict:
-    """评估所有到期 ``active`` 信号；单只股票无数据只记录失败、不中断整批。"""
-    events = signal_store.events_due_for_eval()
-    if not events:
-        return {"evaluated": 0, "pending": 0, "failed": []}
-
-    lookback = _lookback_start(today)
-    end = str(today or "")[:10]
-    signal_dates = [str(event.get("time_key") or "")[:10] for event in events]
-    benchmark_start = min(
-        [lookback] + [day for day in signal_dates if day]
-    )
-    index_bars = kl_reader.daily_bars(
-        DEFAULT_BENCHMARK, start=benchmark_start, end=end
-    )
-    if end:
-        index_bars = [
-            bar for bar in index_bars if str(bar.get("date") or "") <= end
-        ]
-
-    failed: list[int] = []
-    pending = 0
-    evaluated = 0
-    batch: list[dict] = []
-
-    for event, signal_date in zip(events, signal_dates):
-        start = _event_start(signal_date, lookback)
-        bars = kl_reader.daily_bars(
-            event.get("code") or "", start=start, end=end
-        )
+def _read_bars(
+    code: str, start: str, end: str, cache: dict[tuple[str, str], list[dict]]
+) -> list[dict]:
+    """按 ``(code, start)`` 缓存日线：同一代码的 2000 个事件只读一次。"""
+    key = (code, start)
+    if key not in cache:
+        bars = kl_reader.daily_bars(code, start=start, end=end) or []
         if end:
             bars = [bar for bar in bars if str(bar.get("date") or "") <= end]
-        if not bars:
-            failed.append(event["id"])
-            continue
+        cache[key] = bars
+    return cache[key]
 
-        rows = evaluate_signal(event, bars, index_bars)
-        if not rows:
-            pending += 1
-            continue
 
-        batch.extend(rows)
-        evaluated += 1
-        if len(batch) >= _BATCH_SIZE:
-            signal_store.upsert_outcomes(batch)
-            batch = []
+def evaluate_due(today: str) -> dict:
+    """评估所有到期 ``active`` 信号。
 
-    if batch:
-        signal_store.upsert_outcomes(batch)
+    分批循环直到到期集合清空或 ``OUTCOME_EVAL_BUDGET_SECONDS`` 预算耗尽：
+    每批仍按 ``events_due_for_eval`` 的 2000 条上限取数，已尝试过的事件在
+    本轮内不再重试（``pending``/写失败的事件仍留在到期集合里，退出条件靠
+    ``attempted`` 保证）。日线按 ``(code, start)`` 每轮缓存，单只股票无数据
+    只记失败、不中断整批。
+    """
+    started = time.monotonic()
+    result: dict = {"evaluated": 0, "pending": 0, "failed": []}
+    lookback = _lookback_start(today)
+    end = str(today or "")[:10]
+    attempted: set[int] = set()
+    bars_cache: dict[tuple[str, str], list[dict]] = {}
+    batch_rows: list[dict] = []
 
-    return {"evaluated": evaluated, "pending": pending, "failed": failed}
+    while True:
+        if time.monotonic() - started >= OUTCOME_EVAL_BUDGET_SECONDS:
+            log.warning(
+                "结果评估达到时间预算 %ss，剩余到期信号留待下次",
+                OUTCOME_EVAL_BUDGET_SECONDS,
+            )
+            break
+
+        events = signal_store.events_due_for_eval()
+        batch_events: list[dict] = []
+        for event in events:
+            event_id = event.get("id")
+            if event_id is None or event_id in attempted:
+                continue
+            attempted.add(event_id)
+            batch_events.append(event)
+        if not batch_events:
+            break
+
+        signal_dates = [str(event.get("time_key") or "")[:10] for event in batch_events]
+        benchmark_start = min(
+            [lookback] + [day for day in signal_dates if day]
+        )
+        index_bars = _read_bars(
+            DEFAULT_BENCHMARK, benchmark_start, end, bars_cache
+        )
+
+        for event, signal_date in zip(batch_events, signal_dates):
+            event_id = event["id"]
+            try:
+                bars = _read_bars(
+                    event.get("code") or "",
+                    _event_start(signal_date, lookback),
+                    end,
+                    bars_cache,
+                )
+                if not bars:
+                    result["failed"].append(event_id)
+                    continue
+                rows = evaluate_signal(event, bars, index_bars)
+            except Exception as e:  # 单事件失败不拖垮整批
+                log.warning(
+                    "结果评估失败 event=%s: %s: %s",
+                    event_id,
+                    type(e).__name__,
+                    e,
+                )
+                result["failed"].append(event_id)
+                continue
+
+            if not rows:
+                result["pending"] += 1
+                continue
+
+            batch_rows.extend(rows)
+            result["evaluated"] += 1
+            if len(batch_rows) >= _BATCH_SIZE:
+                signal_store.upsert_outcomes(batch_rows)
+                batch_rows = []
+
+        if batch_rows:
+            signal_store.upsert_outcomes(batch_rows)
+            batch_rows = []
+
+    if batch_rows:
+        signal_store.upsert_outcomes(batch_rows)
+
+    return result

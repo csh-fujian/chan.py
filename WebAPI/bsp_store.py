@@ -413,7 +413,7 @@ def query_bsp(
                 LEFT JOIN stock s ON b.code = s.code
                 {where_clause}
                 ORDER BY b.bsp_date DESC, b.code, b.kl_type, b.bsp_type,
-                         b.is_buy, b.time_key
+                         b.is_buy, b.time_key, b.autype
                 LIMIT %s OFFSET %s
                 """,
                 params + [page_size, offset],

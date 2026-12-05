@@ -287,11 +287,11 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
   - `WebAPI/notify/`：`notify_route` / `notify_delivery` + `channels/`（in_app、企微群机器人/应用、飞书、钉钉、邮件）。`notifier.notify()` 按路由广播，单渠道失败隔离、永不抛出。
   - `WebAPI/tasks/`：`task_run` 运行台账 + 进程内 `TaskManager`（`record` 同步落账、`submit` 限流异步执行、SSE 订阅），以及日终链路 `eod.py`。
   - `WebAPI/routers/`：新增 `signals.py` / `notify.py` / `tasks.py`，`alerts.py` 扩展为规则 + 站内通知；统一权限码守卫（`menu:signals`、`alert:*`、`notify:manage`、`task:view` 等）。
-- **`signal_event` 与「新信号」**：首次插入的去重键（`dedup_key`）才是新信号；再次出现只刷新 `last_seen_at` / `payload` / `grade_score`。首轮同步整批 `backfilled=True`（历史买卖点只回填、不通知不推送）；某键失效后再次出现仍保持 `invalidated`，不复活。服务重启后台账仍在，不会重复判新。
+- **`signal_event` 与「新信号」**：首次插入的去重键（`dedup_key`）才是新信号；再次出现只有 `payload`/`grade_score` 变化才刷新 `last_seen_at`，完全未变的行跳过。首轮同步按来源类别判定：首次**非空**读取整批 `backfilled=True`（历史信号只回填、不通知）；首次读取为空不写回填水位，下一轮非空读取静默回填。失效后的键在来源重新出现时复活为 `active`（不产生新事件、不发通知）。服务重启后台账仍在，不会重复判新。
 - **日终链路顺序**（`WebAPI/tasks/eod.py`，由 `_lifespan` 启停）：`KL_INGEST_AT` 自动灌数（`task_manager.record("kl_ingest", …)`）→ `EOD_POST_AT` 检查当日日线水位 → 无日线则记一条 `eod_post` `skipped`；有日线则顺序执行 `signal_sync` → `outcome_eval` → `alert_eod`。单步失败只记日志并发 `task.failed` 通知（无 owner），后续步骤继续。
-  - `KL_INGEST_CONFIG` 为空时不要求手工配置：从 DuckDB `kline` 取 `DISTINCT code`（`K_DAY`/`QFQ`）生成临时 JSON（`db_path` + 每股票 `kl_types:["K_DAY"]`、`autypes:["QFQ"]` + 限频/会话键），以子进程 `python Data/download_kl.py --config <临时文件>` 执行，`finally` 删除临时文件。
+  - 自动灌数默认开启，不要求手工配置：从 DuckDB `kline` 取 `DISTINCT code`（`K_DAY`/`QFQ`）生成临时 JSON（`db_path` + 每股票 `kl_types:["K_DAY"]`、`autypes:["QFQ"]` + 限频/会话键），以子进程 `python Data/download_kl.py --config <临时文件>` 执行，`finally` 删除临时文件。配置 `KL_INGEST_CONFIG` 时直接用它覆盖自动生成逻辑。
   - 定时摘要（`wecom/push_scheduler`）除写 `push_log` 外，还会写一条 `notify_delivery`（`event_type="push.<key>"`）；台账失败只告警，不影响推送。
-- **环境变量**：`EOD_CHAIN_ENABLED=1`（整条日终链路开关）、`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（空则自动生成）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`；`BSP_EOD_AT` / `BSP_CATCHUP_*`、`STRATEGY_SCAN_ENABLED` 仍各自独立。
+- **环境变量**：`EOD_CHAIN_ENABLED=1`（整条日终链路开关）、`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（默认自动灌数；配置则覆盖）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`、`ALERT_QUOTE_ENABLED=1`、`ALERT_QUOTE_SECONDS=300`、`OUTCOME_EVAL_BUDGET_SECONDS=900`；`BSP_EOD_AT` / `BSP_CATCHUP_*`、`STRATEGY_SCAN_ENABLED` 仍各自独立。
 - **新增表**（惰性 DDL 才是 schema 契约，`WebAPI/update-win.sql` / `update-mac.sql` 只是变更记录）：`signal_event`、`signal_sync_state`、`signal_outcome`、`alert_rule`、`alert_trigger`、`notification`、`notify_route`、`notify_delivery`、`task_run`。
 - **测试口径**：日终链路与推送投递测试一律 monkeypatch 子进程/发送/存储，不触网、不连 PG；`TEST_PG_DSN` 只用于显式 PG 用例。
 

@@ -2,9 +2,10 @@
 
 两段定时（本机本地时间，与 ``app._seconds_until`` / ``push_scheduler`` 同口径）：
 
-1. ``KL_INGEST_AT``（默认 15:35）：灌当日日线。``KL_INGEST_CONFIG`` 已配置时直接
-   用它；未配置时（R17：不要求用户准备配置文件）从 DuckDB 现有 K 线读出全部
-   ``K_DAY/QFQ`` 代码，生成临时配置交给 ``Data/download_kl.py``，``finally`` 删除。
+1. ``KL_INGEST_AT``（默认 15:35）：灌当日日线。**默认自动灌数**（R17 不要求用户
+   准备配置文件）：从 DuckDB 现有 K 线读出全部 ``K_DAY/QFQ`` 代码，生成临时配置
+   交给 ``Data/download_kl.py``，``finally`` 删除。配置了 ``KL_INGEST_CONFIG``
+   时以该文件覆盖自动生成逻辑（直接作为 ``--config``）。
 2. ``EOD_POST_AT``（默认 17:00）：先看日线水位，当日无日线则建一条 ``eod_post``
    run 并置 ``skipped``，不跑后续；否则顺序执行 ``signal_sync`` → ``outcome_eval``
    → ``alert_eod``。任一步失败只记日志 + 发 ``task.failed`` 通知，不中断后续。
@@ -59,8 +60,16 @@ RETRY_ATTEMPTS = 3
 MAX_CONSECUTIVE_FAILURES = 10
 
 # 后链顺序（单步失败不中断）；每步显式接收当日日期，避免跨零点时用错日期。
+# signal_sync 与常驻同步循环同口径：写入后必须分发新事件（通知 + 预警匹配），
+# 否则日终首次发现的信号只会落库、不会通知。
+def _run_signal_sync() -> dict:
+    result = sync.sync_once()
+    sync.dispatch_new_events(result.get("new") or [])
+    return result
+
+
 POST_STEPS = (
-    ("signal_sync", lambda today: sync.sync_once()),
+    ("signal_sync", lambda today: _run_signal_sync()),
     ("outcome_eval", lambda today: outcome.evaluate_due(today)),
     ("alert_eod", lambda today: alert_engine.run_eod()),
 )

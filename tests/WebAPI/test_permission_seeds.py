@@ -160,3 +160,67 @@ def test_require_perm_denies_without_code():
     }
     # 管理员全放行
     assert allow({"is_admin": True, "perms": []}) == {"is_admin": True, "perms": []}
+
+
+def test_seed_resyncs_drifted_serial_sequences(pg_conn, monkeypatch):
+    """显式 id 导入把序列留在 1 时，种子仍能插入且第二次运行不变。"""
+    with pg_conn.cursor() as cur:
+        for sql in _DDL:
+            cur.execute(sql)
+    _seed_roles(pg_conn)
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO permission (id, code, name, type) VALUES "
+            "(1, 'menu:legacy1', '历史1', 'menu'), "
+            "(2, 'menu:legacy2', '历史2', 'menu'), "
+            "(3, 'menu:legacy3', '历史3', 'menu')"
+        )
+        # 模拟历史导入：显式 id 不推进序列
+        cur.execute(
+            "SELECT setval(pg_get_serial_sequence('permission', 'id'), 1, false)"
+        )
+        cur.execute(
+            """INSERT INTO role_permission (id, role_id, permission_id)
+               SELECT 1, r.id, p.id FROM role r, permission p
+               WHERE r.code = 'viewer' AND p.code = 'menu:legacy1'"""
+        )
+        cur.execute(
+            "SELECT setval(pg_get_serial_sequence('role_permission', 'id'), 1, false)"
+        )
+
+    use_pg(monkeypatch, system_store, pg_conn)
+    system_store.ensure_permission_seeds()  # 不得主键冲突/回滚
+
+    codes = {p["code"] for p in system_store.list_permissions()}
+    assert {
+        "menu:legacy1",
+        "menu:legacy2",
+        "menu:legacy3",
+        "menu:signals",
+        "menu:alerts",
+        "menu:screener",
+        "menu:portfolio",
+        "menu:review",
+        "menu:data",
+        "notify:manage",
+        "alert:manage",
+        "portfolio:manage",
+    } <= codes
+    viewer_perms = _perms_of(pg_conn, "viewer")
+    trader_perms = _perms_of(pg_conn, "trader")
+    assert {"menu:signals", "menu:review", "menu:data", "menu:legacy1"} <= viewer_perms
+    assert {"menu:alerts", "alert:manage", "portfolio:manage"} <= trader_perms
+
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM permission")
+        perm_count = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM role_permission")
+        grant_count = cur.fetchone()[0]
+
+    system_store.ensure_permission_seeds()  # 幂等：不新增行
+
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM permission")
+        assert cur.fetchone()[0] == perm_count
+        cur.execute("SELECT count(*) FROM role_permission")
+        assert cur.fetchone()[0] == grant_count

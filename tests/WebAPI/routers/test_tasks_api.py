@@ -46,6 +46,8 @@ async def test_cancel_requires_manage(client, viewer_header):
 
 
 async def test_cancel_allowed_with_manage_permission(client, login, monkeypatch):
+    monkeypatch.setattr(tasks_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(task_store, "is_available", lambda: True)
     monkeypatch.setattr(task_manager, "cancel", _async_return(True))
 
     header = login(is_admin=False, role="trader", perms=["manage"])
@@ -53,6 +55,43 @@ async def test_cancel_allowed_with_manage_permission(client, login, monkeypatch)
 
     assert resp.status_code == 200
     assert resp.json() == {"success": True}
+
+
+async def test_cancel_without_pg_returns_503(client, login, monkeypatch):
+    monkeypatch.setattr(tasks_router, "PG_DSN", "")
+    called: list = []
+
+    async def fake_cancel(run_id):
+        called.append(run_id)
+        return False
+
+    monkeypatch.setattr(task_manager, "cancel", fake_cancel)
+
+    header = login(is_admin=True)
+    resp = await client.post("/api/tasks/9/cancel", headers=header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+    assert called == []
+
+
+async def test_cancel_unreachable_pg_returns_503(client, login, monkeypatch):
+    monkeypatch.setattr(tasks_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(task_store, "_get_pg_conn", lambda: None)
+    called: list = []
+
+    async def fake_cancel(run_id):
+        called.append(run_id)
+        return False
+
+    monkeypatch.setattr(task_manager, "cancel", fake_cancel)
+
+    header = login(is_admin=True)
+    resp = await client.post("/api/tasks/9/cancel", headers=header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+    assert called == []
 
 
 async def test_task_manager_cancel_publishes_updated_run(monkeypatch):

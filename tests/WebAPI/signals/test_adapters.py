@@ -212,6 +212,7 @@ def test_strategy_row_maps_direction_and_dedup():
         "task_id": 7,
         "state": "confirmed",
         "entry_ref_price": 10.0,
+        "stop": 10.8,
         "stop_ref_price": 10.8,
     }
 
@@ -272,7 +273,7 @@ def test_monitor_rows_skip_settle_when_still_monitoring():
 
 def _bsp_row_with(price: float, is_buy: bool, structure: dict) -> dict:
     item = _bsp_item(price=price, is_buy=is_buy)
-    cache = {(item["code"], item["kl_type"]): structure}
+    cache = {(item["code"], item["kl_type"], item["autype"]): structure}
     return adapters._bsp_row(item, cache)
 
 
@@ -510,3 +511,38 @@ def test_pattern_pagination_same_leading_keys_keeps_all_keys(pg_conn, monkeypatc
     second = sync.sync_once()
     assert second["invalidated"] == 0
     assert signal_store.active_keys("pattern") == expected
+
+
+@_pg_only
+def test_pattern_source_invalid_marks_existing_key_invalidated(pg_conn, monkeypatch):
+    """来源行 invalid=True 后不再产出，由 invalidate_missing 标失效。"""
+    use_pg(monkeypatch, pattern_store, pg_conn)
+    use_pg(monkeypatch, signal_store, pg_conn)
+    pattern_store._ensure_tables()
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO pattern_signal
+                (code, kl_type, autype, pattern_type, pattern_date,
+                 confirm_time_key, price, score, qual, invalid, detail, direction)
+            VALUES
+                ('sh.600000', 'K_DAY', 'QFQ', 'w_bottom', '2026-12-01',
+                 '2026-12-01 15:00', 11.0, 70, 'A', FALSE, '{}', 'buy')
+            """
+        )
+    monkeypatch.setattr(adapters, "bsp_rows", list)
+    monkeypatch.setattr(adapters, "strategy_rows", list)
+    monkeypatch.setattr(adapters, "monitor_rows", list)
+
+    first = sync.sync_once()
+    key = "pattern:sh.600000:K_DAY:w_bottom:2026-12-01 15:00"
+    assert first["backfilled"] is True
+    assert signal_store.get_event_by_key(key)["status"] == "active"
+
+    with pg_conn.cursor() as cur:
+        cur.execute("UPDATE pattern_signal SET invalid = TRUE")
+
+    second = sync.sync_once()
+
+    assert second["invalidated"] == 1
+    assert signal_store.get_event_by_key(key)["status"] == "invalidated"

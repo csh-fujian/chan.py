@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -22,6 +23,15 @@ from ...wecom.pushers.webhook import _truncate_markdown
 from .base import Channel, DeliveryResult
 
 log = logging.getLogger("notify.wecom_bot")
+
+
+def _cancelling() -> bool:
+    """当前 asyncio 任务是否正在被取消（无运行中 loop 时为 False）。"""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    return bool(task is not None and task.cancelling())
 
 
 def _get_bot():
@@ -85,7 +95,12 @@ class WeComBotChannel(Channel):
         started = time.perf_counter()
         try:
             bot.send_text(chat_id, content)
-        except Exception as e:
+        except BaseException as e:
+            # 取消信号（BaseException/CancelledError）必须继续向上传播；
+            # 其余异常（含 KeyboardInterrupt 之外的 BaseException）按发送失败
+            # 处理，避免渠道把整个通知链路一起带走。
+            if _cancelling():
+                raise
             log.warning("企微私聊发送失败 user=%s: %s", user_id, type(e).__name__)
             latency = int((time.perf_counter() - started) * 1000)
             return DeliveryResult(

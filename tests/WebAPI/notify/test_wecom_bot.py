@@ -144,3 +144,16 @@ def test_channel_send_failure_is_failed(monkeypatch):
 
     assert result.ok is False
     assert "RuntimeError" in (result.error or "")
+
+
+def test_channel_base_exception_without_cancellation_is_failed(monkeypatch):
+    """非取消场景下的 BaseException 按发送失败处理，不炸掉通知链路。"""
+    bot = _BotStub(error=KeyboardInterrupt())
+    monkeypatch.setattr(wecom_bot_channel, "_get_bot", lambda: bot)
+    monkeypatch.setattr(wecom_bot_channel, "_find_chat_id", lambda uid: "chat-9")
+
+    result = WeComBotChannel().send("9", "t", "b", "markdown")
+
+    assert result.ok is False
+    assert "KeyboardInterrupt" in (result.error or "")
+    assert wecom_bot_channel._cancelling() is False
