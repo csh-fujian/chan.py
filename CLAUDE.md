@@ -333,3 +333,33 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `Log/` | 日志文件（ingest_*.log） |
 | `Script/` | 脚本（requirements.txt / start_backend.sh） |
 | `openspec/` | spec-driven 变更提案与规范 |
+
+## Phase 1 验收记录（2026-12-06）
+
+验收对象：worktree `feat/signal-platform` @ `0218aea`；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为 `Data/kl_store.duckdb`。后端以 `uvicorn WebAPI.main:app --port 8011` 启动一次，`SIGNAL_SYNC_ENABLED=1`；为避免重算/联网，验收时另设 `BSP_CATCHUP_ENABLED=0`、`STRATEGY_SCAN_ENABLED=0`、`WECOM_ENABLED=0`、`EOD_CHAIN_ENABLED=0`。
+
+| 检查项 | 命令 / 请求 | 实际结果 |
+|--------|-------------|----------|
+| 全量门禁 | `bash Script/ci_gate.sh` | 通过：compileall 无错误；ruff `All checks passed!`；pytest `197 passed, 65 skipped in 4.63s` |
+| 健康检查 | `GET /api/health`、`GET /openapi.json`、`GET /` | 200 `{"status":"ok"}`；200（117 个路径）；404（未定义根路由） |
+| 未认证拦截 | 7 个业务 GET 不带 token | 全部 401 `{"detail":"未提供认证信息"}` |
+| 登录 | `POST /api/auth/login`（既有 admin 账号） | 200；`role=admin`、`perms=9`（口令取自仓库既有文档，未记录） |
+| 信号台账 | `GET /api/signals?page_size=5` | 200；`total=31159`，本页 5 条均含 `outcomes` 数组（首条为最新 `monitor` 信号，数组为空） |
+| 单条信号结果 | `GET /api/signals/17` | 200；`bsp`、`time_key=2026-11-05 10:45:00`，`outcomes` 4 条（horizon 1/3/5/10，return_pct 2.3236/0.7745/3.8726/5.1635） |
+| 评分分桶 | `GET /api/signals/stats?group_by=grade` | 评估前 200 `[]`；评估后 200，四个桶：`80+` 1673、`60-79` 149、`<60` 143、`未评分` 12（非 500） |
+| 站内通知 | `GET /api/alerts/notifications` | 200，`[]`；无既有通知，故未执行“标记已读” |
+| 预警规则 | `POST /api/alerts/rules`（`price_above` `sz.000001` threshold 1）→ `POST /rules/1/test` → `DELETE /rules/1` | 创建 200（`id=1`）；测试 200 `{"triggered":false,"reason":"sz.000001 无实时行情","quote":null}`；删除 200 `{"success":true}` |
+| 通知路由 | `GET /api/notify/routes` | 200，7 条（`alert.triggered`/`review.daily`/`signal.new_bsp`/`signal.new_pattern`/`signal.new_strategy`/`system.data_source_down`/`task.failed`） |
+| 通知渠道 | `GET /api/notify/channels` | 200，6 个；`in_app` configured=true，`wecom_webhook`/`wecom_bot`/`feishu_webhook`/`dingtalk_webhook`/`email` 均为 false |
+| 任务台账 | `GET /api/tasks?limit=5` | 200，`[]` |
+| 结果评估 | `outcome.evaluate_due('2026-12-05')`（进程内） | `{'evaluated': 1977, 'pending': 23, 'failed': []}`（耗时 125.1s）；随后 `SELECT count(*) FROM signal_outcome` = 7837，覆盖 1977 个事件（horizon 行数 1977/1962/1953/1945，全部 `status='ok'`） |
+
+补充事实：
+- 验收开始时 `signal_event` 等新表尚不存在；服务启动后的首轮 `signal_sync` 从既有 `bsp_index`/`pattern_signal`/`strategy_signal`/`monitor` 读取并惰性建表回填，未回算、未联网：`signal_event` 31159 条（bsp 7445、pattern 23555、strategy 148、monitor 11），`signal_sync_state` 四类各 1 行。首次回填不产生通知（`notification=0`、`notify_delivery=0`）。
+- 服务启动时 `ensure_permission_seeds` 因库中已存在 `permission` 行（主键 id 冲突）报 `UniqueViolation`，按设计只记日志并继续启动；admin 登录与权限不受影响（既有种子幂等缺陷，本次未修）。
+- `/rules/{id}/test` 的 `triggered=false` 是因为本机实时行情拉取失败（日志：`拉取 A 股实时行情失败（本轮按空处理）: ConnectionError`），规则创建/删除与权限链路本身返回 200。
+
+**未验收（需人工，以下三项未执行、不作“通过”结论）：**
+1. 运行中的同步循环在 2 分钟内把实时新增的 BSP 判为新信号（需真实增量写入）。
+2. 真实企业微信群机器人 / 应用消息投递。
+3. 15:35 自动灌数子进程（`KL_INGEST_AT`，需交易时段与网络）。

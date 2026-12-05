@@ -449,10 +449,12 @@ def test_buy_signal_enters_next_day_open_and_evals_closes():
                        "entry_price": 11.0, "eval_date": "2026-12-03", "return_pct": pytest.approx(9.0909, rel=1e-3),
                        "benchmark_code": "sh.000001", "benchmark_return_pct": 0.0,
                        "excess_pct": pytest.approx(9.0909, rel=1e-3), "direction_correct": True,
-                       "max_favorable_pct": pytest.approx(6.8181, rel=1e-3), "max_adverse_pct": pytest.approx(-4.5454, rel=1e-3),
+                       "max_favorable_pct": pytest.approx(13.6363, rel=1e-3), "max_adverse_pct": pytest.approx(-4.5454, rel=1e-3),
                        "hit_stop": None, "hit_target": None, "first_hit": None, "status": "ok"}
     assert [r["horizon"] for r in rows] == [1, 3]        # 只有 6 根，评不出 5/10 期
 ```
+
+> 更正（OHLC 口径）：`max_favorable_pct` 应为 `13.6363`（入场价 11，窗口最高价 12.5，`12.5/11-1`），旧稿的 `6.8181` 有误；实现与测试均以 OHLC 正确值 `13.6363` 为准。
 
 另加：`test_stop_hit_before_target`（payload `stop=10.5, target=12.5`，第 2 根 low 跌破、第 4 根 high 突破 → `first_hit == "stop"`）；`test_limit_up_entry_is_unfillable`；`test_evaluate_due_skips_stock_without_bars`（monkeypatch `kl_reader.daily_bars` 对个股返回 `[]`，断言 `failed` 含该事件 id 且不抛异常，另一只正常股票仍写入结果）。
 
