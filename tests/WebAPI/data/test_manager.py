@@ -131,6 +131,42 @@ def test_cache_is_order_independent_and_skips_providers_and_health(
 
 
 @pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
+def test_cache_expires_after_ttl(pg_conn, monkeypatch):
+    use_pg(monkeypatch, manager.health_store, pg_conn)
+    monkeypatch.setattr(manager, "DATA_QUOTE_CACHE_SECONDS", 0.5)
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(manager.time, "monotonic", lambda: clock["now"])
+    calls: list[list[str]] = []
+
+    class ChangingProvider:
+        name = "beta"
+
+        def get_quotes(self, codes):
+            calls.append(list(codes))
+            quote = _quote("sz.000001")
+            quote["price"] = 10.0 + len(calls)
+            return {"sz.000001": quote}
+
+        def get_index_quotes(self):
+            return []
+
+    mgr = manager.DataSourceManager([ChangingProvider()])
+    codes = ["sz.000001"]
+
+    first = mgr.get_quotes(codes)
+    clock["now"] = 1000.4  # 仍在 0.5s TTL 内
+    cached = mgr.get_quotes(codes)
+    clock["now"] = 1000.6  # 已过期
+    fresh = mgr.get_quotes(codes)
+
+    assert first == cached
+    assert len(calls) == 2
+    assert cached["sz.000001"]["price"] == 11.0
+    assert fresh["sz.000001"]["price"] == 12.0
+
+
+@pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
 def test_index_quotes_uses_first_non_empty_provider(pg_conn, monkeypatch):
     use_pg(monkeypatch, manager.health_store, pg_conn)
     mgr = manager.DataSourceManager([FailingProvider(), WorkingProvider()])

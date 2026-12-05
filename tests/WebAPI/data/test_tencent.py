@@ -131,5 +131,24 @@ def test_unparseable_body_raises_provider_error(monkeypatch):
         tencent.TencentProvider().get_quotes(["sz.000001"])
 
 
+def test_empty_numeric_fields_are_none_not_zero(monkeypatch):
+    fields = SZ_LINE.split('="', 1)[1].rstrip('";').split("~")
+    assert len(fields) == 40
+    for index in (5, 6, 33, 34, 37):  # 今开 / 成交量 / 最高 / 最低 / 成交额
+        fields[index] = ""
+
+    _serve(monkeypatch, 'v_sz000001="' + "~".join(fields) + '";')
+    quote = tencent.TencentProvider().get_quotes(["sz.000001"])["sz.000001"]
+
+    assert quote["name"] == "平安银行"
+    assert quote["price"] == 11.20
+    assert quote["pre_close"] == 11.00
+    assert quote["open"] is None
+    assert quote["volume"] is None
+    assert quote["high"] is None
+    assert quote["low"] is None
+    assert quote["amount"] is None
+
+
 def test_index_quotes_unsupported_in_task1():
     assert tencent.TencentProvider().get_index_quotes() == []
