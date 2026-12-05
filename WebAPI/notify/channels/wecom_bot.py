@@ -96,7 +96,12 @@ class WeComBotChannel(Channel):
         return DeliveryResult(ok=True, latency_ms=latency)
 
     def is_configured(self) -> bool:
+        """企业微信机器人存在且其事件循环在运行（R28）。"""
         try:
-            return _get_bot() is not None
+            bot = _get_bot()
         except Exception:
             return False
+        if bot is None:
+            return False
+        loop = getattr(bot, "_loop", None)
+        return bool(loop is not None and loop.is_running())

@@ -19,16 +19,21 @@ from .routers import (
     bsp,
     chan_config,
     monitor,
+    notify,
     pattern,
     performance,
     qa,
     screener,
+    signals,
     stocks,
     strategy,
     system,
+    tasks,
     watchlist,
     wecom,
 )
+from .signals import sync as signal_sync
+from .tasks import task_manager
 
 log = logging.getLogger("meta_sync_scheduler")
 bsp_log = logging.getLogger("bsp_scheduler")
@@ -225,6 +230,18 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(_strategy_eod_loop()))
     else:
         strategy_log.info("strategy scan scheduler disabled (STRATEGY_SCAN_ENABLED=0)")
+    # 任务管理器（design D13）：清理遗留 running 行并启动队列消费协程；
+    # 路由器通过 app.state.task_manager 也能取到同一实例。
+    try:
+        await task_manager.start()
+    except Exception:
+        log.exception("任务管理器启动失败，其余服务继续")
+    app.state.task_manager = task_manager
+    # 信号同步循环（design D2 / D13）：SIGNAL_SYNC_ENABLED=0 时关闭（回滚手段）。
+    if signal_sync.SIGNAL_SYNC_ENABLED:
+        tasks.append(asyncio.create_task(signal_sync.sync_loop()))
+    else:
+        log.info("signal sync scheduler disabled (SIGNAL_SYNC_ENABLED=0)")
     # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
     # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
     bot = None
@@ -275,6 +292,10 @@ async def _lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        try:
+            await task_manager.stop()
+        except Exception:
+            log.exception("任务管理器停止失败")
 
 
 app = FastAPI(
@@ -286,6 +307,7 @@ app = FastAPI(
 
 # lifespan 未运行（如直接挂载/单测）时的安全默认；正式启动由 _lifespan 覆盖。
 app.state.wecom_bot = None
+app.state.task_manager = None
 
 # ---- CORS 中间件 ----
 # 5174 = Vite 在 5173 被占时的自动换端口（本地开发便利）
@@ -319,7 +341,10 @@ app.include_router(monitor.router)
 app.include_router(strategy.router)
 app.include_router(performance.router)
 app.include_router(screener.router)
+app.include_router(signals.router)
 app.include_router(alerts.router)
+app.include_router(notify.router)
+app.include_router(tasks.router)
 app.include_router(system.router)
 app.include_router(qa.router)
 app.include_router(chan_config.router)

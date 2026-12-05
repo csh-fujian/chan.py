@@ -216,6 +216,21 @@ async def submit(
     return run_id
 
 
+async def cancel(run_id: int) -> bool:
+    """取消排队中的任务；成功时向订阅者推送最新 run 状态。
+
+    ``task_store.cancel_run`` 与 ``get_run`` 都是阻塞 IO，放进线程执行；
+    推送在事件循环线程内直接用 ``_fanout``（仅 ``put_nowait``）。
+    """
+    cancelled = await asyncio.to_thread(task_store.cancel_run, run_id)
+    if not cancelled:
+        return False
+    run = await asyncio.to_thread(task_store.get_run, run_id)
+    if run is not None:
+        _fanout(run)
+    return True
+
+
 # ---- 队列与生命周期 ----
 
 def _ensure_runtime() -> asyncio.Queue:

@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 
 from ...alerts import alert_store
-from ...config import PG_DSN
 from .base import Channel, DeliveryResult
 
 log = logging.getLogger("notify.in_app")
@@ -49,4 +48,5 @@ class InAppChannel(Channel):
         return DeliveryResult(ok=True)
 
     def is_configured(self) -> bool:
-        return bool(PG_DSN)
+        """站内渠道无需外部配置，恒为已配置（R28）。"""
+        return True

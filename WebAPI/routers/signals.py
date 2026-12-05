@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""信号中心路由（design D2 / Task 11，权限 ``menu:signals``）。
+
+- ``GET /api/signals``：分页台账，每项附带 ``outcomes``（T+1/3/5/10 评估结果）；
+- ``GET /api/signals/stats``：按维度统计（透传 store）；
+- ``GET /api/signals/{event_id}``：单事件 + 结果；不存在 → 404；
+- ``POST /api/signals/{event_id}/close``：关闭信号；不存在 → 404。
+
+时间戳统一为毫秒整数（由 store 转换）；无 PG 时读接口返回空集合，写接口
+返回 503 ``{"detail": "数据库未配置"}``。所有 store 调用经 ``asyncio.to_thread``
+避免阻塞事件循环。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from ..auth import require_perm
+from ..config import PG_DSN
+from ..signals import signal_store
+
+router = APIRouter(prefix="/api/signals", tags=["signals"])
+
+_READ = require_perm("menu:signals")
+
+
+def _require_pg() -> None:
+    """写接口前置检查：未配置 PG_DSN 时 503（与其它 store 同口径）。"""
+    if not PG_DSN:
+        raise HTTPException(status_code=503, detail="数据库未配置")
+
+
+async def _with_outcomes(events: list[dict]) -> list[dict]:
+    """给每条事件补 ``outcomes``（分页页大小有限，逐条并发查询）。"""
+    if not events:
+        return []
+    results = await asyncio.gather(
+        *(
+            asyncio.to_thread(signal_store.list_outcomes, event["id"])
+            for event in events
+        )
+    )
+    return [
+        {**event, "outcomes": list(outcomes)}
+        for event, outcomes in zip(events, results)
+    ]
+
+
+@router.get("")
+async def list_signals(
+    kind: str = "",
+    type_: str = Query("", alias="type"),
+    code: str = "",
+    kl_type: str = "",
+    status: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    min_score: float | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    user: dict = Depends(_READ),
+):
+    """信号台账分页查询：``{items, total, page, page_size}``，每项附 outcomes。"""
+    result = await asyncio.to_thread(
+        signal_store.list_events,
+        kind=kind,
+        type_=type_,
+        code=code,
+        kl_type=kl_type,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        min_score=min_score,
+        page=page,
+        page_size=page_size,
+    )
+    result["items"] = await _with_outcomes(result.get("items") or [])
+    return result
+
+
+@router.get("/stats")
+async def signal_stats(
+    group_by: str = "type",
+    kind: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    user: dict = Depends(_READ),
+):
+    """按 ``group_by`` 统计已有 T+1 结果的信号（无 PG → 空列表）。"""
+    return await asyncio.to_thread(
+        signal_store.stats,
+        group_by=group_by,
+        kind=kind,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
+@router.get("/{event_id}")
+async def get_signal(event_id: int, user: dict = Depends(_READ)):
+    """单条信号 + 全部周期结果；不存在 → 404。"""
+    event = await asyncio.to_thread(signal_store.get_event, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="信号不存在")
+    event["outcomes"] = await asyncio.to_thread(
+        signal_store.list_outcomes, event_id
+    )
+    return event
+
+
+@router.post("/{event_id}/close")
+async def close_signal(event_id: int, user: dict = Depends(_READ)):
+    """关闭信号；已关闭再关闭按成功处理（幂等），不存在 → 404。"""
+    _require_pg()
+    event = await asyncio.to_thread(signal_store.get_event, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="信号不存在")
+    await asyncio.to_thread(signal_store.close_event, event_id)
+    return {"success": True}
