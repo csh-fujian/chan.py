@@ -31,6 +31,7 @@ import logging
 import os
 import sys
 import tempfile
+from datetime import datetime
 from typing import Any, Optional
 
 import psycopg2
@@ -52,6 +53,24 @@ from .config_fingerprint import config_fingerprint
 from .serializer import _serialize_bi, _serialize_seg, _serialize_zs
 
 log = logging.getLogger("incremental_engine")
+
+# ---- 日终完成时刻（进程内存态）----
+# 企微收盘推送的「等日终」用它判断当日 EOD 流水线是否已成功；由
+# app.py::_bsp_eod_loop 在 run_eod_pipeline 成功后 mark_eod_ok() 写入。
+# 仅内存态、不落库：重启后为 None，收盘推送会按水位/截止时间自行兜底。
+_last_eod_ok_at: Optional[datetime] = None
+
+
+def get_last_eod_ok_at() -> Optional[datetime]:
+    """最近一次日终流水线成功完成时间（本地 naive datetime）；未跑过为 None。"""
+    return _last_eod_ok_at
+
+
+def mark_eod_ok(dt: Optional[datetime] = None) -> None:
+    """记录日终流水线成功完成；测试可注入 dt。"""
+    global _last_eod_ok_at
+    _last_eod_ok_at = dt or datetime.now()
+
 
 DEFAULT_AUTYPE = "QFQ"
 

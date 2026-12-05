@@ -481,7 +481,7 @@ def _pg_available() -> bool:
     单看 ``items=[]`` 无法区分「真的没有信号」与「数据源失败」。快照差分必须
     区分二者，否则一次瞬时故障会写空基线、次日把所有信号误报为新增。
     """
-    from ...config import PG_DSN
+    from ..config import PG_DSN
 
     if not PG_DSN:
         return False
@@ -524,8 +524,8 @@ def collect_signal_keys(
     date_from = (day - timedelta(days=days)).isoformat()
     date_to = day.isoformat()
 
-    from ...bsp_store import query_bsp
-    from ...pattern_store import query_patterns
+    from ..bsp_store import query_bsp
+    from ..pattern_store import query_patterns
 
     try:
         rows = _fetch_all(
@@ -562,25 +562,35 @@ def _split_pattern_key(sig_key: str) -> tuple[Optional[str], Optional[str]]:
 
 def _load_snapshot(
     cur, task_date: date, kinds: set[str]
-) -> tuple[Optional[date], dict[str, set[str]]]:
-    """取 task_date 之前最近一份（仅限 kinds）快照，返回 (日期, {kind: keys})。"""
-    cur.execute(
-        """SELECT MAX(task_date) FROM push_signal_snapshot
-           WHERE task_date < %s AND kind = ANY(%s)""",
-        (task_date, sorted(kinds)),
-    )
-    prev = cur.fetchone()[0]
-    if prev is None:
-        return None, {kind: set() for kind in kinds}
-    cur.execute(
-        """SELECT kind, sig_key FROM push_signal_snapshot
-           WHERE task_date = %s AND kind = ANY(%s)""",
-        (prev, sorted(kinds)),
-    )
+) -> tuple[dict[str, Optional[date]], dict[str, set[str]]]:
+    """按 kind 各取 task_date 之前最近一份快照。
+
+    不能对全部选中类取同一个 MAX(task_date)：某类某日采集失败时当日不写该类
+    快照（见 collect_signal_keys / diff_signals 的失败剔除），共用 MAX 会把这
+    个「缺类日」当成该类基线，次日把该类全部信号误报为「较昨日新增」。
+
+    返回 ``({kind: 基线日期或 None}, {kind: 键集合})``；某类从未写过快照时日期
+    为 None、集合为空。
+    """
+    baseline: dict[str, Optional[date]] = {}
     keys: dict[str, set[str]] = {kind: set() for kind in kinds}
-    for kind, sig_key in cur.fetchall():
-        keys.setdefault(kind, set()).add(sig_key)
-    return prev, keys
+    for kind in sorted(kinds):
+        cur.execute(
+            """SELECT MAX(task_date) FROM push_signal_snapshot
+               WHERE task_date < %s AND kind = %s""",
+            (task_date, kind),
+        )
+        prev = cur.fetchone()[0]
+        baseline[kind] = prev
+        if prev is None:
+            continue
+        cur.execute(
+            """SELECT sig_key FROM push_signal_snapshot
+               WHERE task_date = %s AND kind = %s""",
+            (prev, kind),
+        )
+        keys[kind] = {row[0] for row in cur.fetchall()}
+    return baseline, keys
 
 
 def diff_signals(
@@ -594,7 +604,7 @@ def diff_signals(
       - new_bsp：今日有、上一份快照没有的买卖点键
       - flipped_patterns：同一形态基键（去掉 outcome）在两份快照中 outcome
         不同；回退键（无 outcome）永不记为翻转
-      - has_baseline：是否存在上一份快照（首日 False）
+      - has_baseline：所有选中类是否都有各自最近一份基线（首日/某类首次 False）
 
     ``kinds`` 默认 ``{"bsp", "pattern"}``；只处理并写入选中的类。采集失败的数据源
     必须从 kinds 中剔除，否则空集会覆盖当日真实快照、污染次日差分。
@@ -613,8 +623,12 @@ def diff_signals(
     conn = _get_pg_conn()
     try:
         with conn.cursor() as cur:
-            prev_day, prev = _load_snapshot(cur, day, selected)
-            has_baseline = prev_day is not None
+            prev_days, prev = _load_snapshot(cur, day, selected)
+            # 每类各自与自己的最近有效基线比较；全部选中类都有基线才算有基线
+            # （首日/某类首次出现时仍标注「首次运行，无对比基线」）。
+            has_baseline = bool(selected) and all(
+                prev_days.get(kind) is not None for kind in selected
+            )
 
             # 今日快照：按选中的 kind 先删后写（未选中的类不动）
             for kind in sorted(selected):

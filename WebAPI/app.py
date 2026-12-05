@@ -137,12 +137,13 @@ async def _bsp_eod_loop() -> None:
     入口选择：服务内日终调度为主（与 _meta_sync_scheduler 同模式），CLI
     `python -m WebAPI.incremental_engine --eod` 为 cron 兜底，两入口共用同一实现。
     """
-    from .incremental_engine import run_eod_pipeline
+    from .incremental_engine import mark_eod_ok, run_eod_pipeline
 
     while True:
         await asyncio.sleep(_seconds_until(BSP_EOD_AT))
         try:
             result = await asyncio.to_thread(run_eod_pipeline)
+            mark_eod_ok()
             bsp_log.info("eod pipeline: scanned=%s updated=%s", result["scanned"], result["updated"])
         except asyncio.CancelledError:
             bsp_log.info("bsp eod loop cancelled")
@@ -224,9 +225,27 @@ async def _lifespan(app: FastAPI):
             bot = None
     else:
         wecom_log.info("企微长连接未启用 (WECOM_ENABLED=0)")
+    # 企微推送调度：与长连接共用总开关，但独立于 bot 自身的配置守卫
+    # （缺 BOT_ID/SECRET 也要按 WECOM_GROUP_WEBHOOK 发群推送）。
+    if WECOM_ENABLED:
+        try:
+            from .wecom import push_scheduler
+
+            await push_scheduler.start()
+        except Exception:
+            wecom_log.exception("企微推送调度启动失败，其余服务继续")
+    else:
+        wecom_log.info("企微推送调度未启用 (WECOM_ENABLED=0)")
     try:
         yield
     finally:
+        if WECOM_ENABLED:
+            try:
+                from .wecom import push_scheduler
+
+                await push_scheduler.stop()
+            except Exception:
+                wecom_log.exception("企微推送调度停止失败")
         if bot is not None:
             try:
                 await bot.stop()
