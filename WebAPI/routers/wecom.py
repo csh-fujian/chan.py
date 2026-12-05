@@ -137,8 +137,11 @@ def _read_interaction_logs(
                 continue
             if date and not str(record.get("ts") or "").startswith(date):
                 continue
-            if level and str(record.get("level") or "") != level:
-                continue
+            if level:
+                # 历史/第三方行可能没有 level 字段：按 info 处理；大小写不敏感
+                record_level = str(record.get("level") or "info").strip().lower()
+                if record_level != level.strip().lower():
+                    continue
             items.append(record)
 
     items = items[-limit:]

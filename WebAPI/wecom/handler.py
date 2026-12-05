@@ -328,10 +328,12 @@ def _log_message(
     tools: Optional[list] = None,
     tokens_in: Optional[int] = None,
     tokens_out: Optional[int] = None,
+    level: str = "info",
 ) -> None:
     """交互日志统一出口（绝不写消息正文，只写长度与元数据）。"""
     log_event(
         "message",
+        level=level,
         user_id=user_id,
         wecom_userid=frame.userid,
         req_id=frame.req_id,
@@ -626,13 +628,14 @@ async def _process(
 
     message = (result or {}).get("message") or {}
     route = (result or {}).get("route")
+    final_status = message.get("status") or "ok"
     _log_message(
         frame,
         user_id=user_id,
         session_id=session["id"],
         agent=message.get("agent") or getattr(route, "agent_key", None),
         intent=message.get("intent"),
-        status=message.get("status") or "ok",
+        status=final_status,
         started=started,
         text_len=len(text),
         confidence=message.get("confidence"),
@@ -640,6 +643,7 @@ async def _process(
         tools=message.get("tool_calls"),
         tokens_in=message.get("tokens_in"),
         tokens_out=message.get("tokens_out"),
+        level="error" if final_status == "error" else "info",
     )
 
 
@@ -691,6 +695,7 @@ async def handle_message(
         await _safe_reply(reply, ERROR_TEXT, frame.req_id)
         log_event(
             "message",
+            level="error",
             wecom_userid=frame.userid,
             req_id=frame.req_id,
             msg_type=frame.msg_type,

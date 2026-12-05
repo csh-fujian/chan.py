@@ -754,6 +754,55 @@ def test_logs(app, holder, admin_id) -> None:
     )
 
 
+def test_logs_real_event(app, holder, admin_id) -> None:
+    print("\n[8b] 真实 log_event 的 level 过滤")
+    holder["user"] = _admin(admin_id)
+    uid = 1_000_000_000 + (uuid.uuid4().int % 1_000_000_000)
+
+    # 真实写入路径：log_event 显式落 level（默认 info）
+    interaction_log.log_event("smoke_failure", level="error", user_id=uid)
+    interaction_log.log_event("smoke_success", user_id=uid)
+    # 历史行没有 level 字段：读取端按 info 处理
+    path = os.path.join(interaction_log._log_dir(), interaction_log.LOG_FILENAME)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "ts": "2031-01-01T00:00:00+08:00",
+                    "event": "legacy_missing_level",
+                    "user_id": uid,
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+
+    st, body = call(app, "GET", "/api/wecom/logs?user_id=%s&level=error" % uid)
+    items = (body or {}).get("items") or []
+    check(
+        "真实 error 记录可被过滤",
+        st == 200
+        and len(items) == 1
+        and items[0].get("event") == "smoke_failure"
+        and items[0].get("level") == "error",
+        str(items)[:300],
+    )
+
+    st, body = call(app, "GET", "/api/wecom/logs?user_id=%s&level=ERROR" % uid)
+    items = (body or {}).get("items") or []
+    check("level 大小写不敏感", st == 200 and len(items) == 1, str(items)[:200])
+
+    st, body = call(app, "GET", "/api/wecom/logs?user_id=%s&level=info" % uid)
+    items = (body or {}).get("items") or []
+    check(
+        "缺 level 按 info 处理",
+        st == 200
+        and len(items) == 2
+        and {i.get("event") for i in items} == {"smoke_success", "legacy_missing_level"},
+        str(items)[:300],
+    )
+
+
 def test_agent_ask(app, holder, ask_user_id, other_session_id) -> None:
     print("\n[9] POST /api/agent/ask（SSE）")
     holder["user"] = {
@@ -875,6 +924,7 @@ def main() -> int:
         )
         test_identities(app, holder, admin_id, target_user_id)
         test_logs(app, holder, admin_id)
+        test_logs_real_event(app, holder, admin_id)
         test_agent_ask(app, holder, ask_user_id, other_session["id"])
     except Exception as exc:
         import traceback

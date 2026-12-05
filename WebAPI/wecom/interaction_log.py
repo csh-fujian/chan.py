@@ -62,13 +62,18 @@ def _ensure_handler() -> None:
         log.propagate = False
 
 
-def log_event(event: str, **fields) -> None:
-    """写一条交互日志；任何失败只告警、不向调用方抛出。"""
+def log_event(event: str, level: str = "info", **fields) -> None:
+    """写一条交互日志；任何失败只告警、不向调用方抛出。
+
+    `level` 显式落进 JSON 行（默认 info，失败路径传 error），供后台
+    `/api/wecom/logs?level=` 过滤——否则该过滤器在真实日志上恒为空。
+    """
     try:
         _ensure_handler()
         record = {
             "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
             "event": event,
+            "level": level,
         }
         record.update(fields)
         log.info(json.dumps(record, ensure_ascii=False, default=str))
