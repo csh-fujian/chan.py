@@ -642,29 +642,208 @@ export interface ScreenerResult {
 }
 
 // ---------------------------------------------------------------------------
-// 预警
+// 信号中心（GET /api/signals 契约，Task 11）
 // ---------------------------------------------------------------------------
+
+/** 信号类别（适配器 kind） */
+export type SignalKind = 'bsp' | 'pattern' | 'strategy' | 'monitor'
+
+/** 信号台账状态 */
+export type SignalStatus = 'active' | 'invalidated' | 'closed'
+
+/** 信号方向 */
+export type SignalDirection = 'buy' | 'sell' | 'neutral'
+
+/**
+ * T+N 评估结果（signal_outcome 行）。
+ * 未到评估期或评估失败时数值/布尔字段可能为 null（status 说明原因）。
+ */
+export interface SignalOutcome {
+  signal_event_id: number
+  /** 评估周期（1/3/5/10） */
+  horizon: number
+  entry_date: string
+  entry_price: number | null
+  eval_date: string | null
+  /** 相对入场价的收益率（百分点，1.23 = +1.23%） */
+  return_pct: number | null
+  benchmark_code: string
+  benchmark_return_pct: number | null
+  /** 超额收益（百分点） */
+  excess_pct: number | null
+  direction_correct: boolean | null
+  max_favorable_pct: number | null
+  max_adverse_pct: number | null
+  hit_stop: boolean | null
+  hit_target: boolean | null
+  /** 先触发哪一个：stop / target */
+  first_hit: string | null
+  status: string
+}
+
+/** 信号台账行（GET /api/signals 分页项；后端不返回股票名称） */
+export interface SignalEvent {
+  id: number
+  kind: SignalKind | string
+  market: string
+  code: string
+  kl_type: string
+  type: string
+  direction: SignalDirection | string
+  time_key: string
+  dedup_key: string
+  /** 评级分（0~100；无评级为 null） */
+  grade_score: number | null
+  /** 信号私有字段（买卖点含 stop/target/entry_point/ladder，策略含 task_id 等） */
+  payload: Record<string, unknown>
+  source_ref: string
+  status: SignalStatus | string
+  backfilled: boolean
+  first_seen_at: number | null
+  last_seen_at: number | null
+  closed_at: number | null
+  /** 列表接口随行返回；详情接口返回全部周期 */
+  outcomes?: SignalOutcome[]
+}
+
+/** 信号统计行（GET /api/signals/stats，Task 13b 使用） */
+export interface SignalStatsRow {
+  /** 分组键（group_by 维度取值：type/kind/code/…） */
+  key: string
+  total: number
+  with_outcome: number
+  /** T+1 平均收益率（百分点） */
+  avg_return_pct: number | null
+  /** T+1 胜率（0~1） */
+  win_rate: number | null
+  /** T+1 平均超额（百分点） */
+  avg_excess_pct: number | null
+}
+
+/** 信号台账查询参数（page_size 后端上限 200） */
+export interface SignalQuery {
+  kind?: string
+  type?: string
+  code?: string
+  kl_type?: string
+  status?: string
+  date_from?: string
+  date_to?: string
+  min_score?: number
+  page?: number
+  page_size?: number
+}
+
+/** 信号台账分页响应（后端字段为 items，不使用通用 PageRes.list） */
+export interface SignalPageRes {
+  items: SignalEvent[]
+  total: number
+  page: number
+  page_size: number
+}
+
+// ---------------------------------------------------------------------------
+// 预警（GET/POST /api/alerts 契约，Task 8/11）
+// ---------------------------------------------------------------------------
+
+/** 预警规则类型（对齐 WebAPI/alerts/indicators.RULE_TYPES） */
+export type AlertRuleType =
+  | 'price_above'
+  | 'price_below'
+  | 'pct_change'
+  | 'volume_ratio'
+  | 'ma_cross'
+  | 'macd_cross'
+  | 'rsi_threshold'
+  | 'bsp_new'
+  | 'pattern_new'
+  | 'strategy_new'
+  | 'monitor_pnl'
+
+/** 规则参数（按 rule_type 取用；后端 params 为自由 JSON） */
+export interface AlertRuleParams {
+  /** price_above/price_below/pct_change/volume_ratio/rsi_threshold/monitor_pnl */
+  threshold?: number
+  /** ma_cross */
+  fast?: number
+  slow?: number
+  /** rsi_threshold */
+  period?: number
+  above?: boolean
+  /** bsp_new/pattern_new/strategy_new */
+  types?: string[]
+  min_score?: number
+  [key: string]: unknown
+}
+
+/** 预警规则（alert_rule 行；时间戳为 epoch 毫秒或 null） */
 export interface AlertRule {
   id: number
   name: string
+  owner_user_id: number | null
+  market: string
+  /** 单只股票代码（多代码时为首个，兼容字段） */
   code: string
+  /** 多股票代码列表（行情类规则至少 code/codes 之一非空） */
+  codes: string[]
   stock_name: string
-  condition: string
   kl_type: string
+  rule_type: AlertRuleType | string
+  params: AlertRuleParams
+  /** 展示用中文条件（后端由 rule_type/params 派生） */
+  condition: string
   enabled: boolean
+  cooldown_minutes: number
+  max_triggers_per_day: number
   trigger_count: number
-  created_at: number
+  last_triggered_at: number | null
+  created_at: number | null
 }
 
-export interface AlertNotification {
+/** 新建/更新规则请求体（owner_user_id 由后端强制/不可修改） */
+export interface AlertRulePayload {
+  name: string
+  market?: string
+  code?: string
+  codes?: string[]
+  kl_type?: string
+  rule_type: AlertRuleType | string
+  params?: AlertRuleParams
+  enabled?: boolean
+  cooldown_minutes?: number
+  max_triggers_per_day?: number
+}
+
+/** 规则触发明细（GET /api/alerts/rules/{id}/triggers） */
+export interface AlertTrigger {
   id: number
   rule_id: number
-  rule_name: string
   code: string
-  stock_name: string
+  triggered_at: number | null
+  snapshot: Record<string, unknown>
   message: string
-  triggered_at: number
-  read: boolean
+  dedup_key: string
+}
+
+/** 站内通知（GET /api/alerts/notifications；read_at=null 表示未读） */
+export interface AlertNotification {
+  id: number
+  user_id: number
+  event_type: string
+  title: string
+  /** Markdown 正文，前端按纯文本展示 */
+  body: string
+  ref_type: string | null
+  ref_id: number | null
+  read_at: number | null
+  created_at: number | null
+}
+
+/** 规则试算结果（POST /api/alerts/rules/{id}/test） */
+export interface AlertTestResult {
+  triggered: boolean
+  reason: string
+  quote: Record<string, unknown> | null
 }
 
 // ---------------------------------------------------------------------------
