@@ -373,6 +373,40 @@ def list_role_users(role_id: int) -> list[dict]:
         conn.close()
 
 
+# ---- 通知接收者解析（notify 路由 min_role，viewer < trader < admin） ----
+
+# 角色等级；is_admin=TRUE 的角色一律按最高级处理（不依赖 code 恰为 admin）。
+_ROLE_RANK = {"viewer": 1, "trader": 2, "admin": 3}
+
+
+def list_user_ids_with_min_role(min_role: str) -> list[int]:
+    """角色不低于 min_role 的启用用户 id（升序）；未知角色按 viewer 处理。
+
+    升级判定：``role.is_admin`` 为真 → 3；否则按 ``role.code`` 查表，
+    查不到视为 0（自定义角色不参与广播，除非 is_admin）。停用用户不返回。
+    """
+    rank = _ROLE_RANK.get((min_role or "viewer").strip().lower(), 1)
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT u.id, r.code, r.is_admin
+                   FROM app_user u JOIN role r ON u.role_id = r.id
+                   WHERE u.enabled = TRUE
+                   ORDER BY u.id"""
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    result: list[int] = []
+    for user_id, role_code, is_admin in rows:
+        level = 3 if is_admin else _ROLE_RANK.get((role_code or "").strip().lower(), 0)
+        if level >= rank:
+            result.append(user_id)
+    return result
+
+
 # ---- 角色-用户绑定（design D2 PUT /roles/{id}/users，覆盖式单角色语义） ----
 
 def bind_role_users(role_id: int, user_ids: list[int]) -> None:

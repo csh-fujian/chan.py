@@ -465,3 +465,49 @@ CREATE TABLE IF NOT EXISTS task_run (
 );
 CREATE INDEX IF NOT EXISTS idx_task_run_kind_started
     ON task_run (kind, started_at DESC);
+
+
+-- 2026-12-06 notify：通知路由与投递日志（Task 5；与
+-- WebAPI/notify/route_store.py 的惰性 DDL 等价）
+CREATE TABLE IF NOT EXISTS notify_route (
+    event_type VARCHAR PRIMARY KEY,
+    channels   JSONB NOT NULL DEFAULT '[]',
+    min_role   VARCHAR NOT NULL DEFAULT 'viewer',
+    enabled    BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS notify_delivery (
+    id         SERIAL PRIMARY KEY,
+    event_type VARCHAR,
+    event_key  VARCHAR,
+    task_id    INT,
+    channel    VARCHAR,
+    target     VARCHAR,
+    status     VARCHAR,
+    attempts   INT DEFAULT 1,
+    error      TEXT,
+    latency_ms INT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notify_delivery_created
+    ON notify_delivery (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_notify_delivery_channel_status
+    ON notify_delivery (channel, status);
+
+INSERT INTO notify_route (event_type, channels, min_role, enabled)
+SELECT v.event_type, v.channels, v.min_role, TRUE
+FROM (VALUES
+    ('signal.new_bsp', '["in_app"]'::jsonb, 'viewer'),
+    ('signal.new_pattern', '["in_app"]'::jsonb, 'viewer'),
+    ('signal.new_strategy', '["in_app"]'::jsonb, 'viewer'),
+    ('alert.triggered', '["in_app", "wecom_bot"]'::jsonb, 'viewer'),
+    ('task.failed', '["in_app"]'::jsonb, 'trader'),
+    ('review.daily', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('system.data_source_down', '["in_app", "wecom_webhook"]'::jsonb, 'viewer')
+) AS v(event_type, channels, min_role)
+WHERE NOT EXISTS (
+    SELECT 1 FROM notify_route r WHERE r.event_type = v.event_type
+);

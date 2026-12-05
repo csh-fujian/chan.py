@@ -1,0 +1,133 @@
+"""notify_route / notify_delivery 的 PG 契约（schema 隔离由 pg_conn/use_pg 负责）。"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from tests.conftest import use_pg
+from WebAPI.notify import route_store
+
+TEST_PG_DSN = os.environ.get("TEST_PG_DSN")
+
+pytestmark = pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
+
+
+def test_ensure_tables_seeds_default_routes_idempotently(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+    route_store.ensure_tables()
+    route_store.ensure_tables()  # 幂等：不重复插入
+
+    routes = {r["event_type"]: r for r in route_store.list_routes()}
+
+    assert set(routes) == set(route_store.EVENT_TYPES)
+    assert routes["signal.new_bsp"]["channels"] == ["in_app"]
+    assert routes["signal.new_pattern"]["channels"] == ["in_app"]
+    assert routes["signal.new_strategy"]["channels"] == ["in_app"]
+    assert routes["alert.triggered"]["channels"] == ["in_app", "wecom_bot"]
+    assert routes["task.failed"]["channels"] == ["in_app"]
+    assert routes["task.failed"]["min_role"] == "trader"
+    assert routes["review.daily"]["channels"] == ["in_app", "wecom_webhook"]
+    assert routes["system.data_source_down"]["channels"] == [
+        "in_app",
+        "wecom_webhook",
+    ]
+    assert all(r["enabled"] for r in routes.values())
+    assert isinstance(routes["alert.triggered"]["created_at"], int)
+
+
+def test_upsert_route_updates_existing_and_inserts_new(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+    route_store.ensure_tables()
+
+    updated = route_store.upsert_route("alert.triggered", ["in_app"], "trader", False)
+    assert updated["channels"] == ["in_app"]
+    assert updated["min_role"] == "trader"
+    assert updated["enabled"] is False
+    assert route_store.get_route("alert.triggered")["enabled"] is False
+
+    created = route_store.upsert_route("custom.event", ["email"], "admin", True)
+    assert created["event_type"] == "custom.event"
+    assert route_store.get_route("custom.event")["channels"] == ["email"]
+
+
+def test_upsert_route_rejects_unknown_min_role(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+
+    with pytest.raises(ValueError, match="min_role"):
+        route_store.upsert_route("task.failed", ["in_app"], "root", True)
+
+
+def test_get_route_falls_back_to_seed_defaults(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+    route_store.ensure_tables()
+
+    with pg_conn.cursor() as cur:
+        cur.execute("DELETE FROM notify_route WHERE event_type = 'task.failed'")
+
+    fallback = route_store.get_route("task.failed")
+    assert fallback["channels"] == ["in_app"]
+    assert fallback["min_role"] == "trader"
+    assert fallback["enabled"] is True
+
+    unknown = route_store.get_route("unknown.event")
+    assert unknown["enabled"] is False
+    assert unknown["channels"] == []
+
+
+def test_record_delivery_and_list_deliveries(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+
+    first = route_store.record_delivery(
+        event_type="task.failed",
+        event_key="eod:2026-12-05",
+        task_id=3,
+        channel="in_app",
+        target="5",
+        status="ok",
+        error=None,
+        latency_ms=12,
+    )
+    route_store.record_delivery(
+        event_type="task.failed",
+        event_key="eod:2026-12-05",
+        task_id=3,
+        channel="email",
+        target="",
+        status="failed",
+        error="smtp failed",
+        latency_ms=7,
+    )
+
+    assert isinstance(first["id"], int)
+    assert isinstance(first["created_at"], int)
+    assert first["event_key"] == "eod:2026-12-05"
+    assert first["attempts"] == 1
+
+    assert [r["channel"] for r in route_store.list_deliveries(channel="in_app")] == [
+        "in_app"
+    ]
+    assert [
+        r["channel"] for r in route_store.list_deliveries(status="failed")
+    ] == ["email"]
+    newest = route_store.list_deliveries(limit=1)
+    assert [r["channel"] for r in newest] == ["email"]
+    assert route_store.list_deliveries(limit=0) == []
+
+
+def test_no_pg_degrades_to_memory_results(monkeypatch):
+    monkeypatch.setattr(route_store, "_get_pg_conn", lambda: None)
+
+    record = route_store.record_delivery(
+        event_type="task.failed",
+        channel="in_app",
+        target="5",
+        status="ok",
+    )
+
+    assert record["id"] is None
+    assert record["status"] == "ok"
+    assert route_store.list_routes() == []
+    assert route_store.list_deliveries() == []
+    assert route_store.get_route("task.failed")["channels"] == ["in_app"]
