@@ -4,11 +4,13 @@
 import logging
 
 from ... import monitor_store, watchlist_store
+from ...meta_sync import normalize_code
 
 log = logging.getLogger("agents.tools.monitor")
 
 _ERROR_TEXT = "数据暂时取不到，请稍后再试。"
 _PERMISSION_TEXT = "这个操作需要交易员权限，请联系管理员。"
+_INVALID_CODE_TEXT = "请提供 6 位股票代码（如 000001 / sh.600000）。"
 _DEFAULT_FOLDER_NAME = "默认自选"
 _SHOW_LIMIT = 50
 
@@ -19,14 +21,6 @@ _ROLE_RANK = {"viewer": 0, "trader": 1, "admin": 2}
 def _has_trader(user_role: str) -> bool:
     """是否满足交易员权限（trader/admin）。"""
     return _ROLE_RANK.get((user_role or "").strip().lower(), 0) >= _ROLE_RANK["trader"]
-
-
-def _normalize_code(code: str) -> str:
-    """6 位纯数字代码补市场前缀（6→sh，其余→sz）；其他形态原样返回。"""
-    text = (code or "").strip()
-    if len(text) == 6 and text.isdigit():
-        return ("sh." if text.startswith("6") else "sz.") + text
-    return text
 
 
 def list_watchlist() -> str:
@@ -76,9 +70,9 @@ def add_watchlist(code: str, user_role: str) -> str:
     try:
         if not _has_trader(user_role):
             return _PERMISSION_TEXT
-        normalized = _normalize_code(code)
+        normalized = normalize_code(code)
         if not normalized:
-            return "请提供要加入自选的股票代码。"
+            return _INVALID_CODE_TEXT
         folders = watchlist_store.list_folders() or []
         folder = folders[0] if folders else watchlist_store.create_folder(_DEFAULT_FOLDER_NAME)
         folder_name = folder.get("name") or _DEFAULT_FOLDER_NAME
@@ -96,9 +90,9 @@ def remove_watchlist(code: str, user_role: str) -> str:
     try:
         if not _has_trader(user_role):
             return _PERMISSION_TEXT
-        normalized = _normalize_code(code)
+        normalized = normalize_code(code)
         if not normalized:
-            return "请提供要移出自选的股票代码。"
+            return _INVALID_CODE_TEXT
         folders = watchlist_store.list_folders() or []
         if not folders:
             return "系统共享的自选列表为空，没有可移出的股票。"

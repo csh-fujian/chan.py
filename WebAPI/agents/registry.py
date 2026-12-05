@@ -155,7 +155,14 @@ AGENTS: dict[str, AgentSpec] = {
         key="monitor",
         name="监控与自选",
         default_prompt=_MONITOR_PROMPT,
-        tools=["list_watchlist", "list_monitoring", "add_watchlist", "remove_watchlist"],
+        # search_stock 放在写操作之前：名称需先解析为 6 位代码，再 add/remove
+        tools=[
+            "search_stock",
+            "list_watchlist",
+            "list_monitoring",
+            "add_watchlist",
+            "remove_watchlist",
+        ],
         min_role="viewer",
     ),
     "helper": AgentSpec(

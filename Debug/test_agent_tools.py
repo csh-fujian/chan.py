@@ -148,7 +148,13 @@ def test_registry_agents() -> None:
     )
     check(
         registry.AGENTS["monitor"].tools
-        == ["list_watchlist", "list_monitoring", "add_watchlist", "remove_watchlist"],
+        == [
+            "search_stock",
+            "list_watchlist",
+            "list_monitoring",
+            "add_watchlist",
+            "remove_watchlist",
+        ],
         "monitor 工具白名单不符",
     )
     check(registry.AGENTS["helper"].tools == ["get_help"], "helper 工具白名单不符")
@@ -561,6 +567,57 @@ def test_watchlist_write_roles() -> None:
     check(isinstance(out2, str) and "取不到" in out2, f"自选读取异常应返回错误文案: {out2!r}")
 
 
+def test_watchlist_code_normalization() -> None:
+    """写路径复用 meta_sync.normalize_code：6→sh、0/3→sz、4/8/9→bj；无法归一回中文提示且不写库。"""
+    state = {"added": [], "removed": [], "folders": 0}
+
+    def _folders():
+        state["folders"] += 1
+        return [{"id": 7, "name": "默认自选", "codes": []}]
+
+    def _add(folder_id, code):
+        state["added"].append((folder_id, code))
+        return True
+
+    def _remove(folder_id, code):
+        state["removed"].append((folder_id, code))
+        return True
+
+    with patch(watchlist_store, "list_folders", _folders), patch(
+        watchlist_store, "add_stock", _add
+    ), patch(watchlist_store, "remove_stock", _remove):
+        # 裸 6 位与异构格式统一落到权威归一格式
+        monitor.add_watchlist("000001", "trader")
+        monitor.add_watchlist("600000", "trader")
+        monitor.add_watchlist("830799", "trader")
+        monitor.add_watchlist("SH600000", "trader")
+        monitor.add_watchlist("000001.SZ", "trader")
+        check(
+            state["added"]
+            == [
+                (7, "sz.000001"),
+                (7, "sh.600000"),
+                (7, "bj.830799"),
+                (7, "sh.600000"),
+                (7, "sz.000001"),
+            ],
+            f"市场前缀归一不符: {state['added']}",
+        )
+
+        # 名称无法归一：返回中文提示，不读文件夹、不写库
+        before = len(state["added"])
+        out = monitor.add_watchlist("平安银行", "trader")
+        check("6 位" in out and "000001" in out, f"无法归一应提示 6 位代码: {out!r}")
+        check(len(state["added"]) == before, f"无法归一不应写入: {state['added']}")
+        check(state["folders"] == 5, f"无法归一不应读取文件夹: {state['folders']}")
+
+        # remove 同口径
+        out = monitor.remove_watchlist("平安银行", "trader")
+        check("6 位" in out, f"删自选无法归一应提示: {out!r}")
+        check(state["removed"] == [], f"无法归一不应移出: {state['removed']}")
+        check(state["folders"] == 5, "删自选无法归一不应读取文件夹")
+
+
 # ---------------------------------------------------------------------------
 # 帮助
 # ---------------------------------------------------------------------------
@@ -587,6 +644,7 @@ TESTS = [
     ("query_recent_patterns 摘要", test_query_recent_patterns),
     ("自选/监控列表", test_list_watchlist_and_monitoring),
     ("自选写操作角色校验", test_watchlist_write_roles),
+    ("自选代码归一（meta_sync.normalize_code）", test_watchlist_code_normalization),
     ("get_help 帮助文案", test_get_help),
 ]
 
