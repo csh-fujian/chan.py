@@ -318,7 +318,7 @@
             <template #default="{ row }">
               <div class="limit-cell">
                 <el-checkbox
-                  :model-value="row.per_minute === null"
+                  :model-value="row.unlimited.per_minute"
                   @change="(v: boolean | string | number) => setUnlimited(row, 'per_minute', Boolean(v))"
                 >
                   不限
@@ -330,7 +330,7 @@
                   :precision="0"
                   controls-position="right"
                   size="small"
-                  :disabled="row.per_minute === null"
+                  :disabled="row.unlimited.per_minute"
                   class="limit-input"
                   @update:model-value="(v: number | undefined) => updateLimit(row, 'per_minute', v)"
                 />
@@ -341,7 +341,7 @@
             <template #default="{ row }">
               <div class="limit-cell">
                 <el-checkbox
-                  :model-value="row.per_day === null"
+                  :model-value="row.unlimited.per_day"
                   @change="(v: boolean | string | number) => setUnlimited(row, 'per_day', Boolean(v))"
                 >
                   不限
@@ -353,7 +353,7 @@
                   :precision="0"
                   controls-position="right"
                   size="small"
-                  :disabled="row.per_day === null"
+                  :disabled="row.unlimited.per_day"
                   class="limit-input"
                   @update:model-value="(v: number | undefined) => updateLimit(row, 'per_day', v)"
                 />
@@ -364,7 +364,7 @@
             <template #default="{ row }">
               <div class="limit-cell">
                 <el-checkbox
-                  :model-value="row.llm_timeout === null"
+                  :model-value="row.unlimited.llm_timeout"
                   @change="(v: boolean | string | number) => setUnlimited(row, 'llm_timeout', Boolean(v))"
                 >
                   不限
@@ -376,7 +376,7 @@
                   :precision="0"
                   controls-position="right"
                   size="small"
-                  :disabled="row.llm_timeout === null"
+                  :disabled="row.unlimited.llm_timeout"
                   class="limit-input"
                   @update:model-value="(v: number | undefined) => updateLimit(row, 'llm_timeout', v)"
                 />
@@ -857,10 +857,20 @@ const pushRules: FormRules = {
   key: [{ required: true, message: '请输入任务 key', trigger: 'blur' }],
   name: [{ required: true, message: '请输入任务名称', trigger: 'blur' }],
   time: [
-    { required: true, message: '请输入推送时点', trigger: 'blur' },
     {
-      pattern: /^([01]\d|2[0-3]):[0-5]\d$/,
-      message: '时点需为 HH:MM（00:00–23:59）',
+      // 先 trim 再校验，避免纯空白绕过 required、后端返回不可读的 422 数组
+      validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
+        const v = String(value ?? '').trim()
+        if (!v) {
+          callback(new Error('请输入推送时点'))
+          return
+        }
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {
+          callback(new Error('时点需为 HH:MM（00:00–23:59）'))
+          return
+        }
+        callback()
+      },
       trigger: 'blur',
     },
   ],
@@ -1044,6 +1054,9 @@ async function loadIdentities() {
 async function loadSessions() {
   sessionsLoading.value = true
   selectedSessionId.value = null
+  // 使在途的消息请求失效，避免切换用户后旧响应回填
+  messagesReqId += 1
+  messagesLoading.value = false
   messages.value = []
   try {
     sessions.value = await wecomApi.getSessions({
@@ -1057,17 +1070,23 @@ async function loadSessions() {
   }
 }
 
+// 消息请求代数：快速切换会话时只接受最后一次请求的响应
+let messagesReqId = 0
+
 async function onSessionSelect(row: WecomSession | null) {
   if (!row) return
+  const reqId = ++messagesReqId
   selectedSessionId.value = row.id
   messages.value = []
   messagesLoading.value = true
   try {
-    messages.value = await wecomApi.getSessionMessages(row.id)
+    const data = await wecomApi.getSessionMessages(row.id)
+    if (reqId !== messagesReqId) return
+    messages.value = data
   } catch {
     // handled
   } finally {
-    messagesLoading.value = false
+    if (reqId === messagesReqId) messagesLoading.value = false
   }
 }
 
@@ -1080,12 +1099,22 @@ type LimitField = 'per_minute' | 'per_day' | 'llm_timeout'
 interface LimitRow extends WecomRoleLimit {
   role: RoleKey
   label: string
+  /** 「不限」勾选态独立于值：null 值 + 未勾选 = 待填写（不静默回填默认值） */
+  unlimited: Record<LimitField, boolean>
 }
 
+const LIMIT_FIELDS: LimitField[] = ['per_minute', 'per_day', 'llm_timeout']
+const LIMIT_FIELD_LABELS: Record<LimitField, string> = {
+  per_minute: '每分钟上限',
+  per_day: '每日上限',
+  llm_timeout: 'LLM 超时',
+}
+
+// 与后端 WebAPI/wecom/settings.py::DEFAULTS 对齐（admin 的 per_minute/per_day 默认即为 null）
 const ROLE_DEFAULTS: Record<RoleKey, Required<WecomRoleLimit>> = {
   viewer: { per_minute: 6, per_day: 200, llm_timeout: 90 },
   trader: { per_minute: 12, per_day: 500, llm_timeout: 120 },
-  admin: { per_minute: 30, per_day: 1000, llm_timeout: 180 },
+  admin: { per_minute: null, per_day: null, llm_timeout: 180 },
 }
 
 const settingsForm = reactive({
@@ -1095,10 +1124,24 @@ const settingsForm = reactive({
   max_history_turns: 8,
 })
 
+function makeLimitRow(role: RoleKey, label: string): LimitRow {
+  const d = ROLE_DEFAULTS[role]
+  return {
+    role,
+    label,
+    ...d,
+    unlimited: {
+      per_minute: d.per_minute == null,
+      per_day: d.per_day == null,
+      llm_timeout: d.llm_timeout == null,
+    },
+  }
+}
+
 const limitRows = reactive<LimitRow[]>([
-  { role: 'viewer', label: 'viewer（普通用户）', ...ROLE_DEFAULTS.viewer },
-  { role: 'trader', label: 'trader（交易员）', ...ROLE_DEFAULTS.trader },
-  { role: 'admin', label: 'admin（管理员）', ...ROLE_DEFAULTS.admin },
+  makeLimitRow('viewer', 'viewer（普通用户）'),
+  makeLimitRow('trader', 'trader（交易员）'),
+  makeLimitRow('admin', 'admin（管理员）'),
 ])
 
 const settingsLoading = ref(false)
@@ -1110,7 +1153,13 @@ function updateLimit(row: LimitRow, field: LimitField, v: number | undefined) {
 }
 
 function setUnlimited(row: LimitRow, field: LimitField, unlimited: boolean) {
-  row[field] = unlimited ? null : ROLE_DEFAULTS[row.role][field]
+  row.unlimited[field] = unlimited
+  if (unlimited) {
+    row[field] = null
+  } else {
+    // 取消「不限」：仅用后端默认值回填；后端默认本身为 null 时保持空白，要求用户填写
+    row[field] = ROLE_DEFAULTS[row.role][field]
+  }
 }
 
 async function loadSettings() {
@@ -1135,7 +1184,14 @@ async function loadSettings() {
       return { per_minute: val('per_minute'), per_day: val('per_day'), llm_timeout: val('llm_timeout') }
     }
     for (const row of limitRows) {
-      Object.assign(row, pick(`limit.${row.role}`))
+      const limit = pick(`limit.${row.role}`)
+      Object.assign(row, limit)
+      // null 值即「不限」；但管理员默认值本就是 null，勾选态据实回填
+      row.unlimited = {
+        per_minute: limit.per_minute == null,
+        per_day: limit.per_day == null,
+        llm_timeout: limit.llm_timeout == null,
+      }
     }
   } catch (e) {
     settingsError.value = errDetail(e, '获取设置失败')
@@ -1145,13 +1201,27 @@ async function loadSettings() {
 }
 
 async function onSaveSettings() {
-  settingsSaving.value = true
   settingsError.value = ''
+  // 未勾选「不限」却留空 = 用户还没填，阻止静默写 null
+  const missing: string[] = []
+  for (const row of limitRows) {
+    for (const field of LIMIT_FIELDS) {
+      if (!row.unlimited[field] && row[field] == null) {
+        missing.push(`${row.label} · ${LIMIT_FIELD_LABELS[field]}`)
+      }
+    }
+  }
+  if (missing.length > 0) {
+    settingsError.value = `请填数值或勾选「不限」：${missing.join('、')}`
+    return
+  }
+
+  settingsSaving.value = true
   try {
     const limitOf = (row: LimitRow): WecomRoleLimit => ({
-      per_minute: row.per_minute,
-      per_day: row.per_day,
-      llm_timeout: row.llm_timeout,
+      per_minute: row.unlimited.per_minute ? null : row.per_minute,
+      per_day: row.unlimited.per_day ? null : row.per_day,
+      llm_timeout: row.unlimited.llm_timeout ? null : row.llm_timeout,
     })
     const payload = {
       default_role: settingsForm.default_role,
@@ -1189,7 +1259,19 @@ const bindForm = reactive<{ wecom_userid: string; user_id: number | null; displa
 })
 
 const bindRules: FormRules = {
-  wecom_userid: [{ required: true, message: '请输入企微 userid', trigger: 'blur' }],
+  wecom_userid: [
+    {
+      // 纯空白不允许提交（后端返回校验数组时前端提示不可读）
+      validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
+        if (!String(value ?? '').trim()) {
+          callback(new Error('请输入企微 userid'))
+          return
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
   user_id: [{ required: true, message: '请选择绑定用户', trigger: 'change' }],
 }
 
