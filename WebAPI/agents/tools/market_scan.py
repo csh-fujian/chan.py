@@ -69,20 +69,19 @@ def query_recent_bsp(
         return _ERROR_TEXT
 
 
-def query_recent_patterns(days: int = 5, predict: str = "any") -> str:
+def query_recent_patterns(days: int = 5, direction: str = "") -> str:
     """查询近 N 日形态信号，输出前 20 条摘要。
 
-    `predict` 为预测方向：buy/sell 映射到 `pattern_store.query_patterns(direction=...)`，
-    其余值（含默认 any）不加方向过滤。当前 pattern_signal 表没有独立的预测结果列，
-    方向即最接近的可用筛选维度。
+    `direction` 直传 `pattern_store.query_patterns(direction=...)`：buy / sell /
+    空串（全部）。预测信息只在行内 `detail.predict` 为 dict 时追加展示
+    （基线 pattern_signal 无预测列，不假设该键存在）。
     """
     try:
         date_from = _date_from(days)
-        predict_text = (predict or "any").strip().lower()
-        direction = predict_text if predict_text in ("buy", "sell") else ""
+        direction_text = (direction or "").strip().lower()
         result = pattern_store.query_patterns(
             date_from=date_from,
-            direction=direction,
+            direction=direction_text,
             page_size=_PAGE_SIZE,
         )
         items = (result or {}).get("items") or []
@@ -95,14 +94,22 @@ def query_recent_patterns(days: int = 5, predict: str = "any") -> str:
             name = detail.get("name") or ""
             score = it.get("score")
             score_text = str(score) if score is not None else "未评分"
-            direction_text = "看多" if it.get("direction") == "buy" else "看空"
+            direction_label = "看多" if it.get("direction") == "buy" else "看空"
             state = "失效" if it.get("invalid") else "有效"
-            lines.append(
+            line = (
                 f"{i}. {it.get('code', '')} {name} {it.get('pattern_date', '')} "
-                f"{it.get('pattern_type', '')} 方向={direction_text} "
+                f"{it.get('pattern_type', '')} 方向={direction_label} "
                 f"分数={score_text} {state}"
             )
+            # 预测结论仅为可选展示：基线数据可能完全没有 detail.predict
+            prediction = detail.get("predict")
+            if isinstance(prediction, dict):
+                prediction_text = (
+                    prediction.get("state") or prediction.get("outcome") or "有"
+                )
+                line += f" 预测:{prediction_text}"
+            lines.append(line)
         return "\n".join(lines)
     except Exception:
-        log.exception("query_recent_patterns 失败: days=%r predict=%r", days, predict)
+        log.exception("query_recent_patterns 失败: days=%r direction=%r", days, direction)
         return _ERROR_TEXT

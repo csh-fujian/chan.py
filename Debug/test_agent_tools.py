@@ -176,6 +176,13 @@ def test_registry_agents() -> None:
         == {"monitor.add_watchlist": "trader", "monitor.remove_watchlist": "trader"},
         "TOOL_MIN_ROLE 不符",
     )
+    pattern_props = registry.TOOL_SPECS["query_recent_patterns"]["function"]["parameters"][
+        "properties"
+    ]
+    check(
+        set(pattern_props) == {"days", "direction"},
+        f"形态工具 Schema 应为 days/direction: {set(pattern_props)}",
+    )
     # 裁决：Schema 只暴露业务参数，user_role 由 runner 注入
     for name, spec in registry.TOOL_SPECS.items():
         props = spec["function"]["parameters"].get("properties", {})
@@ -363,7 +370,7 @@ def test_query_recent_bsp() -> None:
 
 
 def test_query_recent_patterns() -> None:
-    """形态摘要：predict → direction 映射，日期窗口，摘要字段。"""
+    """形态摘要：direction 直传；预测信息仅在 detail.predict 为 dict 时追加。"""
     items = [
         {
             "code": "sz.000001",
@@ -372,29 +379,53 @@ def test_query_recent_patterns() -> None:
             "score": 72,
             "direction": "buy",
             "invalid": False,
-            "detail": {"name": "平安银行"},
-        }
+            "detail": {
+                "name": "平安银行",
+                "predict": {"state": "pending", "outcome": "up"},
+            },
+        },
+        {
+            "code": "sh.600000",
+            "pattern_type": "top_divergence",
+            "pattern_date": "2026-12-02",
+            "score": 60,
+            "direction": "sell",
+            "invalid": True,
+            "detail": {"name": "浦发银行"},
+        },
     ]
     captured: list[dict] = []
 
     def _fake_query(**kwargs):
         captured.append(kwargs)
-        return {"items": items, "total": 1}
+        return {"items": items, "total": len(items)}
 
     with patch(pattern_store, "query_patterns", _fake_query):
-        out = market_scan.query_recent_patterns(days=5, predict="buy")
+        out = market_scan.query_recent_patterns(days=5, direction="buy")
 
     kw = captured[0]
-    check(kw.get("direction") == "buy", f"predict=buy 应映射 direction=buy: {kw}")
+    check(kw.get("direction") == "buy", f"direction 应直传: {kw}")
     check(kw.get("date_from"), "应传 date_from")
     check(kw.get("page_size") == 50, "page_size 应为 50")
     check("平安银行" in out and "bottom_divergence" in out, f"摘要字段缺失: {out!r}")
     check("72" in out and "有效" in out, f"分数/有效性缺失: {out!r}")
+    # 第一行 detail.predict 存在 → 追加预测；第二行缺失 → 不追加
+    check("预测:pending" in out, f"存在 detail.predict 时应追加预测信息: {out!r}")
+    check(out.count("预测:") == 1, f"无 predict 的行不应追加预测信息: {out!r}")
 
     captured.clear()
     with patch(pattern_store, "query_patterns", _fake_query):
         market_scan.query_recent_patterns()
-    check(captured[0].get("direction") == "", "predict=any 不应加方向过滤")
+    check(captured[0].get("direction") == "", "默认 direction 为空串（全部）")
+
+    # pred 为 dict 但无 state/outcome → 退化为「有」；非 dict → 不追加
+    items[0]["detail"]["predict"] = {"score": 0.8}
+    items[1]["detail"]["predict"] = "up"
+    captured.clear()
+    with patch(pattern_store, "query_patterns", _fake_query):
+        out = market_scan.query_recent_patterns()
+    check("预测:有" in out, f"dict 无 state/outcome 时应显示「有」: {out!r}")
+    check(out.count("预测:") == 1, f"非 dict 的 predict 不应追加: {out!r}")
 
     def _boom(**kwargs):
         raise RuntimeError("pg down")

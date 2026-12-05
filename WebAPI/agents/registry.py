@@ -63,7 +63,7 @@ _MARKET_PROMPT = """# Role: 全市场信号扫描助手
 
 ## 工作步骤
 1. 用 query_recent_bsp 查近期买卖点：可按类型（如 2B/3S）、方向与最低分数过滤。
-2. 用 query_recent_patterns 查近期形态信号：predict 可选 any / buy / sell。
+2. 用 query_recent_patterns 查近期形态信号：direction 可选 buy / sell / 空串（全部）；预测字段仅在数据源提供时展示，不要假设一定有预测结果。
 3. 汇总时按信号日期（K 线日期）排序说明，并明确指出「按信号日期统计」。
 
 ## 分析规范
@@ -251,10 +251,9 @@ TOOL_SPECS: dict[str, dict] = {
                 "type": "object",
                 "properties": {
                     "days": {"type": "integer", "description": "回看天数，默认 5"},
-                    "predict": {
+                    "direction": {
                         "type": "string",
-                        "enum": ["any", "buy", "sell"],
-                        "description": "预测方向：any 全部、buy 看多、sell 看空",
+                        "description": "方向：buy / sell；空串表示买卖都包含",
                     },
                 },
                 "required": [],
