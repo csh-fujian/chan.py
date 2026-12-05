@@ -10,13 +10,19 @@
     2. 当日已 ok → skipped: already_sent（优先于补发窗口）
     3. 时点未到 → skipped: not_due（不落库，避免每次启动刷 skipped 行）
     4. 补发边界：收盘 59/60 分钟补发、61 分钟错过；开盘 15 分钟补发、16 分钟错过
-    5. wait_for_eod：日终水位未到今日 → waiting；mark_eod_ok(今天) 后发送；
-       超过「时点 +2 小时」不再等，照常发送（渲染器自带注记）
-    6. 发送失败 → status=error，不抛出，push_log 落 error 行
+    5. wait_for_eod：marker 昨日 + 水位昨日 → waiting；marker 丢失但水位到今日
+       （重启）→ 发送；marker 今日（主判据）→ 即使个股滞后也发送；超过
+       「时点 +2 小时」不再等，照常发送（渲染器自带注记）
+    5b. 停牌股（水位早）不拖住收盘：市场级取 max（任一抽样个股今日有日线即可）
+    6. 发送失败 → status=error，不抛出，push_log 落 error 行；already_ok_today
+       瞬时故障按「未发」处理、仍尝试发送
     7. 渲染器 skip_reason → status=skipped 且 detail 原样保留
+    7c. 发送前二次复核：渲染后命中当日 ok → skipped: already_sent，零 HTTP
+    7d. 未配置 WECOM_GROUP_WEBHOOK → skipped: webhook not configured（非 error）
     8. 按类快照基线（真实 PG）：day1 bsp 采集失败只写 pattern，day2 bsp 成功时
        bsp 仍与更早的有效 bsp 基线差分，不把旧信号全报为「新增」
     9. 交易日历不可用（None）→ 工作日按交易日处理，warning 只记一次
+    10. incremental_engine 日终标记；11. push_store.mark_task_run 落库
 
 全程不启动真实循环、不 sleep、不发网络请求（渲染/发送/日志/日历均打桩）。
 PG 用例只清理自己写入的远日快照行。
@@ -106,6 +112,18 @@ def _boom(*a, **k):
     raise AssertionError("不应走到发送层")
 
 
+def _mark_collector(sink):
+    def fake_mark(task_id, status):
+        sink.append((task_id, status))
+        return True
+
+    return fake_mark
+
+
+def _no_already(tid, d=None):
+    return False
+
+
 def _run(task, now, *, trading=True, already=False, logs=None, execs=None):
     """在受控环境下执行 run_due_task。"""
     logs = logs if logs is not None else []
@@ -189,7 +207,7 @@ def test_wait_for_eod_then_send_after_mark():
     yesterday = today - timedelta(days=1)
     try:
         push_scheduler._WAITING.clear()
-        # 昨日已跑过日终；K 线水位也已到昨日 → 等待
+        # 1) marker 昨日 + 水位昨日 → 等待
         ie._last_eod_ok_at = datetime(2026, 12, 3, 16, 35)
         push_scheduler._latest_kline_date = lambda d: yesterday
         logs, execs = [], []
@@ -200,27 +218,28 @@ def test_wait_for_eod_then_send_after_mark():
         assert res == {"status": "waiting", "detail": "eod_pending"}, res
         assert logs == [] and execs == [], (logs, execs)
 
-        # K 线水位仍旧 → 继续等
-        ie.mark_eod_ok(datetime(2026, 12, 4, 17, 1))
-        res, _, execs = _run(task_a, datetime(2026, 12, 4, 17, 10))
-        assert res["status"] == "waiting", res
-
-        # K 线水位到今日 + 日终已成功 → 发送
+        # 2) marker 丢失但水位已到今日（重启/引擎标记未恢复）→ 不等待，发送
         push_scheduler._latest_kline_date = lambda d: today
+        res, _, execs = _run(task_a, datetime(2026, 12, 4, 17, 10))
+        assert res["status"] == "sent" and len(execs) == 1, (res, execs)
+
+        # 3) marker 今日已成功 → 即使水位仍旧（个股滞后）也不等待（主判据）
+        ie.mark_eod_ok(datetime(2026, 12, 4, 17, 11))
+        push_scheduler._latest_kline_date = lambda d: yesterday
         res, _, execs = _run(task_a, datetime(2026, 12, 4, 17, 15))
         assert res["status"] == "sent" and len(execs) == 1, (res, execs)
 
-        # wait_for_eod=False 不等待
+        # 4) wait_for_eod=False 不等待
         ie._last_eod_ok_at = None
-        push_scheduler._latest_kline_date = lambda d: yesterday
         res, _, execs = _run(
             _fake_task("market_close", task_id=9102, params={"wait_for_eod": False}),
             datetime(2026, 12, 4, 17, 5),
         )
         assert res["status"] == "sent", res
 
-        # 一直等到「时点 +2 小时」→ 不再等，照常发送（渲染器自带日终注记）；
+        # 5) 一直等到「时点 +2 小时」→ 不再等，照常发送（渲染器自带日终注记）；
         # 等日终状态使其不受 60 分钟补发窗口限制。
+        ie._last_eod_ok_at = datetime(2026, 12, 3, 16, 35)
         task_c = _fake_task("market_close", task_id=9103,
                             params={"wait_for_eod": True})
         res, _, _ = _run(task_c, datetime(2026, 12, 4, 17, 5))
@@ -234,10 +253,66 @@ def test_wait_for_eod_then_send_after_mark():
         push_scheduler._WAITING.clear()
 
 
+# ---- 5b 等日终水位聚合 ----
+
+def test_eod_pending_market_level_and_marker_primary():
+    """停牌股滞后不应拖住收盘；marker 当天已成功是主判据。"""
+    import WebAPI.incremental_engine as ie
+
+    from WebAPI.wecom.pushers import common
+
+    old = (
+        ie._last_eod_ok_at,
+        push_scheduler._stock_last_bar_date,
+        common.collect_watchlist,
+    )
+    today = date(2026, 12, 4)
+    yesterday = today - timedelta(days=1)
+    try:
+        push_scheduler._WAITING.clear()
+        common.collect_watchlist = lambda *a, **k: [
+            {"code": "SUSP"}, {"code": "OK"}
+        ]
+        # 重启场景（marker 丢失）：停牌股滞后、另一只今日已有日线 → 视为已入库
+        ie._last_eod_ok_at = None
+        push_scheduler._stock_last_bar_date = (
+            lambda code: yesterday if code == "SUSP" else today
+        )
+        assert push_scheduler._latest_kline_date(today) == today
+        assert push_scheduler._eod_pending(today) is False
+        res, _, execs = _run(
+            _fake_task("market_close", params={"wait_for_eod": True}),
+            datetime(2026, 12, 4, 17, 5),
+        )
+        assert res["status"] == "sent" and len(execs) == 1, (res, execs)
+
+        # 抽样个股全部滞后 → 仍需等待
+        push_scheduler._stock_last_bar_date = lambda code: yesterday
+        assert push_scheduler._latest_kline_date(today) == yesterday
+        assert push_scheduler._eod_pending(today) is True
+        res, _, execs = _run(
+            _fake_task("market_close", params={"wait_for_eod": True}),
+            datetime(2026, 12, 4, 17, 6),
+        )
+        assert res["status"] == "waiting", res
+
+        # marker 当天已成功 → 即使个股全部滞后也不再等待（主判据）
+        ie.mark_eod_ok(datetime(2026, 12, 4, 17, 1))
+        assert push_scheduler._eod_pending(today) is False
+        print("[5b] 等日终：marker 主判 + 市场级水位（停牌股不拖住）ok")
+    finally:
+        (
+            ie._last_eod_ok_at,
+            push_scheduler._stock_last_bar_date,
+            common.collect_watchlist,
+        ) = old
+        push_scheduler._WAITING.clear()
+
+
 # ---- 6-7 execute_task ----
 
 def test_send_failure_logged_no_raise():
-    logs = []
+    logs, marks = [], []
     task = _fake_task("market_close")
     today = date(2026, 12, 4)
 
@@ -247,18 +322,40 @@ def test_send_failure_logged_no_raise():
     with Patch(push_scheduler, "RENDERERS", {"market_close": fake_render}), \
             Patch(push_scheduler, "send_markdown",
                   lambda url, content: {"ok": False, "detail": "HTTP 500"}), \
-            Patch(push_scheduler, "append_log", _collector(logs)):
+            Patch(push_scheduler, "already_ok_today", _no_already), \
+            Patch(push_scheduler, "append_log", _collector(logs)), \
+            Patch(push_scheduler, "mark_task_run", _mark_collector(marks)), \
+            Patch(os, "environ", dict(os.environ, WECOM_GROUP_WEBHOOK="https://example/hook")):
         res = push_scheduler.execute_task(task, now=datetime(2026, 12, 4, 17, 0))
 
     assert res["status"] == "error", res
     assert "HTTP 500" in res["detail"], res
     assert len(logs) == 1, logs
     assert logs[0]["status"] == "error" and logs[0]["task_date"] == today, logs[0]
-    print("[6] 发送失败落 error、不抛出 ok")
+    assert marks == [(task["id"], "error")], marks
+    print("[6] 发送失败落 error、不抛出、更新 last_status ok")
+
+
+def test_already_ok_db_error_still_sends():
+    """already_ok_today 瞬时故障按「未发」处理，当日推送仍会尝试发送。"""
+    logs, execs = [], []
+
+    def boom(tid, d=None):
+        raise RuntimeError("PG down")
+
+    with Patch(push_scheduler, "is_trading_day", lambda d: True), \
+            Patch(push_scheduler, "already_ok_today", boom), \
+            Patch(push_scheduler, "append_log", _collector(logs)), \
+            Patch(push_scheduler, "execute_task", _sent_exec(execs)):
+        res = push_scheduler.run_due_task(
+            _fake_task(params={"wait_for_eod": False}), datetime(2026, 12, 4, 17, 0)
+        )
+    assert res["status"] == "sent" and len(execs) == 1, (res, execs)
+    print("[6b] already_ok_today 故障失败开放、仍发送 ok")
 
 
 def test_renderer_skip_reason():
-    logs = []
+    logs, marks = [], []
     reason = "无指数/自选/关注数据，跳过本次推送"
 
     def fake_render(params, day):
@@ -266,17 +363,19 @@ def test_renderer_skip_reason():
 
     with Patch(push_scheduler, "RENDERERS", {"market_close": fake_render}), \
             Patch(push_scheduler, "send_markdown", _boom), \
-            Patch(push_scheduler, "append_log", _collector(logs)):
+            Patch(push_scheduler, "append_log", _collector(logs)), \
+            Patch(push_scheduler, "mark_task_run", _mark_collector(marks)):
         res = push_scheduler.execute_task(_fake_task(), now=datetime(2026, 12, 4, 17, 0))
 
     assert res == {"status": "skipped", "detail": reason}, res
     assert len(logs) == 1 and logs[0]["status"] == "skipped", logs
     assert logs[0]["detail"] == reason, logs[0]
+    assert marks and marks[-1][1] == "skipped", marks
     print("[7] 渲染器 skip 原因 → skipped ok")
 
 
 def test_send_success_logs_ok_and_uses_env_webhook():
-    logs = []
+    logs, marks = [], []
     seen = {}
 
     def fake_send(url, content):
@@ -287,7 +386,9 @@ def test_send_success_logs_ok_and_uses_env_webhook():
     with Patch(push_scheduler, "RENDERERS",
                {"market_close": lambda p, d: ("**收盘速览**", None)}), \
             Patch(push_scheduler, "send_markdown", fake_send), \
+            Patch(push_scheduler, "already_ok_today", _no_already), \
             Patch(push_scheduler, "append_log", _collector(logs)), \
+            Patch(push_scheduler, "mark_task_run", _mark_collector(marks)), \
             Patch(os, "environ", dict(os.environ, WECOM_GROUP_WEBHOOK="https://example/hook")):
         res = push_scheduler.execute_task(_fake_task(), now=datetime(2026, 12, 4, 17, 0))
 
@@ -295,7 +396,60 @@ def test_send_success_logs_ok_and_uses_env_webhook():
     assert seen["url"] == "https://example/hook", seen
     assert seen["content"] == "**收盘速览**", seen
     assert len(logs) == 1 and logs[0]["status"] == "ok", logs
-    print("[7b] 发送成功落 ok、读取 WECOM_GROUP_WEBHOOK ok")
+    assert marks and marks[-1][1] == "ok", marks
+    print("[7b] 发送成功落 ok、读取 WECOM_GROUP_WEBHOOK、更新 last_status ok")
+
+
+def test_second_check_before_send_skips():
+    """渲染后、HTTP 前二次复核：命中当日 ok → skipped，且不发 HTTP。"""
+    logs, marks, sends = [], [], []
+    states = iter([False, True])  # 第一次（决策）未发；第二次（发送前）已发
+
+    def already(tid, d=None):
+        return next(states)
+
+    def fake_send(url, content):
+        sends.append(url)
+        return {"ok": True, "detail": "ok"}
+
+    with Patch(push_scheduler, "is_trading_day", lambda d: True), \
+            Patch(push_scheduler, "already_ok_today", already), \
+            Patch(push_scheduler, "RENDERERS",
+                   {"market_close": lambda p, d: ("**收盘速览**", None)}), \
+            Patch(push_scheduler, "send_markdown", fake_send), \
+            Patch(push_scheduler, "append_log", _collector(logs)), \
+            Patch(push_scheduler, "mark_task_run", _mark_collector(marks)), \
+            Patch(os, "environ", dict(os.environ, WECOM_GROUP_WEBHOOK="https://example/hook")):
+        res = push_scheduler.run_due_task(
+            _fake_task(params={"wait_for_eod": False}), datetime(2026, 12, 4, 17, 0)
+        )
+
+    assert res == {"status": "skipped", "detail": "already_sent"}, res
+    assert sends == [], "二次复核命中时不应发 HTTP: %s" % sends
+    assert logs and logs[-1]["status"] == "skipped", logs
+    assert logs[-1]["detail"] == "already_sent", logs[-1]
+    print("[7c] 发送前二次复核 → already_sent、零 HTTP ok")
+
+
+def test_webhook_not_configured_is_skipped():
+    """未配置 WECOM_GROUP_WEBHOOK → skipped: webhook not configured（不是 error）。"""
+    logs, marks = [], []
+    env = {k: v for k, v in os.environ.items() if k != "WECOM_GROUP_WEBHOOK"}
+
+    with Patch(push_scheduler, "RENDERERS",
+               {"market_close": lambda p, d: ("**收盘速览**", None)}), \
+            Patch(push_scheduler, "send_markdown", _boom), \
+            Patch(push_scheduler, "already_ok_today", _no_already), \
+            Patch(push_scheduler, "append_log", _collector(logs)), \
+            Patch(push_scheduler, "mark_task_run", _mark_collector(marks)), \
+            Patch(os, "environ", env):
+        res = push_scheduler.execute_task(_fake_task(), now=datetime(2026, 12, 4, 17, 0))
+
+    assert res == {"status": "skipped", "detail": "webhook not configured"}, res
+    assert logs and logs[-1]["status"] == "skipped", logs
+    assert logs[-1]["detail"] == "webhook not configured", logs[-1]
+    assert marks and marks[-1][1] == "skipped", marks
+    print("[7d] 未配置 webhook → skipped ok")
 
 
 # ---- 8 按类快照基线（真实 PG） ----
@@ -413,6 +567,49 @@ def test_eod_marker_roundtrip():
         ie._last_eod_ok_at = old
 
 
+# ---- 11 last_run_at / last_status（真实 PG） ----
+
+TASK_KEY = "smoke_push_sched_%d" % os.getpid()
+
+
+def _cleanup_task():
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM push_task WHERE key = %s", (TASK_KEY,))
+            row = cur.fetchone()
+            if row:
+                cur.execute("DELETE FROM push_log WHERE task_id = %s", (row[0],))
+                cur.execute("DELETE FROM push_task WHERE id = %s", (row[0],))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_mark_task_run_persists():
+    """mark_task_run 写入 last_run_at/last_status；不存在的任务返回 False。"""
+    push_store._ensure_tables()
+    _cleanup_task()
+    task = push_store.upsert_task(key=TASK_KEY, name="调度冒烟", time="17:00")
+    try:
+        assert push_store.mark_task_run(task["id"], "skipped") is True
+        conn = _conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT last_status, last_run_at FROM push_task WHERE id = %s",
+                    (task["id"],),
+                )
+                status, run_at = cur.fetchone()
+        finally:
+            conn.close()
+        assert status == "skipped" and run_at is not None, (status, run_at)
+        assert push_store.mark_task_run(-1, "ok") is False
+        print("[11] mark_task_run 落 last_run_at/last_status ok")
+    finally:
+        _cleanup_task()
+
+
 def main() -> None:
     _cleanup_snapshots()
     push_store._ensure_tables()
@@ -422,14 +619,20 @@ def main() -> None:
         test_not_due_skipped_without_log_row()
         test_catch_up_window_boundaries()
         test_wait_for_eod_then_send_after_mark()
+        test_eod_pending_market_level_and_marker_primary()
         test_send_failure_logged_no_raise()
+        test_already_ok_db_error_still_sends()
         test_renderer_skip_reason()
         test_send_success_logs_ok_and_uses_env_webhook()
+        test_second_check_before_send_skips()
+        test_webhook_not_configured_is_skipped()
         test_snapshot_baseline_per_kind()
         test_calendar_unavailable_failure_open()
         test_eod_marker_roundtrip()
+        test_mark_task_run_persists()
     finally:
         _cleanup_snapshots()
+        _cleanup_task()
     print("\nALL PASS")
 
 

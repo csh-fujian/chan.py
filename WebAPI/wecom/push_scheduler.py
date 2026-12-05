@@ -26,7 +26,7 @@ import threading
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from .push_store import already_ok_today, append_log, list_tasks
+from .push_store import already_ok_today, append_log, list_tasks, mark_task_run
 from .pushers import RENDERERS
 from .pushers.webhook import send_markdown
 
@@ -169,9 +169,9 @@ def _duckdb_max_bar_date() -> Optional[date]:
 def _latest_kline_date(today: date) -> Optional[date]:
     """已入库的日线水位日期（用于等待日终）。
 
-    有自选：抽样前 N 只，取各自最新日线日期中的**最早**值——任一未到今日即
-    视为日终未完成（与渲染器 ``_eod_incomplete`` 同口径）。
-    无自选：取 DuckDB 全库最新日线日期。
+    市场级聚合：有自选时抽样前 N 只，取各自最新日线日期中的**最新**值——
+    任一抽样个股今日已有 K 线即说明当日行情已入库（停牌股/个别滞后股不会
+    把整个收盘推送拖到截止时间）；无自选取 DuckDB 全库最新日线。
     取不到：None = 未知，失败开放（不等待，照常发送并带渲染器注记）。
     """
     try:
@@ -187,15 +187,16 @@ def _latest_kline_date(today: date) -> Optional[date]:
         dates = [d for d in (_stock_last_bar_date(c) for c in codes) if d is not None]
         if not dates:
             return None
-        return min(dates)
+        return max(dates)
     return _duckdb_max_bar_date()
 
 
 def _eod_pending(today: date) -> bool:
-    """日终是否仍未完成：日终流水线当日未成功，或日线水位未到今日。
+    """日终是否仍未完成。
 
-    先判内存标记（便宜）；仅在流水线已成功时才查 K 线水位，避免等待期间
-    每 5 分钟重复打开 DuckDB（流水线没跑完时水位查询不改变结论）。
+    主判据是内存标记 ``get_last_eod_ok_at()``（EOD 流水线当日已成功 → 不再等）；
+    标记缺失（如刚重启）时才用市场级 K 线水位兜底：任一抽样个股今日已有日线
+    即视为当日数据已入库。水位不可读视为未知（失败开放，不等待）。
     """
     try:
         from .. import incremental_engine
@@ -204,8 +205,8 @@ def _eod_pending(today: date) -> bool:
     except Exception as e:
         log.warning("读取日终完成时间失败（按未完成处理）: %s", e)
         ok_at = None
-    if ok_at is None or ok_at.date() != today:
-        return True
+    if ok_at is not None and ok_at.date() == today:
+        return False
     watermark = _latest_kline_date(today)
     return watermark is not None and watermark < today
 
@@ -235,6 +236,26 @@ def _skip(task: dict, day: date, reason: str) -> dict[str, str]:
     return {"status": "skipped", "detail": reason}
 
 
+def _mark_task_run_safe(task: dict, status: str) -> None:
+    """更新 push_task.last_run_at/last_status；失败只告警（不影响发送结果）。"""
+    task_id = task.get("id")
+    if task_id is None:
+        return
+    try:
+        mark_task_run(task_id, status)
+    except Exception as e:
+        log.warning("更新任务运行状态失败 task=%s status=%s: %s", task_id, status, e)
+
+
+def _sent_today_safe(task_id: int, day: date) -> bool:
+    """查当日是否已成功；DB 故障按「未发」处理（失败开放，不丢当日推送）。"""
+    try:
+        return bool(already_ok_today(task_id, day))
+    except Exception as e:
+        log.warning("查询当日推送状态失败（按未发处理）task=%s: %s", task_id, e)
+        return False
+
+
 # 同一任务并发保护：reload 取消旧循环时，旧循环的 to_thread 可能仍在发送；
 # 非阻塞锁保证同一任务不会同时发两次。手动执行撞上在途发送时返回 skipped。
 _INFLIGHT: set[str] = set()
@@ -257,12 +278,14 @@ def execute_task(
     task = task or {}
     day = (now or datetime.now()).date()
     key = task.get("key") or ""
+    task_id = task.get("id")
     inflight = _inflight_key(task)
     with _INFLIGHT_LOCK:
         if inflight in _INFLIGHT:
             log.info("push task %s -> skipped (already_running)", key)
             return {"status": "skipped", "detail": "already_running"}
         _INFLIGHT.add(inflight)
+    final_status = "error"  # push_log 口径：ok / skipped / error
     try:
         renderer = RENDERERS.get(key)
         if renderer is None:
@@ -280,22 +303,45 @@ def execute_task(
             return {"status": "error", "detail": reason}
 
         if skip_reason or not content:
+            final_status = "skipped"
             reason = skip_reason or "empty content"
             log.info("push task %s -> skipped (%s)", key, reason)
             _write_push_log(task, day, None, "skipped", reason)
             return {"status": "skipped", "detail": reason}
 
+        # 发送前二次复核：渲染期间/手动执行/另一进程可能已成功；命中则不再发。
+        # 唯一索引是最终兜底，这里避免多余的 HTTP 发送。
+        if task_id is not None and _sent_today_safe(task_id, day):
+            final_status = "skipped"
+            log.info("push task %s -> skipped (already_sent, pre-send check)", key)
+            _write_push_log(task, day, None, "skipped", "already_sent")
+            return {"status": "skipped", "detail": "already_sent"}
+
         webhook_url = os.environ.get("WECOM_GROUP_WEBHOOK", "")
+        if not webhook_url:
+            # design §10.3：未配置 webhook 属于 skipped，不是错误。
+            final_status = "skipped"
+            reason = "webhook not configured"
+            log.info("push task %s -> skipped (%s)", key, reason)
+            _write_push_log(task, day, None, "skipped", reason)
+            return {"status": "skipped", "detail": reason}
+
         try:
             result = send_markdown(webhook_url, content)
         except Exception as e:  # send_markdown 契约不抛，这里兜底
             result = {"ok": False, "detail": "send raised: %s" % e}
         if not result.get("ok"):
             reason = str(result.get("detail") or "send failed")
+            if reason == "webhook not configured":
+                final_status = "skipped"
+                log.info("push task %s -> skipped (%s)", key, reason)
+                _write_push_log(task, day, None, "skipped", reason)
+                return {"status": "skipped", "detail": reason}
             log.warning("push task %s -> error (%s)", key, reason)
             _write_push_log(task, day, content, "error", reason)
             return {"status": "error", "detail": reason}
 
+        final_status = "ok"
         log.info("push task %s -> sent", key)
         _write_push_log(task, day, content, "ok", detail or "ok")
         return {"status": "sent", "detail": detail or "ok"}
@@ -304,6 +350,7 @@ def execute_task(
         _write_push_log(task, day, None, "error", "unexpected: %s" % e)
         return {"status": "error", "detail": "unexpected: %s" % e}
     finally:
+        _mark_task_run_safe(task, final_status)
         with _INFLIGHT_LOCK:
             _INFLIGHT.discard(inflight)
 
@@ -332,7 +379,7 @@ def run_due_task(task: dict, now: datetime) -> dict[str, str]:
         return _skip(task, today, "non_trading_day")
 
     task_id = task.get("id")
-    if task_id is not None and already_ok_today(task_id, today):
+    if task_id is not None and _sent_today_safe(task_id, today):
         _WAITING.pop(wait_key, None)
         return _skip(task, today, "already_sent")
 
@@ -373,11 +420,34 @@ def run_due_task(task: dict, now: datetime) -> dict[str, str]:
 _loops: dict[object, asyncio.Task] = {}
 
 
+def _in_catch_up_window(task: dict, now: datetime) -> bool:
+    """now 是否落在任务当日补发窗口内（含边界）。"""
+    hour, minute = _parse_hhmm(task.get("time"))
+    task_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if now < task_dt:
+        return False
+    window = (
+        MARKET_OPEN_CATCH_UP_MINUTES if task.get("key") == "market_open" else CATCH_UP_MINUTES
+    )
+    return (now - task_dt).total_seconds() / 60.0 <= window
+
+
+def _retry_delay_seconds(task: dict, now: datetime) -> float:
+    """循环异常后的重试间隔。
+
+    仍在补发窗口内 → 5 分钟后重试（瞬时 DB/网络错误不至于丢掉当日推送）；
+    窗口已过 → 睡到下一时点。
+    """
+    if _in_catch_up_window(task, now):
+        return EOD_RETRY_SECONDS
+    return _seconds_until(task.get("time") or "")
+
+
 async def _task_loop(task: dict) -> None:
     """单任务循环：启动即判定一次（覆盖重启跨时点补发），之后按时点等待。
 
-    waiting（等日终）每 5 分钟重查；其余结果落定后睡到下一次时点（今天未到
-    则今天，已过则明天）。
+    waiting（等日终）每 5 分钟重查；异常且在补发窗口内也每 5 分钟重试；
+    其余结果落定后睡到下一次时点（今天未到则今天，已过则明天）。
     """
     key = task.get("key") or str(task.get("id"))
     delay = 0.0
@@ -395,11 +465,22 @@ async def _task_loop(task: dict) -> None:
             raise
         except Exception:
             log.exception("push task loop failed: %s", key)
+            delay = _retry_delay_seconds(task, datetime.now())
+            continue
         delay = _seconds_until(task.get("time") or "")
 
 
 async def stop() -> None:
-    """取消并等待全部任务循环；清空等日终状态（reload 后按新任务重判）。"""
+    """取消并等待全部任务循环（含 reload 重试任务）；清空等日终状态。"""
+    global _reload_retry
+    retry = _reload_retry
+    _reload_retry = None
+    if retry is not None and retry is not asyncio.current_task() and not retry.done():
+        retry.cancel()
+        try:
+            await retry
+        except asyncio.CancelledError:
+            pass
     loops = list(_loops.values())
     _loops.clear()
     for task in loops:
@@ -413,14 +494,8 @@ async def stop() -> None:
     log.info("push scheduler stopped")
 
 
-async def reload() -> None:
-    """取消旧循环并按最新任务表重建（后台改时间/开关后调用）。"""
-    await stop()
-    try:
-        tasks = await asyncio.to_thread(list_tasks)
-    except Exception:
-        log.exception("读取推送任务失败，调度未启动")
-        return
+def _start_loops(tasks: list) -> None:
+    """按任务表建立循环（需在事件循环内调用）。"""
     for task in tasks:
         if not task.get("enabled"):
             continue
@@ -428,6 +503,53 @@ async def reload() -> None:
         loop = asyncio.create_task(_task_loop(task), name="push-task-%s" % task_id)
         # 正常情况下任务总有 id；缺失时退回唯一键，保证 stop() 能取消到。
         _loops[task_id if task_id is not None else task.get("key") or id(task)] = loop
+
+
+# reload 读任务表失败时的后台重试（PG 启动稍晚也不至于永久不调度）
+RELOAD_RETRY_SECONDS = 300
+_reload_retry: Optional[asyncio.Task] = None
+
+
+async def _reload_retry_loop() -> None:
+    global _reload_retry
+    while True:
+        await asyncio.sleep(RELOAD_RETRY_SECONDS)
+        try:
+            tasks = await asyncio.to_thread(list_tasks)
+        except Exception as e:
+            log.warning(
+                "读取推送任务失败，%s 秒后重试: %s", RELOAD_RETRY_SECONDS, e
+            )
+            continue
+        await stop()  # 当前任务在 stop 内被跳过取消
+        _start_loops(tasks)
+        _reload_retry = None
+        log.info("push scheduler started: %d task(s)", len(_loops))
+        return
+
+
+def _ensure_reload_retry() -> None:
+    global _reload_retry
+    if _reload_retry is not None and not _reload_retry.done():
+        return
+    _reload_retry = asyncio.create_task(
+        _reload_retry_loop(), name="push-reload-retry"
+    )
+
+
+async def reload() -> None:
+    """取消旧循环并按最新任务表重建（后台改时间/开关后调用）。
+
+    读表失败不永久放弃：起一个后台重试任务，每 5 分钟再试。
+    """
+    await stop()
+    try:
+        tasks = await asyncio.to_thread(list_tasks)
+    except Exception:
+        log.exception("读取推送任务失败，将每 %s 秒重试", RELOAD_RETRY_SECONDS)
+        _ensure_reload_retry()
+        return
+    _start_loops(tasks)
     log.info("push scheduler started: %d task(s)", len(_loops))
 
 

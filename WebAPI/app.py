@@ -143,7 +143,13 @@ async def _bsp_eod_loop() -> None:
         await asyncio.sleep(_seconds_until(BSP_EOD_AT))
         try:
             result = await asyncio.to_thread(run_eod_pipeline)
-            mark_eod_ok()
+            failed = result.get("failed") or []
+            if failed:
+                bsp_log.warning(
+                    "eod pipeline had %d failure(s), not marking eod ok", len(failed)
+                )
+            else:
+                mark_eod_ok()
             bsp_log.info("eod pipeline: scanned=%s updated=%s", result["scanned"], result["updated"])
         except asyncio.CancelledError:
             bsp_log.info("bsp eod loop cancelled")

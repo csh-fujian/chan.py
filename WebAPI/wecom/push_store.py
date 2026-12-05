@@ -321,6 +321,29 @@ def set_task_enabled(task_id: int, enabled: bool) -> bool:
         conn.close()
 
 
+def mark_task_run(task_id: int, status: str) -> bool:
+    """记录任务最近一次发送尝试：``last_run_at=now()``、``last_status=status``。
+
+    status 取 ``ok`` / ``skipped`` / ``error``（与 push_log 一致）；后台状态页
+    直接读这两列。返回是否命中任务行。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE push_task
+                   SET last_run_at = NOW(), last_status = %s
+                   WHERE id = %s""",
+                (status, task_id),
+            )
+            hit = cur.rowcount > 0
+        conn.commit()
+        return hit
+    finally:
+        conn.close()
+
+
 # ---- 日志 ----
 
 def already_ok_today(task_id: int, task_date: Optional[date] = None) -> bool:
