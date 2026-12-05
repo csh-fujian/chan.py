@@ -316,3 +316,17 @@ CREATE INDEX IF NOT EXISTS idx_notification_user
 
 CREATE INDEX IF NOT EXISTS idx_notification_unread
     ON notification (user_id) WHERE read_at IS NULL;
+
+-- 2026-12-06 Phase 2 Task 1：数据源健康表（多源行情熔断与健康展示）。
+-- 主键 (provider, api_name)；对外时间统一为毫秒 epoch。
+CREATE TABLE IF NOT EXISTS data_source_health (
+    provider              VARCHAR NOT NULL,
+    api_name              VARCHAR NOT NULL,
+    last_success_at       TIMESTAMPTZ,
+    last_failure_at       TIMESTAMPTZ,
+    consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+    avg_latency_ms        INTEGER,
+    breaker_open_until    TIMESTAMPTZ,
+    last_error            TEXT,
+    PRIMARY KEY (provider, api_name)
+);
