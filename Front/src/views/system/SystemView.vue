@@ -284,6 +284,10 @@
         <el-tab-pane v-if="canManage" lazy label="企业微信" name="wecom">
           <WecomPanel />
         </el-tab-pane>
+        <!-- 通知路由（Task 13b）：notify:manage 权限可见与操作 -->
+        <el-tab-pane v-if="canNotifyManage" lazy label="通知路由" name="notify">
+          <NotifyRoutesPanel />
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -385,15 +389,18 @@ import UserDialog from './UserDialog.vue'
 import RoleDialog from './RoleDialog.vue'
 import LlmProviderDialog from './LlmProviderDialog.vue'
 import WecomPanel from './WecomPanel.vue'
+import NotifyRoutesPanel from './NotifyRoutesPanel.vue'
 import * as systemApi from '@/api/modules/system'
 import { useAuthStore } from '@/stores/auth'
 import type { User, Role, Permission, LlmProvider, LlmTestResult } from '@/api/types'
 
-const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'wecom'>('users')
+const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'wecom' | 'notify'>('users')
 
 // manage 权限：LLM 供应商入口仅管理员可见（design D8.1 / 6.5）
 const auth = useAuthStore()
 const canManage = computed(() => auth.hasPerm('manage'))
+// notify:manage 权限：通知路由面板可见（Task 13b）
+const canNotifyManage = computed(() => auth.hasPerm('notify:manage'))
 
 const users = ref<User[]>([])
 const roles = ref<Role[]>([])

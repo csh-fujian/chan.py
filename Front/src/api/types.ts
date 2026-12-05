@@ -742,6 +742,102 @@ export interface SignalPageRes {
   page_size: number
 }
 
+/** 信号统计分组维度（GET /api/signals/stats，Task 13b） */
+export type SignalStatsGroupBy = 'type' | 'kl_type' | 'grade'
+
+/** 信号统计查询参数（kind/日期区间可选） */
+export interface SignalStatsQuery {
+  group_by?: SignalStatsGroupBy
+  kind?: string
+  date_from?: string
+  date_to?: string
+}
+
+// ---------------------------------------------------------------------------
+// 任务运行（GET /api/tasks、SSE event: task，Task 11）
+// ---------------------------------------------------------------------------
+
+/** 任务运行状态（task_run 状态机：queued → running → succeeded/failed；
+ *  仅 queued 可被取消为 cancelled；skipped 为跳过） */
+export type TaskRunStatus =
+  | 'queued'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped'
+
+/** 任务运行记录（GET /api/tasks 列表项 / SSE event: task 帧） */
+export interface TaskRun {
+  id: number
+  kind: string
+  status: TaskRunStatus | string
+  /** 进度百分比（0~100，整数） */
+  progress: number
+  params: Record<string, unknown>
+  error: string | null
+  started_at: number | null
+  ended_at: number | null
+}
+
+// ---------------------------------------------------------------------------
+// 通知路由与投递（GET/PUT /api/notify 契约，任务权限 notify:manage，Task 13b）
+// ---------------------------------------------------------------------------
+
+/** 通知路由（notify_route 行；created_at 为 epoch 毫秒，未落库为 null） */
+export interface NotifyRoute {
+  event_type: string
+  /** 渠道名列表（in_app/wecom_webhook/wecom_bot/feishu_webhook/dingtalk_webhook/email） */
+  channels: string[]
+  /** 最低角色：viewer / trader / admin */
+  min_role: string
+  enabled: boolean
+  created_at: number | null
+}
+
+/** 新建/覆盖路由请求体（PUT /api/notify/routes/{event_type}） */
+export interface NotifyRouteInput {
+  channels: string[]
+  min_role: string
+  enabled: boolean
+}
+
+/** 渠道配置状态（GET /api/notify/channels） */
+export interface NotifyChannel {
+  name: string
+  configured: boolean
+}
+
+/** 渠道测试结果（POST /api/notify/channels/{channel}/test） */
+export interface NotifyChannelTestResult {
+  ok: boolean
+  error: string | null
+  latency_ms: number
+}
+
+/** 投递日志行（notify_delivery；时间戳为 epoch 毫秒） */
+export interface NotifyDelivery {
+  id: number
+  event_type: string | null
+  event_key: string | null
+  task_id: number | null
+  channel: string | null
+  target: string | null
+  /** ok / failed / skipped */
+  status: string
+  attempts: number
+  error: string | null
+  latency_ms: number
+  created_at: number | null
+}
+
+/** 投递日志查询参数（channel/status/limit 过滤） */
+export interface NotifyDeliveryQuery {
+  channel?: string
+  status?: string
+  limit?: number
+}
+
 // ---------------------------------------------------------------------------
 // 预警（GET/POST /api/alerts 契约，Task 8/11）
 // ---------------------------------------------------------------------------

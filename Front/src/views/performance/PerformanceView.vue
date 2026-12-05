@@ -158,6 +158,9 @@
             </template>
           </el-table>
         </Panel>
+
+        <!-- 信号口径（Task 13b：信号台账 T+1 统计，按类型/周期/评分区间分组） -->
+        <SignalStatsPanel />
       </div>
     </div>
 
@@ -275,6 +278,7 @@ import StatCard from '@/components/ui/StatCard.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import WinRateChart from '@/components/charts/WinRateChart.vue'
 import MonthlyTrendChart from '@/components/charts/MonthlyTrendChart.vue'
+import SignalStatsPanel from './SignalStatsPanel.vue'
 import { getPerformanceStats, getPerformanceSamples } from '@/api/modules/performance'
 import { getMonitorSources, getMonitorGroups, type MonitorSource, type MonitorGroup } from '@/api/modules/monitor'
 import type { PerformanceStat, PerformanceSample } from '@/api/types'
