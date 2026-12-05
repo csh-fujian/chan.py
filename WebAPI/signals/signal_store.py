@@ -768,7 +768,9 @@ def events_due_for_eval(
         conditions.append("e.kind = %s")
         params.append(kind)
     if before_date:
-        conditions.append("e.time_key::date < %s::date")
+        # 与其它查询一致用 left(time_key, 10) 字符串比较：空 time_key 不会
+        # 触发 ::date 解析错误（monitor 等来源可能写入空串）。
+        conditions.append("left(e.time_key, 10) < %s")
         params.append(before_date)
     paged = bool(before_date) or int(after_id or 0) > 0
     if paged:

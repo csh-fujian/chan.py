@@ -546,3 +546,39 @@ def test_pattern_source_invalid_marks_existing_key_invalidated(pg_conn, monkeypa
 
     assert second["invalidated"] == 1
     assert signal_store.get_event_by_key(key)["status"] == "invalidated"
+
+
+def test_monitor_rows_skip_blank_start_time():
+    """缺 monitor_start_time 的监控不产出信号（避免永久 active / 空 time_key）。"""
+    rows = adapters._monitor_rows(
+        [
+            {
+                "id": 1,
+                "code": "sz.000001",
+                "kl_type": "K_DAY",
+                "monitor_start_time": "",
+                "entry_price": 10.0,
+                "status": "monitoring",
+            },
+            {
+                "id": 2,
+                "code": "sz.000002",
+                "kl_type": "K_DAY",
+                "monitor_start_time": "2026-12-01 15:00",
+                "entry_price": 11.0,
+                "status": "monitoring",
+            },
+            {
+                "id": 3,
+                "code": "sz.000003",
+                "kl_type": "K_DAY",
+                "monitor_start_time": "   ",
+                "entry_price": 12.0,
+                "status": "completed",
+                "sold_price": 13.0,
+                "sold_at": "2026-12-03 15:00",
+            },
+        ]
+    )
+
+    assert [row["dedup_key"] for row in rows] == ["monitor:2:entry"]

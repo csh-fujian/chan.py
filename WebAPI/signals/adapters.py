@@ -359,6 +359,11 @@ def _monitor_rows(rows: list[dict]) -> list[SignalRow]:
         monitor_id = row.get("id")
         code = str(row.get("code") or "")
         kl_type = str(row.get("kl_type") or "")
+        # 缺 monitor_start_time 的监控没有有效入场时点：跳过，避免生成一条
+        # time_key 为空、永远 active 的垃圾信号（也会破坏日期过滤）。
+        start_time = str(row.get("monitor_start_time") or "").strip()
+        if not start_time:
+            continue
         out.append(
             {
                 "kind": "monitor",
@@ -367,7 +372,7 @@ def _monitor_rows(rows: list[dict]) -> list[SignalRow]:
                 "kl_type": kl_type,
                 "type": "entry",
                 "direction": "neutral",
-                "time_key": str(row.get("monitor_start_time") or ""),
+                "time_key": start_time,
                 "dedup_key": f"monitor:{monitor_id}:entry",
                 "grade_score": None,
                 "payload": {

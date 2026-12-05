@@ -360,10 +360,11 @@ def evaluate_due(today: str) -> dict:
     只按 ``time_key DESC`` 取最近 2000 条会让「只缺未来周期」的近期事件占满
     每一批，历史事件永远轮不到。因此分两阶段：
 
-    - **近期**：``time_key::date >= today - 30 天``，近期优先，最多一批
+    - **近期**：``time_key[:10] >= today - 30 天``，近期优先，最多一批
       2000 条；
-    - **历史**：``time_key::date < today - 30 天``，按 ``id ASC`` keyset 分页
-      （``after_id``），每批 2000 条，直到到期集清空或
+    - **历史**：``left(time_key, 10) < today - 30 天``（字符串比较，空
+      ``time_key`` 不报错），按 ``id ASC`` keyset 分页（``after_id``），
+      每批 2000 条，直到到期集清空或
       ``OUTCOME_EVAL_BUDGET_SECONDS`` 墙钟预算耗尽。
 
     已尝试过的事件本轮不重试（``pending``/写失败仍留在到期集合，靠

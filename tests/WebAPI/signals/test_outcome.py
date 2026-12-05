@@ -508,3 +508,21 @@ def test_events_due_for_eval_before_date_and_keyset(pg_conn, monkeypatch):
     assert signal_store.events_due_for_eval(
         before_date="2026-11-10", after_id=old2["id"], limit=1
     ) == []
+
+
+@requires_pg
+def test_events_due_for_eval_tolerates_blank_time_key(pg_conn, monkeypatch):
+    """空 time_key 不得触发 ::date 解析错误；正常历史事件仍返回。"""
+    use_pg(monkeypatch, signal_store, pg_conn)
+    blank = signal_store.upsert_many(
+        [_signal_row("blank", time_key="")], backfilled=False
+    )["added"][0]
+    normal = signal_store.upsert_many(
+        [_signal_row("old", time_key="2026-01-05 15:00")], backfilled=False
+    )["added"][0]
+
+    rows = signal_store.events_due_for_eval(before_date="2026-11-10")
+
+    ids = {event["id"] for event in rows}
+    assert normal["id"] in ids
+    assert blank["id"] in ids  # 空串按 left(...,10) 比较仍 < cutoff
