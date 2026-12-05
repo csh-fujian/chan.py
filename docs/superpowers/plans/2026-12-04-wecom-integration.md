@@ -21,7 +21,7 @@
 - 密钥（`WECOM_BOT_SECRET`）只放环境变量，不落库、不进日志。
 - 注释与 commit message 用中文；commit message 格式 `企微接入：<一句话>`（不带任何 attribution 尾注）。
 - 每个任务结束必须 commit；冒烟脚本不过不得 commit。
-- 前端文件在 `front/`（小写）；改前端后验证命令是 `cd front && npm run build`。
+- 前端文件在 `Front/`（大写 F，仓库按此跟踪）；改前端后验证命令是 `cd Front && npm run build`。
 
 ## Review Focus
 
@@ -272,9 +272,9 @@
 ### Task 12: 前端「企业微信」页
 
 **Files:**
-- Create: `front/src/api/modules/wecom.ts`、`front/src/views/system/WecomPanel.vue`
-- Modify: `front/src/views/system/SystemView.vue`（新增 `<el-tab-pane v-if="canManage" label="企业微信" name="wecom">`，照抄 llm Tab 的接入方式）
-- Test: `cd front && npm run build`（vue-tsc 通过即测试）
+- Create: `Front/src/api/modules/wecom.ts`、`Front/src/views/system/WecomPanel.vue`
+- Modify: `Front/src/views/system/SystemView.vue`（新增 `<el-tab-pane v-if="canManage" label="企业微信" name="wecom">`，照抄 llm Tab 的接入方式）
+- Test: `cd Front && npm run build`（vue-tsc 通过即测试）
 
 **Interfaces:**
 - `wecom.ts`：`getStatus/getAgents/updateAgent/getPushTasks/upsertPushTask/runPushTask/getPushTaskLogs/getSessions/getSessionMessages/getIdentities/bindIdentity/setBlocked/getSettings/updateSettings/getLogs`，全部走 `client`（照抄 `system.ts` 风格）。

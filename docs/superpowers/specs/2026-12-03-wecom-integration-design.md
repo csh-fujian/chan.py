@@ -1,8 +1,8 @@
 # 企业微信接入设计（智能机器人问答 + 群机器人推送）
 
 - 日期：2026-12-03
-- 状态：已过 builder 评审，评审问题已答复（§20），待所有者批准
-- 范围：chan.py（`WebAPI/` FastAPI 后端 + `front/` Vue 前端）
+- 状态：已批准并实现
+- 范围：chan.py（`WebAPI/` FastAPI 后端 + `Front/` Vue 前端）
 
 ## 1. 背景与目标
 
@@ -108,7 +108,7 @@ chan.py 已经是一个带多用户 RBAC、LLM 问答（`/api/qa`）、买卖点
 定时：wecom/push_scheduler.py（交易日历 + HH:MM）→ pushers/market_open.py 渲染
       → pushers/webhook.py POST 群机器人 → push_log 落库
 
-后台：front SystemView「企业微信」页 ← routers/wecom.py（状态/agent/推送/会话/设置）
+后台：`Front/` SystemView「企业微信」页 ← routers/wecom.py（状态/agent/推送/会话/设置）
 ```
 
 ### 5.1 模块清单
@@ -144,8 +144,8 @@ WebAPI/agents/
 WebAPI/llm_client.py  新增 chat(messages, tools, stream, timeout, config)，保留原函数
 WebAPI/routers/agent.py   POST /api/agent/ask（SSE，内部鉴权）
 WebAPI/routers/wecom.py   /api/wecom/status | agents | push-tasks | sessions | messages | settings | logs
-front/src/views/system/WecomPanel.vue（SystemView 新增 Tab「企业微信」）
-front/src/api/wecom.ts
+Front/src/views/system/WecomPanel.vue（SystemView 新增 Tab「企业微信」）
+Front/src/api/wecom.ts
 ```
 
 ## 6. 通道层（`wecom/bot.py`）
@@ -453,7 +453,7 @@ def render(params: dict, today: date) -> tuple[str | None, str | None]:
 - 文件保留 30 天（滚动文件总量约 50 MB，可接受；不做按天清理，留给运维）。
 - `/api/wecom/logs` 直接按行解析过滤返回。
 
-## 13. 后台页面（`front`）
+## 13. 后台页面（`Front/`）
 
 `SystemView.vue` 新增 Tab「企业微信」（`v-if="canManage"`），组件 `WecomPanel.vue`，内部分块：
 
@@ -464,7 +464,7 @@ def render(params: dict, today: date) -> tuple[str | None, str | None]:
 5. **设置**：按角色的限流/超时、默认角色、路由置信度阈值、路由模式。
 6. **身份绑定**：企微身份列表（userid / 显示名 / 绑定的 Web 用户 / 角色 / 最近活跃 / 封禁开关）；「绑定到已有用户」下拉选择 `app_user`；「封禁」切换 `identity.blocked`。
 
-API client `front/src/api/wecom.ts`；沿用 `src/styles/design.css` 令牌与 Element Plus 组件。
+API client `Front/src/api/wecom.ts`；沿用 `src/styles/design.css` 令牌与 Element Plus 组件。
 
 ## 14. 配置项
 

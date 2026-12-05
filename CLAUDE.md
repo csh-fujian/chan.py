@@ -13,7 +13,7 @@ chan.py 是缠论（Chan Theory）技术分析的 Python 实现，用于从 K �
 仓库同时包含两个在开源计算内核上新增的子系统（均在缠论核心之外，不改动 `CChan` 计算逻辑）：
 
 - **K 线持久化**：原始 K 线落本地 DuckDB 单文件（`Data/kl_store.duckdb`），计算阶段完全离线；配套灌数 / 盘中轮询脚本。
-- **Web 前端**：`Front/` 是 Vue3 + Vite + TS 的缠论量化终端前端（11 个页面），当前由 MSW mock 数据驱动，真实后端（FastAPI + PostgreSQL）尚未落地。
+- **Web 前端 + 后端**：`Front/` 是 Vue3 + Vite + TS 的缠论量化终端前端（11 个页面），仍有不少页面由 MSW mock 数据驱动；`WebAPI/` 是 FastAPI + PostgreSQL 后端（企业微信接入见下文专节），切真实数据只需 `VITE_USE_MOCK=false`。
 
 ## 常用命令
 
@@ -215,20 +215,20 @@ CChan (ChanAnalyse/Chan.py)  ← 门面，接收 stock code + CChanConfig
 Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色专业终端风格，A 股红涨绿跌。结构见 `Front/README.md`。
 
 - K 线页（`views/kline/`）用 KLineChart 的 `registerOverlay` API 实现 4 个缠论覆盖层（`components/chan/`）：`chan_bi`（笔）、`chan_seg`（线段）、`chan_zs`（中枢）、`chan_bsp`（买卖点）。
-- API 层 `src/api/` 按模块拆 axios client；`src/mock/` 是 MSW handlers + 数据；真实后端尚未实现，切真实后端只需 `VITE_USE_MOCK=false`。
+- API 层 `src/api/` 按模块拆 axios client；`src/mock/` 是 MSW handlers + 数据；后端已由 `WebAPI/`（FastAPI + PG）提供，但前端仍有不少页面由 MSW mock 驱动，切真实后端只需 `VITE_USE_MOCK=false`。
 - 设计令牌在 `src/styles/design.css`；红涨绿跌变量 `--rise: #F6465D` / `--fall: #2EBD85`。
 - RBAC：`menu:*` 权限控制菜单显隐，`manage` 权限控制管理按钮，`v-permission` 指令（`directives/permission.ts`），admin 全权限。
 
 ## 企业微信接入（2026-12）
 
-- **模块**：`WebAPI/wecom/`（`bot` 长连接 / `handler` 消息编排 / `identity` 身份与设置 / `settings` / `session_store` / `agent_store` / `push_store` / `push_scheduler` 交易日调度 / `interaction_log` / `pushers` 群推送渲染）；`WebAPI/agents/`（`registry` / `router` / `runner` / `context` / `pipeline` / `tools`）。路由在 `WebAPI/routers/wecom.py`、`WebAPI/routers/agent.py`。
+- **模块**：`WebAPI/wecom/`（`bot` 长连接 / `handler` 消息编排 / `identity` 身份 / `settings` / `session_store` / `agent_store` / `push_store` / `push_scheduler` 交易日调度 / `interaction_log` / `pushers` 群推送渲染）；`WebAPI/agents/`（`registry` / `router` / `runner` / `context` / `pipeline` / `tools`）。路由在 `WebAPI/routers/wecom.py`、`WebAPI/routers/agent.py`。
 - **数据表**：`wecom_identity`、`wecom_setting`、`qa_session`、`qa_message`、`agent_config`、`push_task`、`push_log`、`push_signal_snapshot` —— 全部走模块内惰性 DDL（`_ensure_tables()` 才是 schema 契约），`WebAPI/update-win.sql` 只是变更记录。
 - **环境变量**：`WECOM_ENABLED`（总开关）、`WECOM_BOT_ID` / `WECOM_BOT_SECRET`（仅从环境读取，绝不落库或写日志）、`WECOM_GROUP_WEBHOOK`、`WECOM_LLM_CONCURRENCY`、`WECOM_LOG_DIR`。
 - **运行不变量**：
-  - 同一机器人同时只允许一条长连接，新连接会踢掉旧连接（后台状态页显示断连 warning）。
+  - 同一机器人同时只允许一条长连接，新连接会踢掉旧连接（后台显示离线徽标与 `last_error`，warning 在后端日志）。
   - 流式回复必须且只能以一次 `done` 收尾；`MsgId` 由 `qa_message.wecom_msg_id` 唯一索引去重，重发不重复执行。
   - 管理员按角色设置（`limit.admin` 为 null）不限流；viewer / trader 受每分钟与每日配额。
-  - 群推送「较昨日新增」= `push_signal_snapshot` 相邻交易日差分：缠论结论表没有 `first_seen_at`，引擎表答不了「今天新出」，故文案统一说「较昨日新增」。
+  - 群推送「较昨日新增」= `push_signal_snapshot` 与上一份快照（最近一个有效快照日）差分：缠论结论表没有 `first_seen_at`，引擎表答不了「今天新出」，故文案统一说「较昨日新增」。
   - 形态的 `predict` / `outcome` 字段是可选项（基线数据源可能缺这两列），读取一律用 `.get()` 兼容。
   - 前端目录名是 `Front/`（大写 F），Linux/macOS 大小写敏感。
 
@@ -239,7 +239,7 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 - **进行中**：`openspec/changes/chan-stock-manage/`（股票管理 Web 闭环：增量续算引擎 + 买卖点索引落 PG、自选/历史买卖点/监控三 Tab、行业多对多、买卖点绩效、选股器、区间套、预警、多用户 RBAC）；`openspec/changes/chan-web-viewer/`（Web 交互式 K 线可视化）。
 - **已归档**：`openspec/changes/archive/2026-09-16-persist-kl-to-duckdb/`（DuckDB 持久化）。
 
-这些变更都约定**不修改 `CChan`/`CBiList`/`CSegListChan`/`CZSList`/`CBSPointList` 的计算逻辑**，只复用其 `trigger_step` / `trigger_load` / pickle 能力，并以 DuckDB 存原始 K 线、PG 存缠论结论与业务元数据。规划中的后端 `WebAPI/`（FastAPI）尚未创建；前端目录实际落在 `Front/`（而非 proposal 里写的 `web/`）。
+这些变更都约定**不修改 `CChan`/`CBiList`/`CSegListChan`/`CZSList`/`CBSPointList` 的计算逻辑**，只复用其 `trigger_step` / `trigger_load` / pickle 能力，并以 DuckDB 存原始 K 线、PG 存缠论结论与业务元数据。后端 `WebAPI/`（FastAPI + PostgreSQL）已落地（企业微信接入见前节）；前端目录实际落在 `Front/`（而非 proposal 里写的 `web/`）。
 
 ## 目录结构速查
 
@@ -262,7 +262,7 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `WebAPI/` | FastAPI 后端（PG 缠论结论 + 业务元数据） |
 | `WebAPI/wecom/` | 企业微信接入：长连接、身份/会话、问答编排、群推送调度 |
 | `WebAPI/agents/` | 问答 agent 注册 / 路由 / 管线 / 工具集 |
-| `Front/` | Vue3 前端（MSW mock 驱动，后端未落地） |
+| `Front/` | Vue3 前端（部分页面仍由 MSW mock 驱动） |
 | `Data/` | 灌数脚本与配置（download_kl / intraday_poll / gen_stock_list / ingest_config.*.json）+ DuckDB 数据文件 |
 | `Debug/` | 策略演示 / 手动测试脚本 |
 | `App/` | GUI 扫描器 |
