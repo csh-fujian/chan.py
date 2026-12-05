@@ -51,6 +51,12 @@ BSP_EOD_AT = os.environ.get("BSP_EOD_AT", "16:30")
 # 日终只取 mode='persistent' 的任务做增量扫描；test 任务只在用户启动/续跑时执行
 STRATEGY_SCAN_ENABLED = os.environ.get("STRATEGY_SCAN_ENABLED", "1") != "0"
 
+# ---- 企微智能机器人长连接（wecom-integration design §6）----
+# WECOM_ENABLED=0 关闭长连接（默认 1）；缺 WECOM_BOT_ID/SECRET 时 bot 自身记
+# unconfigured，不影响其他服务。密钥只读环境变量，绝不落库/进日志。
+WECOM_ENABLED = os.environ.get("WECOM_ENABLED", "1") != "0"
+wecom_log = logging.getLogger("wecom.bot")
+
 
 async def _meta_sync_scheduler(interval_seconds: Optional[int] = None) -> None:
     """内置到期检查协程（任务 4.3）。
@@ -204,9 +210,28 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(_strategy_eod_loop()))
     else:
         strategy_log.info("strategy scan scheduler disabled (STRATEGY_SCAN_ENABLED=0)")
+    # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
+    # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
+    bot = None
+    if WECOM_ENABLED:
+        try:
+            from .wecom.bot import WeComBot
+
+            bot = WeComBot()
+            await bot.start()
+        except Exception:
+            wecom_log.exception("企微机器人启动失败，其余服务继续")
+            bot = None
+    else:
+        wecom_log.info("企微长连接未启用 (WECOM_ENABLED=0)")
     try:
         yield
     finally:
+        if bot is not None:
+            try:
+                await bot.stop()
+            except Exception:
+                wecom_log.exception("企微机器人停止失败")
         for task in tasks:
             task.cancel()
         for task in tasks:

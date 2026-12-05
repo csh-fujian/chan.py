@@ -13,6 +13,13 @@
 #   - /api/health、/api/klines 无需 PG，可直接用（K线数据走 DuckDB）
 #   - PG_DSN 默认: host=127.0.0.1 port=5432 dbname=chan user=postgres password=postgres
 #   - /api/auth/* 及 stocks/watchlist/monitor 等业务路由需要 PG_DSN
+#   - 企微智能机器人（可选，长连接）：缺 BOT_ID/SECRET 时仅记 unconfigured，不阻塞服务
+#       WECOM_ENABLED=1             总开关（0=关闭长连接，默认 1）
+#       WECOM_BOT_ID=...            智能机器人 BotID
+#       WECOM_BOT_SECRET=...        长连接 Secret（只放环境变量，切勿入库/入日志）
+#       WECOM_GROUP_WEBHOOK=...     群机器人 Webhook URL（主动推送）
+#       WECOM_LLM_CONCURRENCY=4     LLM 并发上限
+#       WECOM_LOG_DIR=Log/wecom     交互日志目录
 # ============================================================================
 
 set -euo pipefail

@@ -13,3 +13,4 @@ pypinyin>=0.55.0
 pysocks>=1.7.1
 requests>=2.22.0
 uvicorn>=0.29.0
+wecom-aibot-python-sdk>=1.0.2

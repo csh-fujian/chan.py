@@ -15,6 +15,13 @@ REM   - Run from repo root (script auto-cd to parent of its own dir)
 REM   - /api/health and /api/klines work without PG (kline data from DuckDB)
 REM   - PG_DSN defaults to local chan db (127.0.0.1:5432, user postgres)
 REM   - /api/auth/* and stocks/watchlist/monitor routes need PG_DSN
+REM   - WeCom bot (optional, long connection); missing BOT_ID/SECRET -> unconfigured only
+REM       WECOM_ENABLED=1            master switch (0=off, default 1)
+REM       WECOM_BOT_ID=...           bot id
+REM       WECOM_BOT_SECRET=...       long-connection secret (env only; never persist/log)
+REM       WECOM_GROUP_WEBHOOK=...    group robot webhook URL (proactive push)
+REM       WECOM_LLM_CONCURRENCY=4    LLM concurrency limit
+REM       WECOM_LOG_DIR=Log/wecom    interaction log directory
 REM ============================================================================
 
 REM Locate repo root (script lives in Script\, parent is repo root) and cd there
