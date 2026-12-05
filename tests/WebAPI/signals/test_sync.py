@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
-import types
 
 import pytest
 
@@ -269,14 +267,11 @@ def test_dispatch_new_events_calls_alert_engine_when_present(
     use_pg(monkeypatch, signal_store, pg_conn)
     monkeypatch.setattr(sync, "notify", lambda msg: [])
     calls = []
-
-    fake_engine = types.ModuleType("WebAPI.alerts.alert_engine")
-    fake_engine.on_new_events = lambda events: calls.append(events)
-    fake_pkg = types.ModuleType("WebAPI.alerts")
-    fake_pkg.__path__ = []
-    fake_pkg.alert_engine = fake_engine
-    monkeypatch.setitem(sys.modules, "WebAPI.alerts", fake_pkg)
-    monkeypatch.setitem(sys.modules, "WebAPI.alerts.alert_engine", fake_engine)
+    monkeypatch.setattr(
+        sync.alert_engine,
+        "on_new_events",
+        lambda events: calls.append(events),
+    )
 
     added = signal_store.upsert_many([ROW_A], backfilled=False)["added"]
 

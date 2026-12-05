@@ -27,7 +27,8 @@ def _connect():
 def daily_bars(
     code: str, autype: str = "QFQ", start: str = "", end: str = ""
 ) -> list[dict]:
-    """取某 code 的日线（升序），元素 ``{date, open, high, low, close}``。
+    """取某 code 的日线（升序），元素
+    ``{date, open, high, low, close, volume}``。
 
     ``date`` 统一为 ``YYYY-MM-DD``（``kline.time_key`` 截断到日期）；
     ``start``/``end`` 为闭区间日期过滤（空表示不限）。任何异常返回 ``[]``。
@@ -38,7 +39,7 @@ def daily_bars(
     try:
         conn = _connect()
         sql = (
-            "SELECT time_key, open, high, low, close FROM kline "
+            "SELECT time_key, open, high, low, close, volume FROM kline "
             "WHERE code = ? AND kl_type = 'K_DAY' AND autype = ?"
         )
         params: list = [code, autype]
@@ -58,7 +59,7 @@ def daily_bars(
             conn.close()
 
     bars = []
-    for time_key, open_, high, low, close in rows:
+    for time_key, open_, high, low, close, volume in rows:
         if close is None:
             continue
         bars.append(
@@ -68,6 +69,7 @@ def daily_bars(
                 "high": _float(high),
                 "low": _float(low),
                 "close": _float(close),
+                "volume": _float(volume),
             }
         )
     return bars

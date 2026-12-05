@@ -18,6 +18,7 @@ import asyncio
 import logging
 import os
 
+from ..alerts import alert_engine
 from ..notify import Message, notify
 from . import adapters, signal_store
 
@@ -118,7 +119,7 @@ def _body(event: dict) -> str:
 
 
 def dispatch_new_events(events: list[dict]) -> list[dict]:
-    """对新信号发通知；同步调用预警引擎（Task 9 前不存在，忽略即可）。"""
+    """对新信号发通知，并交给预警引擎匹配用户规则。"""
     if not events:
         return []
 
@@ -137,16 +138,10 @@ def dispatch_new_events(events: list[dict]) -> list[dict]:
         except Exception as e:  # notify 契约不抛出，这里只兜底消息构造异常
             log.warning("发送新信号通知失败 %s: %s", event.get("dedup_key"), e)
 
-    # Task 9 的预警引擎：延迟导入，未就绪时只记日志（Task 9 完成后改为直接调用）
     try:
-        from ..alerts import alert_engine
-    except Exception as e:
-        log.warning("预警引擎未就绪（Task 9），跳过: %s", type(e).__name__)
-    else:
-        try:
-            alert_engine.on_new_events(events)
-        except Exception as e:
-            log.warning("预警引擎处理新信号失败: %s: %s", type(e).__name__, e)
+        alert_engine.on_new_events(events)
+    except Exception as e:  # 引擎异常不能中断信号同步
+        log.warning("预警引擎处理新信号失败: %s: %s", type(e).__name__, e)
 
     return events
 
