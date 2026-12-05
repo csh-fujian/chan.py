@@ -371,6 +371,17 @@
                   <el-option label="仅有效" value="false" />
                   <el-option label="仅失效" value="true" />
                 </el-select>
+                <el-select
+                  v-model="patternPredict"
+                  style="width: 130px"
+                  @change="onPatternQueryChange"
+                >
+                  <el-option label="预测：全部" value="" />
+                  <el-option label="有预测点" value="any" />
+                  <el-option label="预测中" value="pending" />
+                  <el-option label="预测已确认" value="confirmed" />
+                  <el-option label="预测已失败" value="failed" />
+                </el-select>
                 <el-input-number
                   v-model="patternScoreMin"
                   :min="0"
@@ -425,6 +436,7 @@
                   </el-table-column>
                   <el-table-column label="确认时间" width="160">
                     <template #default="{ row }">
+                      <el-tag v-if="row.confirmed === false" type="warning" size="small" style="margin-right: 4px">预测中</el-tag>
                       <span class="mono">{{ row.confirm_time_key }}</span>
                     </template>
                   </el-table-column>
@@ -438,8 +450,39 @@
                       <template v-if="row.score !== null">
                         <span class="num" :class="row.score >= 80 ? 'text-rise' : ''">{{ row.score }}</span>
                         <span class="pattern-qual">{{ row.qual }}</span>
+                        <!-- 弱信号标识（2026-12-01 买点验证报告）：45-59 段
+                             20 根胜率 30%（低于 80+ 段的 56%），与高分混排易
+                             误读，统一打标弱化提示 -->
+                        <el-tag
+                          v-if="!row.predict && row.score < 60"
+                          type="info"
+                          size="small"
+                          effect="plain"
+                          class="pattern-weak-tag"
+                        >弱</el-tag>
                       </template>
                       <span v-else class="pattern-qual">未评估</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="预测" width="132">
+                    <template #default="{ row }">
+                      <template v-if="row.predict">
+                        <el-tag
+                          :type="row.predict.outcome === 'failed'
+                            ? 'info'
+                            : row.predict.outcome === 'confirmed' ? 'success' : 'warning'"
+                          size="small"
+                        >
+                          {{ PREDICT_OUTCOME_TAG[row.predict.outcome] }}
+                        </el-tag>
+                        <!-- 证据分语义标注（2026-12-01 买点验证报告）：
+                             预测分排序的是判据证据充分度而非预期收益，
+                             防止被误读为「分数越高越该买」 -->
+                        <span class="pattern-qual mono" title="证据充分度，非预期收益">
+                          {{ row.predict.pre_score }} 证 · 预 {{ row.predict.pre_time }}
+                        </span>
+                      </template>
+                      <span v-else class="pattern-qual">无预测</span>
                     </template>
                   </el-table-column>
                   <el-table-column label="状态" width="90">
@@ -867,6 +910,15 @@ const patternTotal = ref(0)
 const patternLoading = ref(false)
 const patternDateRange = ref<[string, string] | null>(null)
 const patternInvalid = ref('')
+/** 预测状态筛选：'' 全部 / 'any' 有预测 / 'pending' / 'confirmed' / 'failed' */
+const patternPredict = ref('')
+
+/** 预测三态 → 表格标签文案 */
+const PREDICT_OUTCOME_TAG: Record<string, string> = {
+  pending: '预测中',
+  confirmed: '预测确认',
+  failed: '预测失败',
+}
 const patternScoreMin = ref<number | undefined>(undefined)
 const patternQuery = reactive({
   page: 1,
@@ -929,6 +981,7 @@ async function loadPatternList() {
       invalid: patternInvalid.value,
       score_min: patternScoreMin.value ?? null,
       direction: patternDirection.value,
+      predict: patternPredict.value,
     })
     patternRecords.value = res.list.map((it) => ({
       ...it,
@@ -966,6 +1019,7 @@ function onPatternReset() {
   patternDirection.value = ''
   patternDateRange.value = null
   patternInvalid.value = ''
+  patternPredict.value = ''
   patternScoreMin.value = undefined
   onPatternQueryChange()
 }
@@ -1540,6 +1594,13 @@ onBeforeUnmount(() => {
   color: var(--text-secondary, #9ca3af);
   font-size: 12px;
   margin-left: 6px;
+}
+/* 弱信号标识（45-59 分确认段，验证报告结论）：与高分混排时的弱化提示 */
+.pattern-weak-tag {
+  margin-left: 4px;
+  padding: 0 4px;
+  height: 18px;
+  line-height: 16px;
 }
 .pattern-new-badge {
   margin-left: 6px;

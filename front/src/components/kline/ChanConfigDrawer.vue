@@ -399,7 +399,7 @@ const presetParam = computed(
 )
 const presetChoices = computed<Array<string | number>>(() => presetParam.value?.choices ?? [])
 const curPreset = computed(() =>
-  String(store.draft.bsp_preset ?? store.saved?.preset ?? 'standard'),
+  String(store.draft.bsp_preset ?? store.saved?.preset ?? 'default'),
 )
 
 /**

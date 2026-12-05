@@ -100,6 +100,39 @@
         <el-icon><TrendCharts /></el-icon> 均线
       </button>
 
+      <!-- 技术选项：控制图上叠加哪一层技术标注（缠论结构 / 买卖形态）。
+           与「副图指标」同一套 popover 多选交互，视觉语言一致；
+           状态存 chartConfig store，跨刷新保留，默认两项全开。 -->
+      <el-popover
+        v-model:visible="technicalMenuVisible"
+        trigger="click"
+        placement="bottom-start"
+        :width="220"
+        :show-arrow="false"
+      >
+        <template #reference>
+          <button class="indicator-trigger" type="button" title="控制图上叠加的技术标注">
+            <span class="indicator-trigger__label">技术选项</span>
+            <span class="indicator-trigger__val">{{ technicalSummary }}</span>
+            <el-icon class="indicator-trigger__chev"><ArrowDown /></el-icon>
+          </button>
+        </template>
+        <div class="indicator-menu">
+          <div
+            v-for="opt in technicalOptions"
+            :key="opt.value"
+            class="indicator-option"
+            @click="toggleTechnical(opt.value)"
+          >
+            <span
+              class="check-dot"
+              :class="{ 'is-on': opt.value === 'chan' ? chartConfig.showChan : opt.value === 'pattern' ? chartConfig.showPattern : chartConfig.showWeakSignal }"
+            />
+            <span class="technical-option__label">{{ opt.label }}</span>
+          </div>
+        </div>
+      </el-popover>
+
       <!-- 缠论参数配置 — chan-config-panel 5.8 -->
       <button class="btn btn--ghost btn--sm topbar-action" @click="chanConfigVisible = true">
         <el-icon><Setting /></el-icon> 缠论参数
@@ -200,6 +233,7 @@ import { getKLine } from '@/api/modules/kline'
 import { searchStocks } from '@/api/modules/stock'
 import { useAuthStore } from '@/stores/auth'
 import { useChanConfigStore } from '@/stores/chanConfig'
+import { useChartConfigStore } from '@/stores/chartConfig'
 import type { ChanResult } from '@/api/types'
 
 const route = useRoute()
@@ -353,6 +387,30 @@ const indicatorTooltip = computed(() =>
     .map((v) => indicatorOptions.find((o) => o.value === v)?.label ?? v)
     .join('、'),
 )
+
+// 技术选项多选（缠论结构 / 买卖形态）—— 状态存 chartConfig store，
+// KLineChart 内部 watch 后重建 overlay；此处只负责选择控件。
+const chartConfig = useChartConfigStore()
+const technicalMenuVisible = ref(false)
+const technicalOptions = [
+  { label: '缠论（笔/段/中枢/买卖点）', value: 'chan' as const },
+  { label: '买卖形态（K 线形态信号）', value: 'pattern' as const },
+  // 弱信号开关（买点验证报告问题 4，2026-12-01）：<45 分确认点默认隐藏
+  // （胜率 21% 低于随机基线），勾选后才在图上显示
+  { label: '弱信号（低于45分的形态确认）', value: 'weak' as const },
+]
+const technicalSummary = computed(() => {
+  const on: string[] = []
+  if (chartConfig.showChan) on.push('缠论')
+  if (chartConfig.showPattern) on.push('形态')
+  if (chartConfig.showWeakSignal) on.push('弱信号')
+  return on.length === 0 ? '全部关闭' : on.join(' + ')
+})
+function toggleTechnical(value: 'chan' | 'pattern' | 'weak'): void {
+  if (value === 'chan') chartConfig.setTechnicals({ showChan: !chartConfig.showChan })
+  else if (value === 'pattern') chartConfig.setTechnicals({ showPattern: !chartConfig.showPattern })
+  else chartConfig.setTechnicals({ showWeakSignal: !chartConfig.showWeakSignal })
+}
 
 // 左侧面板状态（默认仍为「标的」）
 const panelCollapsed = ref(false)

@@ -1,5 +1,5 @@
 import client from '../client'
-import type { User, Role, Permission, LlmProvider, LlmProviderInput, LlmTestResult } from '@/api/types'
+import type { User, Role, Permission, LlmProvider, LlmProviderInput, LlmProviderUpdateInput, LlmTestResult } from '@/api/types'
 
 // --- 用户 ---
 /** 用户四条件查询参数（AND 组合，均可选；日期为 YYYY-MM-DD，含端点，design D2） */
@@ -81,6 +81,10 @@ export function getLlmProviders() {
 
 export function createLlmProvider(data: LlmProviderInput) {
   return client.post<unknown, LlmProvider>('/system/llm', data)
+}
+
+export function updateLlmProvider(id: number, data: LlmProviderUpdateInput) {
+  return client.put<unknown, { success: boolean }>(`/system/llm/${id}`, data)
 }
 
 export function activateLlmProvider(id: number) {

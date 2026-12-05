@@ -4,7 +4,9 @@ import { useAuthStore } from '@/stores/auth'
 
 const client: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_API_BASE || '/api',
-  timeout: 15000,
+  // K线/缠论/形态全量计算在 8000+ 根K线上要 10~15 秒（22 种形态检测），
+  // 15 秒会把每次首开判成超时。计算类接口单独在调用处覆盖更长超时。
+  timeout: 60000,
   headers: { 'Content-Type': 'application/json' },
 })
 

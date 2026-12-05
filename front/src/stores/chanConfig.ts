@@ -111,8 +111,8 @@ export const useChanConfigStore = defineStore('chanConfig', () => {
   /**
    * 切换档位：没被用户改过的项跟随新档位，改过的项保留。
    *
-   * 不做这一步的话，用户从 standard 切到 legacy 后，草稿里那十余项仍是 standard
-   * 的值 —— `computeOverrides()` 拿 legacy 基线一比，会把它们全判成「用户覆盖」
+   * 不做这一步的话，用户从默认档切到其它档后，草稿里那十余项仍是旧档
+   * 的值 —— `computeOverrides()` 拿新档基线一比，会把它们全判成「用户覆盖」
    * 写死进 overrides，此后切档位再也不跟随预设，档位机制形同虚设。
    *
    * 判定「用户改过」用**切换前档位**的基线比：与旧基线一致的项说明用户没动过。
@@ -123,7 +123,7 @@ export const useChanConfigStore = defineStore('chanConfig', () => {
       draft.value = { ...draft.value, bsp_preset: next }
       return
     }
-    const prev = String(draft.value.bsp_preset ?? saved.value?.preset ?? 'standard')
+    const prev = String(draft.value.bsp_preset ?? saved.value?.preset ?? 'default')
     const oldBase = baselineFor(prev)
     const newBase = baselineFor(next)
     const nextDraft: Record<string, unknown> = {}
@@ -157,7 +157,7 @@ export const useChanConfigStore = defineStore('chanConfig', () => {
    * 就跟着变。拿它当基线时，用户改 A 项保存后 `default` 就等于 A 的新值，下次
    * 只改 B 项保存时 A 会被判成「没改过」而踢出 overrides → A 的改动静默丢失。
    *
-   * 为什么不能只用 `kernel_defaults`：legacy 档会把 `min_zs_cnt` / `bsp1_trend` /
+   * 为什么不能只用 `kernel_defaults`：非默认档会把 `min_zs_cnt` / `bsp1_trend` /
    * `macd_algo` 等十余项展开成不同取值，拿内核默认当基线会把这些**预设带来的**
    * 取值误判成用户覆盖写死进 overrides，此后切档位不再跟随预设。
    */
@@ -169,7 +169,7 @@ export const useChanConfigStore = defineStore('chanConfig', () => {
 
   /** 当前草稿档位对应的基线 */
   function defaultsBaseline(): Record<string, unknown> {
-    const preset = String(draft.value.bsp_preset ?? saved.value?.preset ?? 'standard')
+    const preset = String(draft.value.bsp_preset ?? saved.value?.preset ?? 'default')
     return baselineFor(preset)
   }
 
@@ -204,14 +204,14 @@ export const useChanConfigStore = defineStore('chanConfig', () => {
   /**
    * 恢复默认值：把草稿重置为**当前档位预设展开后**的默认值。
    *
-   * 只回到当前档位，不强制回 standard —— 用户选 legacy 后点「恢复默认」，
-   * 期望的是「legacy 档的开箱值」，而不是被悄悄切回 standard。
+   * 只回到当前档位，不强制回默认档 —— 用户选自定义档后点「恢复默认」，
+   * 期望的是「自定义档的开箱值」，而不是被悄悄切回默认档。
    * 只改草稿，`saved` 不动 —— 仍需用户点保存才生效。
    */
   function resetToDefaults(): void {
     if (!schema.value) return
     const baseline = defaultsBaseline()
-    const preset = draft.value.bsp_preset ?? saved.value?.preset ?? 'standard'
+    const preset = draft.value.bsp_preset ?? saved.value?.preset ?? 'default'
     const next: Record<string, unknown> = {}
     for (const p of schema.value.params) {
       next[p.key] = p.key in baseline ? baseline[p.key] : p.default
@@ -255,7 +255,7 @@ export const useChanConfigStore = defineStore('chanConfig', () => {
     saving.value = true
     try {
       const overrides = computeOverrides()
-      const preset = (draft.value.bsp_preset as string) ?? saved.value?.preset ?? 'standard'
+      const preset = (draft.value.bsp_preset as string) ?? saved.value?.preset ?? 'default'
       // 全量快照：保存时的全部生效值，仅供后端展示/审计
       const result = await saveChanConfig({
         overrides,

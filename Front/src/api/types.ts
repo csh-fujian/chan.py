@@ -745,6 +745,14 @@ export interface LlmProviderInput {
   model: string
 }
 
+/** 更新供应商请求体（api_key 省略表示不修改） */
+export interface LlmProviderUpdateInput {
+  name: string
+  base_url: string
+  model: string
+  api_key?: string
+}
+
 /** 测试连接结果 */
 export interface LlmTestResult {
   ok: boolean

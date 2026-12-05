@@ -255,8 +255,11 @@
                 <span v-else class="badge badge--default">未激活</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="220" align="right">
+            <el-table-column label="操作" width="300" align="right">
               <template #default="{ row }">
+                <el-button v-permission="'manage'" link type="primary" size="small" @click="openLlmEdit(row)">
+                  编辑
+                </el-button>
                 <el-button
                   v-permission="'manage'"
                   link
@@ -286,7 +289,7 @@
 
     <UserDialog v-model="userDialogVisible" :user="editingUser" :roles="roles" @saved="onUserSaved" />
     <RoleDialog v-model="roleDialogVisible" :role="editingRole" :permissions="permissions" @saved="loadRoles" />
-    <LlmProviderDialog v-model="llmDialogVisible" @saved="loadLlm" />
+    <LlmProviderDialog v-model="llmDialogVisible" :provider="editingLlm" @saved="loadLlm" />
 
     <!-- 重置密码对话框（管理员输入新密码，design D2 契约） -->
     <el-dialog
@@ -742,6 +745,7 @@ async function onSavePerms() {
 const llmProviders = ref<LlmProvider[]>([])
 const llmLoading = ref(false)
 const llmDialogVisible = ref(false)
+const editingLlm = ref<LlmProvider | null>(null)
 const llmTestResult = ref<LlmTestResult | null>(null)
 
 async function loadLlm() {
@@ -756,6 +760,12 @@ async function loadLlm() {
 }
 
 function openLlmCreate() {
+  editingLlm.value = null
+  llmDialogVisible.value = true
+}
+
+function openLlmEdit(row: LlmProvider) {
+  editingLlm.value = { ...row }
   llmDialogVisible.value = true
 }
 

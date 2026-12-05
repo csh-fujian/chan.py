@@ -80,16 +80,48 @@ let registered = false
 /** hover 钩子（bsp-ladder-change D5）：figure 命中 → KLineChart 注入的 tooltip 控制回调。
  *  模块级单例：chan_bsp overlay 是全图唯一的买卖点层，注册期由 KLineChart 注入
  *  实现后，绘制端 figure 的 onMouseEnter/onMouseLeave 转发到该钩子（携带 meta 与
- *  鼠标事件坐标）。图卸载/重建时置 null。 */
+ *  鼠标事件坐标）。图卸载/重建时置 null。
+ *
+ *  onClick / onDoubleClick（浮窗三态）：单击把浮窗「钉住」（离开图标不消失），
+ *  双击取消钉住并关闭浮窗。overlay 级回调没有图元命中判别，这里按鼠标坐标
+ *  反查最近的买卖点框，避免点空白处也触发。 */
 export interface ChanBspHoverHooks {
   onEnter?: (meta: ChanBspMeta, event: { x: number; y: number }) => void
   onLeave?: () => void
+  onClick?: (meta: ChanBspMeta, event: { x: number; y: number }) => void
+  onDoubleClick?: (meta: ChanBspMeta, event: { x: number; y: number }) => void
 }
 let hoverHooks: ChanBspHoverHooks | null = null
 
 /** 注入 hover 钩子（幂等；null = 移除） */
 export function setChanBspHoverHooks(hooks: ChanBspHoverHooks | null): void {
   hoverHooks = hooks
+}
+
+/**
+ * 已绘制框体位置登记表（meta 下标 → 屏幕坐标矩形）。
+ *
+ * overlay 级 onClick/onDoubleClick 只给鼠标坐标，不给 figureKey，无法判断点中的
+ * 是哪个框。绘制时顺手把每个框的位置记下来（createPointFigures 与事件同一套
+ * 坐标），点击时按矩形命中反查。重建 overlay 时由 KLineChart 清空。
+ */
+const boxRects = new Map<string, { x0: number; y0: number; x1: number; y1: number }>()
+
+/** 清空框体位置登记（overlay 重建前调用，防止旧坐标残留） */
+export function resetChanBspHitRects(): void {
+  boxRects.clear()
+}
+
+/** 按坐标反查命中的买卖点 meta 下标（容差 4px，便于点中描边） */
+function hitBoxAt(overlayId: string, x: number, y: number): number | null {
+  const pad = 4
+  for (const [key, r] of boxRects) {
+    if (!key.startsWith(`${overlayId}:`)) continue
+    if (x >= r.x0 - pad && x <= r.x1 + pad && y >= r.y0 - pad && y <= r.y1 + pad) {
+      return Number(key.slice(overlayId.length + 1))
+    }
+  }
+  return null
 }
 
 /** 框体 figure 稳定 key：`bsp:<meta 下标>`（onMouseEnter 回调的 figureKey 反查 meta） */
@@ -122,6 +154,32 @@ export function registerChanBsp(): void {
     onMouseLeave: (_event) => {
       hoverHooks?.onLeave?.()
       return false
+    },
+    // 单击框体 → 钉住浮窗（离开图标也展示，直到点关闭按钮或双击）
+    onClick: (event) => {
+      const overlay = event?.overlay
+      if (!overlay || !hoverHooks?.onClick) return false
+      const x = typeof event.x === 'number' ? event.x : 0
+      const y = typeof event.y === 'number' ? event.y : 0
+      const idx = hitBoxAt(overlay.id, x, y)
+      if (idx === null) return false
+      const m = (overlay.extendData as ChanBspMeta[] | undefined)?.[idx]
+      if (!m) return false
+      hoverHooks.onClick(m, { x, y })
+      return true
+    },
+    // 双击框体 → 取消钉住并关闭浮窗
+    onDoubleClick: (event) => {
+      const overlay = event?.overlay
+      if (!overlay || !hoverHooks?.onDoubleClick) return false
+      const x = typeof event.x === 'number' ? event.x : 0
+      const y = typeof event.y === 'number' ? event.y : 0
+      const idx = hitBoxAt(overlay.id, x, y)
+      if (idx === null) return false
+      const m = (overlay.extendData as ChanBspMeta[] | undefined)?.[idx]
+      if (!m) return false
+      hoverHooks.onDoubleClick(m, { x, y })
+      return true
     },
     createPointFigures: (params): OverlayFigure[] => {
       const { overlay, coordinates, yAxis } = params
@@ -201,6 +259,14 @@ export function registerChanBsp(): void {
             borderDashedValue: [2, 2],
             borderRadius: 3,
           },
+        })
+        // 登记框体屏幕坐标：overlay 级 onClick/onDoubleClick 只给鼠标位置，
+        // 需要按矩形命中反查是哪个买卖点（见 hitBoxAt）
+        boxRects.set(`${overlay.id}:${metaIndex}`, {
+          x0: cx - width / 2,
+          y0: boxTop,
+          x1: cx + width / 2,
+          y1: boxBottom,
         })
 
         // 文字标签居中于框内（事件转发给框体 rect：同 key 命中，免逐字命中抖动）

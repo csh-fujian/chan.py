@@ -17,7 +17,14 @@ export interface VolMaConfig {
  * 读写模式沿用 auth.ts 的显式 localStorage 读写。
  */
 const STORAGE_KEY = 'chan_chart_config'
-const CONFIG_VERSION = 1
+/**
+ * v1 → v2：新增「技术选项」显示开关（showChan / showPattern）。
+ * v1 负载仍可读入（缺失字段补默认 true），不会丢用户已存的均线配置。
+ * v2 → v3：新增「弱信号」显示开关（showWeakSignal）。v2 负载可读入
+ * （缺失字段补默认 false——买点验证报告结论：<45 分确认点胜率 21%，
+ * 低于随机基线约 30~40%，对用户是负信息，默认隐藏）。
+ */
+const CONFIG_VERSION = 3
 
 /**
  * 主图默认均线 5/10/20/60，四条互异颜色。
@@ -37,6 +44,13 @@ interface PersistedConfig {
   version: number
   mainMA: MaLineConfig[]
   volMA: VolMaConfig[]
+  /** 技术显示开关（v2+）：缠论结构 overlay / 买卖形态 overlay */
+  showChan: boolean
+  showPattern: boolean
+  /** 弱信号显示开关（v3+，默认 false）：<45 分的确认点默认隐藏。
+   * 买点验证报告（2026-12-01）表2：<45 分确认点 20 根胜率 21%，低于
+   * 任意日买入的随机基线（约 30~40%）——展示它是负信息，默认折叠。 */
+  showWeakSignal?: boolean
 }
 
 function isIntegerDays(d: unknown): d is number {
@@ -57,7 +71,9 @@ function loadPersisted(): PersistedConfig | null {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedConfig>
-    if (parsed.version !== CONFIG_VERSION) {
+    // v1 没有 showChan/showPattern：允许读入（后续以默认 true 补齐），
+    // 只有主/量均线结构不合法时才整体回退默认，避免老用户丢配置。
+    if (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== CONFIG_VERSION) {
       console.warn('[chartConfig.loadPersisted] 持久化版本不匹配，使用默认配置', {
         version: parsed.version,
         expected: CONFIG_VERSION,
@@ -96,7 +112,15 @@ function loadPersisted(): PersistedConfig | null {
       seenVol.add(item.days)
       volMA.push({ days: item.days })
     }
-    return { version: CONFIG_VERSION, mainMA, volMA }
+    return {
+      version: CONFIG_VERSION,
+      mainMA,
+      volMA,
+      showChan: parsed.showChan !== false,
+      showPattern: parsed.showPattern !== false,
+      // v2 负载没有该字段：默认 false（弱信号默认隐藏）
+      showWeakSignal: parsed.showWeakSignal === true,
+    }
   } catch (e) {
     console.warn('[chartConfig.loadPersisted] 持久化配置解析失败，使用默认配置', {
       error: e instanceof Error ? e.message : String(e),
@@ -149,6 +173,11 @@ export const useChartConfigStore = defineStore('chartConfig', () => {
   const persisted = loadPersisted()
   const mainMA = ref<MaLineConfig[]>(persisted?.mainMA ?? DEFAULT_MAIN_MA.map((m) => ({ ...m })))
   const volMA = ref<VolMaConfig[]>(persisted?.volMA ?? DEFAULT_VOL_MA.map((v) => ({ ...v })))
+  /** 技术显示开关：缠论结构（笔/段/中枢/买卖点）/ 买卖形态（形态信号标签） */
+  const showChan = ref(persisted?.showChan ?? true)
+  const showPattern = ref(persisted?.showPattern ?? true)
+  /** 弱信号（<45 分确认点）显示开关：默认隐藏（负信息），用户可显式打开 */
+  const showWeakSignal = ref(persisted?.showWeakSignal ?? false)
 
   /** 落盘当前配置（版本化负载） */
   function persist(): void {
@@ -157,6 +186,9 @@ export const useChartConfigStore = defineStore('chartConfig', () => {
         version: CONFIG_VERSION,
         mainMA: mainMA.value,
         volMA: volMA.value,
+        showChan: showChan.value,
+        showPattern: showPattern.value,
+        showWeakSignal: showWeakSignal.value,
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
     } catch (e) {
@@ -178,10 +210,22 @@ export const useChartConfigStore = defineStore('chartConfig', () => {
     persist()
   }
 
+  /** 更新技术显示开关（缠论结构 / 买卖形态 / 弱信号），图表侧 watch 后重建 overlay */
+  function setTechnicals(next: { showChan?: boolean; showPattern?: boolean; showWeakSignal?: boolean }): void {
+    if (typeof next.showChan === 'boolean') showChan.value = next.showChan
+    if (typeof next.showPattern === 'boolean') showPattern.value = next.showPattern
+    if (typeof next.showWeakSignal === 'boolean') showWeakSignal.value = next.showWeakSignal
+    persist()
+  }
+
   return {
     mainMA,
     volMA,
+    showChan,
+    showPattern,
+    showWeakSignal,
     setMainMA,
     setVolMA,
+    setTechnicals,
   }
 })

@@ -24,8 +24,16 @@
     <div
       v-if="bspLadderTip.show"
       class="bsp-ladder-tip"
+      :class="{ 'is-pinned': bspLadderTip.pinned }"
       :style="{ top: `${bspLadderTip.top}px`, left: `${bspLadderTip.left}px` }"
     >
+      <!-- 关闭按钮：钉住态必须能手动关（离开图标不会自动消失） -->
+      <button
+        type="button"
+        class="tip-close"
+        :title="bspLadderTip.pinned ? '关闭固定浮窗' : '关闭'"
+        @click.stop="hideBspLadderTip(true)"
+      >×</button>
       <div class="bsp-ladder-tip__head">
         <span class="bsp-ladder-tip__badge" :class="`badge--${ladderBadgeClass(bspLadderTip.ladder)}`">
           {{ bspLadderTip.ladder ? bspLadderTip.ladder : '未定级' }}
@@ -74,13 +82,16 @@
       <!-- 三轴区块（chan-bsp-ladder-change）：每个已达成的轴一行，
            未达成的轴不展示（证据缺席比「明确没有」更准确）。
            轴名与档名已改为白话（小级别印证 / 反转力度 / 初步成形…），
-           编号留在左侧徽章里作辅助标识。 -->
+           编号留在左侧徽章里作辅助标识。
+           悬浮某行 → 在固定浮窗内继续弹出该小层级的说明（二级浮窗），
+           比 title 属性的浏览器原生提示更可控、也不会被浮窗遮挡。 -->
       <div class="bsp-ladder-tip__rows">
         <div
           v-for="info in ladderInfosOf(bspLadderTip.ladder)"
           :key="info.level"
           class="bsp-ladder-tip__row is-current"
-          :title="info.desc"
+          @mouseenter="showAxisDetail(info)"
+          @mouseleave="hideAxisDetail"
         >
           <span class="bsp-ladder-tip__lv mono">{{ info.level }}</span>
           <span class="bsp-ladder-tip__name">{{ info.axis }} · {{ info.name }}</span>
@@ -92,10 +103,114 @@
           <span class="bsp-ladder-tip__pos">--</span>
         </div>
       </div>
+      <!-- 二级说明浮窗：解释某一行小层级「具体确认了什么 / 还差什么」 -->
+      <div v-if="axisDetail.show" class="axis-detail">
+        <div class="axis-detail__head">
+          <span class="axis-detail__lv mono">{{ axisDetail.level }}</span>
+          <span class="axis-detail__axis">{{ axisDetail.axis }}</span>
+          <span class="axis-detail__name">{{ axisDetail.name }}</span>
+        </div>
+        <div class="axis-detail__desc">{{ axisDetail.desc }}</div>
+      </div>
       <div class="bsp-ladder-tip__note">
         {{ bspLadderTip.entry
           ? '介入点为暂时性标记：随行情推进可能翻转（最终不再命中），历史已确认段不标注。'
           : LADDER_ORDER_NOTE }}
+      </div>
+    </div>
+
+    <!-- 形态信号 hover 说明卡（chan-pattern-signal）：
+         canvas 标签无法挂 el-tooltip，走注入的 hover 钩子 + 绝对定位浮层。
+         说明「是什么形态、为什么成立、后市逻辑、要注意什么」。 -->
+    <div
+      v-if="patternTip.show"
+      class="pattern-tip"
+      :class="[patternTip.direction === 'sell' ? 'is-sell' : 'is-buy', { 'is-pinned': patternTip.pinned }]"
+      :style="{ top: `${patternTip.top}px`, left: `${patternTip.left}px` }"
+    >
+      <!-- 关闭按钮：钉住态必须能手动关（离开标签不会自动消失） -->
+      <button
+        type="button"
+        class="tip-close"
+        :title="patternTip.pinned ? '关闭固定浮窗' : '关闭'"
+        @click.stop="hidePatternTip(true)"
+      >×</button>
+      <div class="pattern-tip__head">
+        <span class="pattern-tip__dir">
+          {{ patternTip.isPredict
+            ? (OUTCOME_TITLE[patternTip.outcome] || '预测')
+            : (patternTip.direction === 'sell' ? '顶部形态' : '底部形态') }}
+        </span>
+        <span class="pattern-tip__name">{{ patternTip.name }}</span>
+        <span class="pattern-tip__score mono">
+          {{ patternTip.isPredict ? patternTip.preScore : patternTip.score
+          }}<span class="pattern-tip__unit">/100</span>
+        </span>
+        <span v-if="patternTip.isPredict" class="pattern-tip__score-note">证据分</span>
+      </div>
+      <div class="pattern-tip__meta">
+        <span class="pattern-tip__time mono">
+          {{ patternTip.isPredict ? patternTip.preTime : patternTip.confirmTime }}
+        </span>
+        <span v-if="patternTip.isPredict ? patternTip.preQual : patternTip.qual" class="pattern-tip__qual">
+          {{ patternTip.isPredict ? patternTip.preQual : patternTip.qual }}
+        </span>
+        <span v-if="!patternTip.isPredict && patternTip.invalid" class="pattern-tip__invalid">已失效</span>
+        <!-- 弱信号段（45~59 确认分）：质量洼地提示（买点验证报告问题 4） -->
+        <span v-if="!patternTip.isPredict && patternTip.weak" class="pattern-tip__weak">弱信号</span>
+        <span v-if="patternTip.isPredict && patternTip.outcomeTime" class="pattern-tip__time mono">
+          → {{ patternTip.outcomeTime }}
+        </span>
+      </div>
+      <div v-if="patternTip.brief" class="pattern-tip__brief">{{ patternTip.brief }}</div>
+
+      <!-- 预测专属区块：两族证据 + 三态说明 + 风控（仅预测浮窗渲染） -->
+      <template v-if="patternTip.isPredict">
+        <div v-if="patternTip.predictEvidence.length" class="pattern-tip__section">
+          <div class="pattern-tip__label">提前预判证据</div>
+          <ul class="pattern-tip__list">
+            <li v-for="(line, i) in patternTip.predictEvidence" :key="i">{{ line }}</li>
+          </ul>
+        </div>
+        <div v-if="OUTCOME_LABEL[patternTip.outcome]" class="pattern-tip__section">
+          <div class="pattern-tip__label">当前状态</div>
+          <div class="pattern-tip__text">{{ OUTCOME_LABEL[patternTip.outcome] }}</div>
+        </div>
+        <div v-if="patternTip.predictLogic.length" class="pattern-tip__section">
+          <div class="pattern-tip__label">预测逻辑</div>
+          <ul class="pattern-tip__list">
+            <li v-for="(line, i) in patternTip.predictLogic" :key="i">{{ line }}</li>
+          </ul>
+        </div>
+        <div v-if="patternTip.predictRisk" class="pattern-tip__veto">⚠ {{ patternTip.predictRisk }}</div>
+      </template>
+
+      <div v-if="patternTip.confirmDesc" class="pattern-tip__section">
+        <div class="pattern-tip__label">确认条件</div>
+        <div class="pattern-tip__text">{{ patternTip.confirmDesc }}</div>
+      </div>
+      <div v-if="patternTip.marketLogic.length" class="pattern-tip__section">
+        <div class="pattern-tip__label">形态逻辑</div>
+        <ul class="pattern-tip__list">
+          <li v-for="(line, i) in patternTip.marketLogic" :key="i">{{ line }}</li>
+        </ul>
+      </div>
+      <div v-if="patternTip.cautions.length" class="pattern-tip__section is-caution">
+        <div class="pattern-tip__label">注意事项</div>
+        <ul class="pattern-tip__list">
+          <li v-for="(line, i) in patternTip.cautions" :key="i">{{ line }}</li>
+        </ul>
+      </div>
+      <div v-if="patternTip.divergenceText" class="pattern-tip__divergence">
+        ◆ MACD{{ patternTip.divergenceText }}
+      </div>
+      <div v-if="patternTip.vetoText" class="pattern-tip__veto">⚠ {{ patternTip.vetoText }}</div>
+      <div class="pattern-tip__disc">
+        <template v-if="patternTip.isPredict">
+          预测分数为证据充分度（判据成立强度），非预期收益：高分仅代表量价
+          证据更完整，不等于后市涨幅更大，不构成投资建议
+        </template>
+        <template v-else>形态证据充分度，不构成投资建议</template>
       </div>
     </div>
   </div>
@@ -127,17 +242,23 @@ import {
   chanBspLabel,
   bspBoxSize,
   vBspRadius,
+  BADGE_LANES,
   setChanBspHoverHooks,
+  resetChanBspHitRects,
   setChanPatternClickHooks,
   setChanSellPatternClickHooks,
+  setChanPredictClickHooks,
+  OUTCOME_SUFFIX,
   type ChanBspMeta,
   type ChanVBspMeta,
   type ChanBiMeta,
   type ChanSegMeta,
   type ChanPatternMeta,
   type ChanSellPatternMeta,
+  type ChanPredictMeta,
+  type PredictOutcome,
 } from '@/components/chan'
-import type { KlinePatternItem } from '@/api/modules/pattern'
+import { getPatternMeta, type KlinePatternItem, type PatternMetaItem } from '@/api/modules/pattern'
 import {
   gradeSummary,
   gradeTone,
@@ -232,6 +353,8 @@ interface BspLadderTip {
   show: boolean
   top: number
   left: number
+  /** 是否被单击「钉住」：钉住后 onMouseLeave 不清屏，须点关闭按钮或双击图标 */
+  pinned?: boolean
   /** 三轴组合串（`L2|L2-3|L3-2`）或 `L4` 或 null（未定级） */
   ladder: string | null
   /** 用户可读分级（chan-bsp-grading）：tooltip 顶部的主结论 */
@@ -246,6 +369,7 @@ interface BspLadderTip {
 }
 const bspLadderTip = ref<BspLadderTip>({
   show: false, top: 0, left: 0, ladder: null, grade: null, isBuy: true, typesLabel: '',
+  pinned: false,
 })
 
 /** 级别 → 徽章色（chan-bsp-ladder-change：按轴分色，与买卖点页级别列一致） */
@@ -264,6 +388,31 @@ function ladderInfosOf(ladder: string | null): LadderInfo[] {
   return ladder ? ladderInfos(ladder) : []
 }
 
+/**
+ * 二级说明浮窗（悬浮固定浮窗里的某一行小层级）。
+ *
+ * 一级浮窗用一行 `轴 · 档` 概括，用户看不出「这个档具体确认了什么」。
+ * 悬浮该行时在浮窗内继续展开 `LadderInfo.desc`（本就是一句白话说明），
+ * 形成「买卖点 → 分层级 → 单层级含义」的逐层下钻。
+ */
+const axisDetail = ref<{ show: boolean; level: string; axis: string; name: string; desc: string }>({
+  show: false, level: '', axis: '', name: '', desc: '',
+})
+
+function showAxisDetail(info: LadderInfo): void {
+  axisDetail.value = {
+    show: true,
+    level: info.level,
+    axis: info.axis,
+    name: info.name,
+    desc: info.desc,
+  }
+}
+
+function hideAxisDetail(): void {
+  axisDetail.value.show = false
+}
+
 /** 估算浮层尺寸（定宽 + 估算高：头部 + 4 行 + 脚注），用于越界翻转 */
 const TIP_WIDTH = 300
 const TIP_HEIGHT = 210
@@ -276,7 +425,16 @@ const TIP_GRADE_EXTRA = 96
 /** 浮层与鼠标的间隙 */
 const TIP_GAP = 14
 
-/** figure 命中 → 展示浮层（位置贴鼠标右上；右缘/下缘越界翻转） */
+/**
+ * 展示浮层（悬浮态）。三态语义（联动效果）：
+ *  - hover 进入 → 展示，`pinned=false`
+ *  - hover 离开 → 未钉住才关闭（`hideBspLadderTip`）
+ *  - 单击图标 → 钉住（`pinBspLadderTip`）
+ *  - 双击图标 / 点浮窗关闭按钮 → 强制关闭（`hideBspLadderTip(true)`）
+ *
+ * 已钉住时再 hover 其它点要「换人但保持钉住」：位置与内容跟着新点走，
+ * pinned 不变 —— 否则用户钉住后滑过别的点，浮窗会被意外解钉。
+ */
 function showBspLadderTip(meta: ChanBspMeta, x: number, y: number): void {
   const label = chanBspLabel(meta.types, meta.isBuy, meta.entry)
   const tipH = TIP_HEIGHT + (meta.grade ? TIP_GRADE_EXTRA : 0)
@@ -301,11 +459,350 @@ function showBspLadderTip(meta: ChanBspMeta, x: number, y: number): void {
     entry: meta.entry,
     entryMethod: meta.entryMethod,
     entryLevel: meta.entryLevel,
+    // 换内容不动钉住态：钉住是「用户的意图」，不是「这一条的内容」
+    pinned: bspLadderTip.value.pinned,
   }
 }
 
-function hideBspLadderTip(): void {
+/** 单击图标 → 钉住浮窗（离开图标也展示，须点关闭按钮或双击图标） */
+function pinBspLadderTip(meta: ChanBspMeta, x: number, y: number): void {
+  showBspLadderTip(meta, x, y)
+  bspLadderTip.value.pinned = true
+}
+
+/**
+ * 关闭浮窗。
+ * @param force true = 用户显式关闭（关闭按钮 / 双击图标），钉住态也关；
+ *              false = hover 离开，钉住态不关。
+ */
+function hideBspLadderTip(force = false): void {
+  if (bspLadderTip.value.pinned && !force) return
   bspLadderTip.value.show = false
+  bspLadderTip.value.pinned = false
+}
+
+// ---------------------------------------------------------------------------
+// 形态信号 hover 说明卡（chan-pattern-signal 第 2 点：悬浮解释形态逻辑）
+// hover 钩子由 chan_pattern / chan_sell_pattern 注册期注入，这里渲染 HTML 浮层。
+// 文案来源：/api/pattern/meta（brief / confirm_desc / market_logic / cautions），
+// 信号自身的分数、确认时间取自 lastResult.pattern。
+// ---------------------------------------------------------------------------
+interface PatternTipState {
+  show: boolean
+  top: number
+  left: number
+  /** 是否被单击「钉住」：钉住后 onMouseLeave 不清屏，须点关闭按钮或双击标签 */
+  pinned: boolean
+  direction: 'buy' | 'sell'
+  name: string
+  type: string
+  score: number
+  qual: string
+  invalid: boolean
+  /** 弱信号段（45~59 确认分）：浮窗显示质量洼地提示 */
+  weak: boolean
+  confirmTime: string
+  brief: string
+  confirmDesc: string
+  marketLogic: string[]
+  cautions: string[]
+  vetoText: string
+  /** MACD 背离附加分白话（如「顶背离 共振 +20」；无背离为空） */
+  divergenceText: string
+
+  // --- 预测三态（XXX-预，2026-11-29）：仅预测浮窗填充，其余为空 --------
+  /** 是否为预测点浮窗（模板据此切换标题与区块） */
+  isPredict: boolean
+  /** 预测可信度（与 score 分开：预测分永远 ≤95） */
+  preScore: number
+  preQual: string
+  /** 预测 / 预测确认 / 预测失败 */
+  outcome: 'pending' | 'confirmed' | 'failed' | ''
+  preTime: string
+  outcomeTime: string
+  /** 两族判据的白话（缩量比 / 承接比 / MACD 求和） */
+  predictEvidence: string[]
+  /** 预测说明（PREDICT_META.logic + risk + outcome 白话） */
+  predictLogic: string[]
+  predictRisk: string
+}
+
+function emptyPatternTip(): PatternTipState {
+  return {
+    show: false,
+    top: 0,
+    left: 0,
+    pinned: false,
+    direction: 'buy',
+    name: '',
+    type: '',
+    score: 0,
+    qual: '',
+    invalid: false,
+    weak: false,
+    confirmTime: '',
+    brief: '',
+    confirmDesc: '',
+    marketLogic: [],
+    cautions: [],
+    vetoText: '',
+    divergenceText: '',
+    isPredict: false,
+    preScore: 0,
+    preQual: '',
+    outcome: '',
+    preTime: '',
+    outcomeTime: '',
+    predictEvidence: [],
+    predictLogic: [],
+    predictRisk: '',
+  }
+}
+
+const patternTip = ref<PatternTipState>(emptyPatternTip())
+
+/** 形态元数据缓存（type → 静态文案）；/api/pattern/meta 失败时留空，浮层退化为信号自身字段 */
+const patternMetaMap = ref<Record<string, PatternMetaItem>>({})
+/** 一票否决原因键 → 白话 */
+const patternVetoText = ref<Record<string, string>>({})
+let patternMetaLoaded = false
+
+async function loadPatternMeta(): Promise<void> {
+  if (patternMetaLoaded) return
+  patternMetaLoaded = true
+  try {
+    const res = await getPatternMeta()
+    patternMetaMap.value = res?.patterns ?? {}
+    patternVetoText.value = res?.veto_text ?? {}
+  } catch (e) {
+    // 文案是锦上添花：拉不到不影响图上的标记本身，浮层只显示信号自带字段
+    console.warn('[KLineChart.loadPatternMeta] 形态元数据加载失败，悬浮说明将退化为简版', {
+      error: e instanceof Error ? e.message : String(e),
+    })
+  }
+}
+
+const PATTERN_TIP_WIDTH = 320
+const PATTERN_TIP_GAP = 14
+
+/** 组装并展示形态说明浮层（右缘/下缘越界翻转）。
+ *  三态语义同 `showBspLadderTip`：hover 展示、离开未钉住才关、单击钉住、双击/关闭按钮强关。 */
+function showPatternTip(
+  meta: { name: string; type: string; score: number; qual: string; invalid: boolean; weak?: boolean },
+  direction: 'buy' | 'sell',
+  x: number,
+  y: number,
+): void {
+  const result = lastResult
+  // 同类型可能有多条信号：优先取分数、确认时间都对得上的那一条
+  const hit =
+    result?.pattern?.find(
+      (p) => p.type === meta.type && p.score === meta.score && (p.direction ?? 'buy') === direction,
+    ) ?? result?.pattern?.find((p) => p.type === meta.type)
+  const md = patternMetaMap.value[meta.type]
+  // 浮层高度随内容变化（有的形态 3 条逻辑、有的 5 条），故用估高做越界钳制
+  const logicCount = md?.market_logic?.length ?? 0
+  const cautionCount = (md?.cautions ?? hit?.cautions ?? []).length
+  const estH = 132 + logicCount * 20 + cautionCount * 20 + (hit?.veto ? 22 : 0)
+  let left = x + PATTERN_TIP_GAP
+  let top = y - estH / 2
+  const wrapW = chartRef.value?.clientWidth ?? 0
+  const wrapH = chartRef.value?.clientHeight ?? 0
+  if (wrapW > 0 && left + PATTERN_TIP_WIDTH > wrapW) left = x - PATTERN_TIP_WIDTH - PATTERN_TIP_GAP
+  if (left < 4) left = 4
+  if (top < 4) top = 4
+  if (wrapH > 0 && top + estH > wrapH - 4) top = Math.max(4, wrapH - estH - 4)
+  patternTip.value = {
+    ...emptyPatternTip(),
+    show: true,
+    top,
+    left,
+    // 换内容不动钉住态（同 showBspLadderTip）
+    pinned: patternTip.value.pinned,
+    direction,
+    name: md?.name || meta.name,
+    type: meta.type,
+    score: meta.score,
+    qual: meta.qual,
+    invalid: meta.invalid,
+    weak: meta.weak === true,
+    confirmTime: hit?.confirm_time ?? '',
+    brief: md?.brief ?? '',
+    confirmDesc: md?.confirm_desc ?? '',
+    marketLogic: md?.market_logic ?? [],
+    cautions: md?.cautions ?? hit?.cautions ?? [],
+    vetoText: hit?.veto ? (patternVetoText.value[hit.veto] ?? '') : '',
+    divergenceText: formatDivergenceText(hit?.divergence),
+  }
+}
+
+/** MACD 背离附加分 → 浮窗白话（无背离返回空串不渲染） */
+function formatDivergenceText(d?: KlinePatternItem['divergence']): string {
+  if (!d) return ''
+  const label = d.type === 'top' ? '顶背离' : '底背离'
+  const deg = d.strength >= 1 ? '重度' : d.strength >= 0.7 ? '中度' : '轻度'
+  return `${label}（${deg}）形态动能共振 +${d.bonus} 分`
+}
+
+/** 单击形态标签 → 钉住浮窗 */
+function pinPatternTip(
+  meta: { name: string; type: string; score: number; qual: string; invalid: boolean; weak?: boolean },
+  direction: 'buy' | 'sell',
+  x: number,
+  y: number,
+): void {
+  showPatternTip(meta, direction, x, y)
+  patternTip.value.pinned = true
+}
+
+/** 预测浮窗标题（三态） */
+const OUTCOME_TITLE: Record<string, string> = {
+  pending: '预测 · 待定',
+  confirmed: '预测 · 已确认',
+  failed: '预测 · 已失败',
+}
+
+/** 三态白话（与后端 PREDICT_META.outcome 同文案），模板直接用 */
+const OUTCOME_LABEL: Record<string, string> = {
+  pending: '预测中：已给出预判，尚未站上参考线，也未跌破保护位',
+  confirmed: '预测确认：收盘站上参考线，形态进入正式确认阶段',
+  failed: '预测失败：跌破结构低点保护位，预判被市场否证',
+}
+
+/** 预测证据 → 白话行（把 evidence 里的量柱求和/缩量比/承接比说成人话） */
+function formatPredictEvidence(ev: Record<string, unknown> | undefined): string[] {
+  if (!ev || Object.keys(ev).length === 0) return []
+  const num = (k: string) => (typeof ev[k] === 'number' ? (ev[k] as number) : null)
+  const out: string[] = []
+  const dist = num('dist_to_ref')
+  // 杯柄：四步量能节奏（下跌缩量 → 柄底极致缩量 → 底分型 → 右根放量）
+  // 与 W 底模版的两族判据不是同一套证据，分开渲染
+  if (ev.family === 'cup_handle_vol_rhythm') {
+    const dv = num('decline_vol_ratio')
+    if (dv !== null) out.push(`① 杯体下跌段量能萎缩到 ${(dv * 100).toFixed(0)}%（越小抛压越尽）`)
+    const hs = num('handle_shrink')
+    if (hs !== null) {
+      out.push(
+        `② 柄区均量缩到自身前段回落量的 ${(hs * 100).toFixed(0)}%` + '，极致缩量',
+      )
+    }
+    out.push('③ 柄底起形成三 K 底分型')
+    const vr = num('vol_ratio_vs_handle')
+    if (vr !== null) out.push(`④ 底分型右根放量 ${vr.toFixed(2)} 倍于柄区均量（放量即为预测点）`)
+    if (dist !== null) out.push(`距突破线（柄区高点）${(dist * 100).toFixed(1)}%`)
+    return out
+  }
+  const shrink = num('shrink')
+  const s1 = num('s1_vol')
+  const s3 = num('s3_vol')
+  if (shrink !== null) {
+    out.push(
+      `第一族 抛压衰竭：第三段量柱 ${s3?.toFixed(0) ?? '-'} vs 第一段 ${s1?.toFixed(0) ?? '-'}` +
+        `（缩量 ${(shrink * 100).toFixed(0)}%，${ev.fam1_ok ? '已衰竭' : '未衰竭'}）`,
+    )
+  }
+  const volUp = num('vol_up')
+  const v4 = num('v4_avg')
+  const v2 = num('v2_avg')
+  if (volUp !== null) {
+    out.push(
+      `第二族 承接回归：本段均量 ${v4?.toFixed(0) ?? '-'} vs 前段 ${v2?.toFixed(0) ?? '-'}` +
+        `（承接比 ${volUp.toFixed(2)}，${ev.fam2_ok ? '已回归' : '未回归'}）`,
+    )
+  }
+  const mg = num('macd_gain')
+  if (mg !== null && mg > 0) out.push(`MACD 柱求和收敛 ${(mg * 100).toFixed(0)}%（动能佐证）`)
+  if (dist !== null) out.push(`距参考线 ${(dist * 100).toFixed(1)}%`)
+  return out
+}
+
+/** 预测点悬浮/单击 → 说明浮窗（含三态与两族证据） */
+function showPredictTip(meta: ChanPredictMeta, x: number, y: number): void {
+  // 回查唯一键 (type, preIdx, preTime, tier)：同屏同形态同分数的多个预测点
+  // 此前只按 type+score 匹配会取错证据；preIdx/preTime 是预测 K 线的全局下标
+  // 与日期，分档形态再加 tier（圆弧底同一形态有 30°/60° 两个预点）。
+  // 兜底链：精确 → 同形态任一（理论上不会走到，仅在 meta 与 pattern 短暂
+  // 失配的竞态窗口）。
+  const hit = lastResult?.pattern?.find(
+    (p) =>
+      p.type === meta.type &&
+      p.predict &&
+      (p.predict.tiers?.some(
+        (t) => t.pre_idx === meta.preIdx && t.tier === meta.tier,
+      ) ??
+        (meta.tier == null &&
+          p.predict.pre_idx === meta.preIdx &&
+          p.predict.pre_time === meta.preTime)),
+  ) ?? lastResult?.pattern?.find((p) => p.type === meta.type && p.predict)
+  const pr = hit?.predict
+  // 分档形态：浮窗展示该档自己的分数/三态/证据，不是主预测点的
+  const tierRow = meta.tier != null
+    ? pr?.tiers?.find((t) => t.pre_idx === meta.preIdx && t.tier === meta.tier)
+    : undefined
+  const md = patternMetaMap.value[meta.type]
+  const evLines = formatPredictEvidence(
+    (tierRow?.evidence ?? pr?.evidence) as Record<string, unknown> | undefined,
+  )
+  if (meta.tier != null) {
+    evLines.unshift(`档位：C 点张角 ∠DCB = ${Math.round(meta.tier)}°（接近锅沿分档）`)
+  }
+  const estH = 150 + evLines.length * 20 + (md?.cautions?.length ?? 0) * 20
+  let left = x + PATTERN_TIP_GAP
+  let top = y - estH / 2
+  const wrapW = chartRef.value?.clientWidth ?? 0
+  const wrapH = chartRef.value?.clientHeight ?? 0
+  if (wrapW > 0 && left + PATTERN_TIP_WIDTH > wrapW) left = x - PATTERN_TIP_WIDTH - PATTERN_TIP_GAP
+  if (left < 4) left = 4
+  if (top < 4) top = 4
+  if (wrapH > 0 && top + estH > wrapH - 4) top = Math.max(4, wrapH - estH - 4)
+  patternTip.value = {
+    ...emptyPatternTip(),
+    show: true,
+    top,
+    left,
+    pinned: patternTip.value.pinned,
+    isPredict: true,
+    direction: meta.direction,
+    name: md?.name || meta.name,
+    type: meta.type,
+    preScore: meta.score,
+    preQual: meta.qual,
+    outcome: meta.outcome,
+    preTime: tierRow?.pre_time ?? pr?.pre_time ?? '',
+    outcomeTime: tierRow?.outcome_time ?? pr?.outcome_time ?? '',
+    brief: md?.brief ?? '',
+    confirmDesc: md?.confirm_desc ?? '',
+    cautions: md?.cautions ?? [],
+    predictEvidence: evLines,
+    predictLogic: meta.tier != null
+      ? [
+          '圆弧底按「C 点张角 ∠DCB」分档：刚刚 30° / 60° 时各触发一次预测（90° 已回锅沿，交给确认）',
+          '判据：D 左侧 T1 天的量能/MACD 对比 —— 右侧（锅底→D）均量或均动能强于左侧，即认定承接回归',
+          '档位越靠后（60°）离锅沿越近、恢复度越高，得分通常更高，但剩余空间更小',
+        ]
+      : [
+          '预测点在突破之前，本质是左侧试仓：形态可能失败、突破可能无量',
+          '两族判据：① 二次探底缩量/MACD 收敛（抛压衰竭）② 本段承接量能与动能强于前段',
+        ],
+    predictRisk: '请控制仓位；跌破结构低点保护位即预测失败，应及时止损',
+  }
+}
+
+/** 预测标签单击 → 钉住浮窗 */
+function onPredictFigureClick(meta: ChanPredictMeta, x: number, y: number): void {
+  showPredictTip(meta, x, y)
+  patternTip.value.pinned = true
+}
+
+/**
+ * 关闭形态浮窗。
+ * @param force true = 用户显式关闭（关闭按钮 / 双击标签），钉住态也关；
+ *              false = hover 离开，钉住态不关。
+ */
+function hidePatternTip(force = false): void {
+  if (patternTip.value.pinned && !force) return
+  if (patternTip.value.show) patternTip.value.show = false
+  patternTip.value.pinned = false
 }
 
 /** 构造 MA 指标创建/覆盖参数：calcParams 天数 + 逐线颜色 */
@@ -428,6 +925,10 @@ function rebuildBspOverlays(): void {
   // removeOverlay 按 name 匹配（见 clearChanOverlays 注释）
   chart.removeOverlay({ name: 'chan_bsp' })
   chart.removeOverlay({ name: 'chan_vbsp' })
+  // 旧框体的屏幕坐标随 overlay 一起作废（否则点击会命中已不存在的点）
+  resetChanBspHitRects()
+  // 技术选项「缠论」关闭 → 买卖点标记一并隐藏（虚拟买卖点仍属缠论结构体系）
+  if (!chartConfig.showChan) return
   const result = lastResult
   if (!result) return
 
@@ -605,6 +1106,10 @@ interface PatternMark {
   beginTs: number
   confirmTs: number
   keyPts: { timestamp: number; value: number }[]
+  /** 安全带层级（创建期分配；-1 = 同屏过密，退化为小方块标记） */
+  lane?: number
+  /** 弱信号段标记（确认分 45~59）：标签带「弱」后缀、浮窗提示 */
+  weak?: boolean
 }
 
 /** 形态点击回调 → 父组件弹注意事项弹窗（任务 5.3） */
@@ -614,6 +1119,10 @@ function rebuildPatternOverlay(): void {
   if (!chart) return
   chart.removeOverlay({ name: 'chan_pattern' })
   chart.removeOverlay({ name: 'chan_sell_pattern' })
+  chart.removeOverlay({ name: 'chan_predict' })
+  hidePatternTip(true)
+  // 技术选项「买卖形态」关闭 → 只清不建
+  if (!chartConfig.showPattern) return
   const result = lastResult
   const patterns = result?.pattern
   if (!result || !patterns || patterns.length === 0) return
@@ -627,6 +1136,25 @@ function rebuildPatternOverlay(): void {
   const buyMarks: PatternMark[] = []
   const sellMarks: PatternMark[] = []
   for (const p of patterns) {
+    // 未确认的 pending 预测行（confirmed=false）不画确认标签 —— 它的
+    // confirm_* 字段只是锚点兜底（=预测 K 线），画出来就成了「未确认形态
+    // 挂确认标签」的错位；预测标识由 buildPredictOverlay 独立绘制。
+    // 买/卖两向同规：卖向顶部形态同样有 pending 行（2026-11-29 十二种逃顶扩展）。
+    if (p.predict?.outcome === 'pending' && p.confirmed === false) {
+      continue
+    }
+    // 弱信号分级（买点验证报告 2026-12-01 结论，问题 4）：
+    //   - 确认点 score < 45：20 根胜率 21%（低于随机基线 30~40%），默认
+    //     隐藏，用户在「技术选项」里开「弱信号」才显示；
+    //   - 预测点不按分数过滤（预分 45-59 段胜率反而最高 66%，低分预点是
+    //     左侧低位介入的红利），按三态过滤 failed 隐藏（引擎 failed 判定
+    //     胜率仅 2%，区分度极强）—— 在 buildPredictOverlay 内处理。
+    //   - 45~59 的确认点是「质量洼地」（胜率 30%）但不至于负信息：保留
+    //     展示，标签带「弱」后缀 + 浮窗提示，不与高分混排。
+    if (!chartConfig.showWeakSignal && p.confirmed !== false && p.score < 45) {
+      continue
+    }
+    const isWeakBand = p.confirmed !== false && p.score >= 45 && p.score < 60
     // key_points/struct 端点用原始 K 线下标 → 时间戳（越界丢弃该点）
     const beginTs = tsByIdx[p.struct_begin_idx]
     const confirmTs = tsByIdx[p.confirm_idx]
@@ -639,6 +1167,8 @@ function rebuildPatternOverlay(): void {
     const mark: PatternMark = { item: p, beginTs, confirmTs, keyPts }
     if (p.direction === 'sell') sellMarks.push(mark)
     else buyMarks.push(mark)
+    // 弱信号段（45~59 确认分）：标签带「弱」后缀，浮窗提示（见 showPatternTip）
+    if (isWeakBand) mark.weak = true
   }
 
   // 每个形态信号独立创建一个 overlay 实例：chan_pattern/chan_sell_pattern 的
@@ -647,7 +1177,37 @@ function rebuildPatternOverlay(): void {
   // extendData 数组），createPointFigures 只消费 coordinates[0..1]——整份信号
   // 只画出了第一个（1990 年的画面外），图上完全看不到任何形态标识。
   // klinecharts 的 overlay points 是「该实例自己的点列」，不存在跨实例共享偏移。
+  //
+  // 标签层级（lane）在**创建期**按信号密度一次性算好：各 overlay 实例的
+  // createPointFigures 看不到彼此，绘制期无法就地避让（用时间窗共享表会随
+  // 重绘帧率抖动）。这里按「同向、确认 bar 相距 ≤ LANE_WINDOW_BARS 根」聚簇，
+  // 每簇只给分数最高的几个信号分配标签层，其余退化为小方块标记 ——
+  // 否则一屏几十上百个卖点信号会糊成一堵文字墙，比不标更难看。
+  // 判据只看 bar 下标，与缩放无关，缩放/平移时层级保持稳定。
+  const LANE_WINDOW_BARS = 8
+  const assignLanes = (marks: PatternMark[]): void => {
+    const sorted = [...marks].sort(
+      (a, b) => (idxByTs.get(a.confirmTs) ?? 0) - (idxByTs.get(b.confirmTs) ?? 0),
+    )
+    const clusters: PatternMark[][] = []
+    for (const m of sorted) {
+      const idx = idxByTs.get(m.confirmTs) ?? 0
+      const last = clusters[clusters.length - 1]
+      const lastIdx = last ? (idxByTs.get(last[last.length - 1].confirmTs) ?? 0) : -Infinity
+      if (last && idx - lastIdx <= LANE_WINDOW_BARS) last.push(m)
+      else clusters.push([m])
+    }
+    for (const c of clusters) {
+      // 簇内按证据强度降序：让最值得看的信号优先拿到贴边标签
+      c.sort((a, b) => b.item.score - a.item.score)
+      c.forEach((m, i) => {
+        m.lane = i < BADGE_LANES ? i : -1
+      })
+    }
+  }
+
   const build = (marks: PatternMark[], overlayName: string) => {
+    assignLanes(marks)
     for (const m of marks) {
       const pts: Array<{ timestamp: number; value: number }> = [
         { timestamp: m.beginTs, value: m.item.ref_line_low },
@@ -663,7 +1223,12 @@ function rebuildPatternOverlay(): void {
         qual: m.item.qual,
         invalid: m.item.invalid,
         isNew: m.item.is_new,
-        label: `${m.item.name} ${m.item.score}`,
+        // 弱信号段（45~59 确认分）标签带「弱」后缀：质量洼地与高分信号
+        // 视觉区分，不混排（买点验证报告问题 4 的分级处理）
+        label: `${m.item.name}${m.weak ? '·弱' : ''} ${m.item.score}`,
+        lane: m.lane,
+        weak: m.weak,
+        direction: m.item.direction,
       }
       chart!.createOverlay({
         name: overlayName,
@@ -675,27 +1240,161 @@ function rebuildPatternOverlay(): void {
   }
   build(buyMarks, 'chan_pattern')
   build(sellMarks, 'chan_sell_pattern')
+  buildPredictOverlay(patterns, tsByIdx, idxByTs)
 }
 
-/** 形态标签点击（chan_pattern onClick 钩子）→ emit 给父组件弹注意事项弹窗 */
-function onPatternFigureClick(meta: ChanPatternMeta, _x: number, _y: number): void {
-  const result = lastResult
-  const p = result?.pattern?.find((x) => x.type === meta.type && x.score === meta.score)
-  emitPatternClick('patternClick', {
-    name: meta.name,
-    type: meta.type,
-    score: meta.score,
-    qual: meta.qual,
-    invalid: meta.invalid,
-    cautions: p?.cautions ?? [],
-    confirmTime: p?.confirm_time ?? '',
-    volumeRatio: p?.volume_ratio ?? 0,
-  })
+/**
+ * 预测三态覆盖层（XXX-预，2026-11-29）。
+ *
+ * 每个 `predict` 非空的形态信号在**预测 K 线**上打一个标识，文字带三态后缀：
+ *   待定   「W底（双重底）-预 62」
+ *   确认   「W底（双重底）-预✓ 62」
+ *   失败   「W底（双重底）-预✕ 62」（灰色弱化）
+ * 三态与确认标签分开成独立的 overlay，避免与确认标签抢同一行安全带；
+ * 预测标签固定压在内侧一层（lane + 1），确认标签优先占外层。
+ *
+ * 分档形态（圆弧底，2026-11-29 用户方案）：`predict.tiers` 的每一档各画一个
+ * 标识，标签带角度后缀（「圆弧底-预30° 62」），让两个档位在图上可区分。
+ */
+function buildPredictOverlay(
+  patterns: KlinePatternItem[],
+  tsByIdx: number[],
+  idxByTs: Map<number, number>,
+): void {
+  if (!chart) return
+  const marks: Array<{
+    preTs: number
+    refTs: number
+    item: KlinePatternItem
+    preIdx: number
+    preTime: string
+    score: number
+    qual: string
+    outcome: PredictOutcome
+    tier: number | null
+  }> = []
+  for (const p of patterns) {
+    const pr = p.predict
+    if (!pr) continue
+    const refTs = tsByIdx[p.confirm_idx]
+    if (refTs === undefined) continue
+    // 按三态过滤（买点验证报告问题 4 结论，2026-12-01）：
+    //   failed 的预测点不画——引擎 failed 判定的外部胜率仅 2%（45 个样本
+    //   0 个大涨），画出来是负信息；且被否证的预点在确认标签上已有
+    //   invalid 灰化兜底。confirmed / pending 照常展示（**不按分数过滤**：
+    //   预分 45-59 段胜率反而最高 66%，低分预点是左侧低位介入的红利）。
+    if (pr.outcome === 'failed') continue
+    // 分档预测（圆弧底 30°/60°）：每档各一个标识；缺省走单预测点。
+    const tiers = pr.tiers && pr.tiers.length ? pr.tiers : []
+    if (tiers.length) {
+      for (const t of tiers) {
+        if (t.outcome === 'failed') continue   // 同上：失败档不画
+        const preTs = tsByIdx[t.pre_idx]
+        if (preTs === undefined) continue
+        marks.push({
+          preTs, refTs, item: p, preIdx: t.pre_idx, preTime: t.pre_time,
+          score: t.pre_score, qual: t.pre_qual, outcome: t.outcome, tier: t.tier,
+        })
+      }
+      continue
+    }
+    const preTs = tsByIdx[pr.pre_idx]
+    if (preTs === undefined) continue
+    marks.push({
+      preTs, refTs, item: p, preIdx: pr.pre_idx, preTime: pr.pre_time,
+      score: pr.pre_score, qual: pr.pre_qual, outcome: pr.outcome, tier: null,
+    })
+  }
+  if (!marks.length) return
+
+  // 同屏过密时同样退化为小方块：按预测 bar 相距 ≤ LANE_WINDOW_BARS 聚簇，
+  // 每簇按预测可信度降序分配层级（与确认标签同一套规则）
+  const LANE_WINDOW_BARS = 8
+  const sorted = [...marks].sort(
+    (a, b) => (idxByTs.get(a.preTs) ?? 0) - (idxByTs.get(b.preTs) ?? 0),
+  )
+  const clusters: typeof sorted[] = []
+  for (const m of sorted) {
+    const idx = idxByTs.get(m.preTs) ?? 0
+    const last = clusters[clusters.length - 1]
+    const lastIdx = last ? (idxByTs.get(last[last.length - 1].preTs) ?? 0) : -Infinity
+    if (last && idx - lastIdx <= LANE_WINDOW_BARS) last.push(m)
+    else clusters.push([m])
+  }
+  for (const c of clusters) {
+    c.sort((a, b) => b.score - a.score)
+    c.forEach((m, i) => {
+      const lane = i < BADGE_LANES ? Math.min(BADGE_LANES - 1, i + 1) : -1
+      const pr = m.item.predict!
+      // 分档形态（圆弧底）的档位后缀：让同屏两个档位可区分「-预30°」「-预60°」
+      const tierSuffix = m.tier != null ? `${Math.round(m.tier)}°` : ''
+      const meta: ChanPredictMeta = {
+        name: m.item.name,
+        type: m.item.type,
+        direction: m.item.direction,
+        score: m.score,
+        qual: m.qual,
+        outcome: m.outcome,
+        // 回查唯一键：同屏同形态同分数的多个预测点靠 (preIdx, preTime, tier)
+        // 区分，避免 hover 卡取错证据数据
+        preIdx: m.preIdx,
+        preTime: m.preTime,
+        tier: m.tier,
+        label: `${m.item.name}${OUTCOME_SUFFIX[m.outcome]}${tierSuffix} ${m.score}`,
+        lane,
+      }
+      chart!.createOverlay({
+        name: 'chan_predict',
+        lock: true,
+        // [0]=预测 K 线（影线端点），[1]=参考线价位（竖向目标 + 向右延伸的水平段）
+        // 目标位取后端算预测时实际用的参考价（structure=颈线下沿 /
+        // 蜡烛类=形态日最低价）。不能用 ref_line 反推：蜡烛类的 ref_line
+        // 是前阳实体上下沿，与真实跌破位差一整段实体。
+        // 水平段终点取确认 K 线：pending 行的 confirm_idx 锚在预测 K 线本身
+        // （兼容旧数据），confirmed 行则从预点一直画到确认点，表达「目标位到达」。
+        // 分档预测点用该档自己的预测价（不是主预测点），否则两个档位会画在同一高度。
+        points: [
+          {
+            timestamp: m.preTs,
+            value: m.tier != null
+              ? (pr.tiers?.find((t) => t.pre_idx === m.preIdx)?.pre_price ?? pr.pre_price)
+              : pr.pre_price,
+          },
+          {
+            timestamp: m.refTs,
+            value: pr.pre_ref_price
+              ?? (m.item.direction === 'sell' ? m.item.ref_line_low : m.item.ref_line_high),
+          },
+        ],
+        extendData: meta,
+      })
+    })
+  }
 }
 
-/** 卖点形态标签点击（chan_sell_pattern onClick 钩子）→ 复用同一弹窗（字段一致） */
-function onSellPatternFigureClick(meta: ChanSellPatternMeta, _x: number, _y: number): void {
-  onPatternFigureClick(meta as ChanPatternMeta, _x, _y)
+/**
+ * 形态标签点击（chan_pattern onClick 钩子）。
+ *
+ * 三态语义（联动效果）：单击钉住浮窗（离开标签也展示），不再走父组件的
+ * 注意事项弹窗 —— 弹窗会盖住图表且需要手动关，与「钉住浮窗」重复。
+ * 说明卡内容已包含注意事项与形态逻辑，信息量覆盖原弹窗。
+ */
+function onPatternFigureClick(meta: ChanPatternMeta, x: number, y: number): void {
+  pinPatternTip(meta, meta.direction ?? 'buy', x, y)
+}
+
+/** 卖点形态标签点击（chan_sell_pattern onClick 钩子）→ 同样钉住浮窗 */
+function onSellPatternFigureClick(meta: ChanSellPatternMeta, x: number, y: number): void {
+  pinPatternTip(meta, 'sell', x, y)
+}
+
+/** 形态标签双击 → 取消钉住并关闭浮窗 */
+function onPatternFigureDoubleClick(_meta: ChanPatternMeta): void {
+  hidePatternTip(true)
+}
+
+function onSellPatternFigureDoubleClick(_meta: ChanSellPatternMeta): void {
+  hidePatternTip(true)
 }
 
 /**
@@ -730,7 +1429,8 @@ function rebuildAllOverlays(): void {
   // 未显式传 id 时 id 为自动生成，字符串传参删不掉旧实例 → 必须按 name 移除
   clearChanOverlays()
 
-  if (result) {
+  // 技术选项「缠论」关闭 → 笔/段/中枢整体不建（买卖点在 rebuildBspOverlays 内同样门控）
+  if (result && chartConfig.showChan) {
     // 笔覆盖层：points 按 [begin, end, begin, end, ...] 顺序；lock=true 禁止拖动
     // kline-unsure-dashed：extendData 挂与 points 顺序对齐的元数据数组（每条笔一项：
     // startIndex 对齐 points 起始索引 + isSure 确认状态），绘制端按 meta 取线型
@@ -928,16 +1628,41 @@ function initChart(): void {
   // 主图均线：按 chartConfig 配置挂 candle_pane（默认 5/10/20/60，kline-chart-change 1.2）
   applyMainMa()
 
-  // 买卖点阶梯 hover 钩子注入（bsp-ladder-change D5）：chan_bsp figure 命中 → 浮层
+  // 买卖点浮窗钩子注入（bsp-ladder-change D5 + 浮窗三态联动）：
+  // hover → 临时展示；离开 → 未钉住才关；单击 → 钉住；双击 → 取消钉住并关闭
   setChanBspHoverHooks({
     onEnter: (meta, pos) => showBspLadderTip(meta, pos.x, pos.y),
     onLeave: () => hideBspLadderTip(),
+    onClick: (meta, pos) => pinBspLadderTip(meta, pos.x, pos.y),
+    onDoubleClick: () => hideBspLadderTip(true),
   })
 
-  // 形态标签点击钩子注入（chan-pattern-buy-signal 任务 5.3）：chan_pattern onClick → emit
-  setChanPatternClickHooks({ onPatternClick: onPatternFigureClick })
-  // 卖点形态点击钩子注入（chan-pattern-sell-signal 任务 3.2）：独立 hooks，独立弹窗路径
-  setChanSellPatternClickHooks({ onSellPatternClick: onSellPatternFigureClick })
+  // 形态标签钩子注入（chan-pattern-buy-signal 任务 5.3）：
+  // hover → 说明卡；单击 → 钉住；双击 → 取消钉住并关闭
+  setChanPatternClickHooks({
+    onPatternClick: onPatternFigureClick,
+    onPatternHover: (meta: ChanPatternMeta, x: number, y: number) => showPatternTip(meta, 'buy', x, y),
+    onPatternLeave: () => hidePatternTip(),
+    onPatternDoubleClick: onPatternFigureDoubleClick,
+  })
+  // 卖点形态钩子注入（chan-pattern-sell-signal 任务 3.2）：独立 hooks
+  setChanSellPatternClickHooks({
+    onSellPatternClick: onSellPatternFigureClick,
+    onSellPatternHover: (meta: ChanSellPatternMeta, x: number, y: number) =>
+      showPatternTip(meta, 'sell', x, y),
+    onSellPatternLeave: () => hidePatternTip(),
+    onSellPatternDoubleClick: onSellPatternFigureDoubleClick,
+  })
+  // 预测三态钩子注入（2026-11-29）：hover/单击弹出含预测证据的说明卡
+  setChanPredictClickHooks({
+    onPredictClick: onPredictFigureClick,
+    onPredictHover: (meta: ChanPredictMeta, x: number, y: number) =>
+      showPredictTip(meta, x, y),
+    onPredictLeave: () => hidePatternTip(),
+    onPredictDoubleClick: onPredictFigureClick,
+  })
+  // 形态说明文案（market_logic / confirm_desc / cautions）一次性拉取后缓存
+  void loadPatternMeta()
 
   // 图例订阅：onCrosshairChange + 容器 mouseleave（悬停/回退最新，kline-chart-change 5.1）
   if (chartRef.value) {
@@ -1145,6 +1870,14 @@ watch(
   () => applyThemeToChart(),
 )
 
+// 技术选项（缠论 / 买卖形态 / 弱信号）变更 → 全量重建 overlay（清除 + 按开关重建）
+// 弱信号开关只影响形态标签层（rebuildPatternOverlay 的 <45 过滤），但走同一
+// 重建入口保持行为简单一致
+watch(
+  () => [chartConfig.showChan, chartConfig.showPattern, chartConfig.showWeakSignal],
+  () => rebuildAllOverlays(),
+)
+
 // 监控数据接入（kline-chart-change D6 / 任务 4.1）：code 变化时异步拉取虚拟买卖点，
 // 不阻塞图表渲染；数据到达后仅重建买卖点 overlay（不重放整图）
 watch(
@@ -1165,7 +1898,11 @@ onBeforeUnmount(() => {
   // 形态点击钩子移除（chan-pattern-buy-signal 任务 5.3）
   setChanPatternClickHooks(null)
   setChanSellPatternClickHooks(null)
-  hideBspLadderTip()
+  setChanPredictClickHooks(null)
+  // 卸载时强制清屏（含钉住态），并收起二级说明
+  hideBspLadderTip(true)
+  hidePatternTip(true)
+  hideAxisDetail()
   // 图例订阅清理（subscribeAction / mouseleave；kline-chart-change 5.1）
   detachLegend()
   resizeObserver?.disconnect()
@@ -1288,7 +2025,11 @@ defineExpose({
 }
 
 /* 买卖点确认阶梯 hover 说明卡（bsp-ladder-change D5 / 任务 3.4）：
-   全部走 design.css 令牌，明暗主题随 <html data-theme> 自动切换 */
+   全部走 design.css 令牌，明暗主题随 <html data-theme> 自动切换。
+   pointer-events:
+     - 未钉住 → none：浮层跟着鼠标走，若接收事件会在鼠标经过时抖动并
+       打断 overlay 的 onMouseLeave 判定；
+     - 已钉住 → auto：用户要能点关闭按钮、悬浮小层级看二级说明。 */
 .bsp-ladder-tip {
   position: absolute;
   z-index: 4;
@@ -1301,6 +2042,9 @@ defineExpose({
   pointer-events: none;
   font-size: 12px;
   line-height: 1.5;
+}
+.bsp-ladder-tip.is-pinned {
+  pointer-events: auto;
 }
 .bsp-ladder-tip__head {
   display: flex;
@@ -1460,6 +2204,245 @@ defineExpose({
 
 .bsp-tip-grade__disc {
   margin-top: 4px;
+  color: var(--text-disabled);
+  font-size: 10px;
+}
+
+/* ---- 浮窗关闭按钮（单击图标钉住后必须能手动关）---------------------------
+   未钉住时浮层 pointer-events:none，按钮不可达；钉住后 .is-pinned 打开
+   事件接收，按钮才可点。 */
+.tip-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.tip-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+/* 钉住态视觉标识：左侧色条加粗 + 顶栏一条细线，让用户知道「这个浮窗不会自己消失」 */
+.bsp-ladder-tip.is-pinned {
+  border-color: var(--accent-base);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--accent-base);
+}
+.pattern-tip.is-pinned {
+  border-color: var(--accent-base);
+}
+
+/* ---- 二级说明浮窗（悬浮一级浮窗里的小层级）-------------------------------
+   贴在该浮窗底部内侧，用虚线分隔，视觉上是「继续展开」而不是另一个卡片。 */
+.axis-detail {
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  border-left: 2px solid var(--accent-base);
+  background: var(--bg-surface-hover);
+}
+.axis-detail__head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.axis-detail__lv {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-on-accent);
+  background: var(--accent-base);
+}
+.axis-detail__axis {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.axis-detail__name {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.axis-detail__desc {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+/* ---- 形态信号悬浮说明卡（chan-pattern-signal）----------------------------
+   全部走 design.css 令牌，明暗主题随 <html data-theme> 自动切换；
+   顶部左侧色条按买/卖区分（买=涨色、卖=跌/警示色）。 */
+.pattern-tip {
+  position: absolute;
+  z-index: 4;
+  width: 320px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 10px 12px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface) 97%, transparent);
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+/* 钉住后才接收事件（关闭按钮可点）；未钉住时不拦截，避免挡住 overlay hover */
+.pattern-tip.is-pinned {
+  pointer-events: auto;
+}
+.pattern-tip.is-buy { border-left-color: var(--rise); }
+.pattern-tip.is-sell { border-left-color: var(--fall); }
+
+.pattern-tip__head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-base);
+}
+.pattern-tip__dir {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--text-on-accent);
+  background: var(--text-secondary);
+}
+/* 买/卖方向徽章：用实色底 + 反白字，明暗两主题下对比度都足够 */
+.pattern-tip.is-buy .pattern-tip__dir { color: #FFFFFF; background: var(--rise); }
+.pattern-tip.is-sell .pattern-tip__dir { color: #FFFFFF; background: var(--fall); }
+.pattern-tip__name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.pattern-tip__score {
+  flex-shrink: 0;
+  /* 给右上角关闭按钮让位 */
+  margin-right: 12px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.pattern-tip__unit {
+  margin-left: 1px;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+/* 预测浮窗的分数语义标注：预测分排序的是证据充分度而非预期收益 */
+.pattern-tip__score-note {
+  flex-shrink: 0;
+  margin-right: 12px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.pattern-tip__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.pattern-tip__qual {
+  padding: 0 5px;
+  border-radius: 3px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-base);
+}
+.pattern-tip__invalid {
+  margin-left: auto;
+  color: var(--text-disabled);
+  text-decoration: line-through;
+}
+
+/* 弱信号段（45~59 确认分）标记：弱黄警示，与「已失效」灰化区分 */
+.pattern-tip__weak {
+  margin-left: auto;
+  color: var(--warning, #F0B90B);
+  font-size: 10px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.pattern-tip__brief {
+  margin-top: 6px;
+  color: var(--text-secondary);
+}
+
+.pattern-tip__section {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-base);
+}
+.pattern-tip__label {
+  margin-bottom: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+.pattern-tip__text {
+  color: var(--text-primary);
+}
+.pattern-tip__list {
+  margin: 0;
+  padding-left: 15px;
+  color: var(--text-primary);
+}
+.pattern-tip__list li { margin: 1px 0; }
+.pattern-tip__list li::marker { color: var(--text-disabled); }
+.pattern-tip__section.is-caution .pattern-tip__label { color: var(--warning); }
+.pattern-tip__section.is-caution .pattern-tip__list { color: var(--text-secondary); }
+
+.pattern-tip__veto {
+  margin-top: 7px;
+  padding: 4px 7px;
+  border-radius: var(--r-sm);
+  color: var(--warning);
+  background: var(--warning-dim);
+  font-size: 11px;
+}
+
+/* MACD 背离共振：正向证据（区别于 veto 的警示色调） */
+.pattern-tip__divergence {
+  margin-top: 7px;
+  padding: 4px 7px;
+  border-radius: var(--r-sm);
+  color: var(--rise);
+  background: color-mix(in srgb, var(--rise) 12%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.pattern-tip__disc {
+  margin-top: 6px;
   color: var(--text-disabled);
   font-size: 10px;
 }
