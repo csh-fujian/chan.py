@@ -195,10 +195,23 @@ def test_render_market_open_all_fail_skip():
     print("[4] market_open 全失败返回 skip 原因 ok: %s" % skip)
 
 
+def _collect_stub(keys=None, failed=()):
+    """构造 collect_signal_keys 桩：支持 with_status=True 的 (keys, failed) 形态。"""
+    keys = keys or {"bsp": set(), "pattern": set()}
+    failed = set(failed)
+
+    def fn(days=10, today=None, with_status=False):
+        if with_status:
+            return keys, set(failed)
+        return keys
+
+    return fn
+
+
 def test_render_market_close_baseline_and_new():
     """首日无基线 → 明示；次日给差分 → 「较昨日新增」列出键。"""
     _stub_common(market_close)
-    market_close.collect_signal_keys = lambda days=10: {"bsp": set(), "pattern": set()}
+    market_close.collect_signal_keys = _collect_stub()
 
     market_close.diff_signals = lambda keys, **kw: {
         "new_bsp": [],
@@ -234,12 +247,12 @@ def test_render_market_close_baseline_and_new():
 
 
 def test_render_market_close_eod_note():
-    """自选代码最新 K 线早于今日 15:00 → 带「日终计算未完成」。"""
+    """自选代码最新日线为昨日 → 带「日终计算未完成」。"""
     _stub_common(market_close)
     today = date(2026, 12, 4)
-    old_ms = int(datetime.combine(today - timedelta(days=1), dtime(15, 0)).timestamp() * 1000)
+    old_ms = int(datetime.combine(today - timedelta(days=1), dtime(0, 0)).timestamp() * 1000)
     market_close._kline_last_timestamp = lambda code, kl_type: old_ms
-    market_close.collect_signal_keys = lambda days=10: {"bsp": set(), "pattern": set()}
+    market_close.collect_signal_keys = _collect_stub()
     market_close.diff_signals = lambda keys, **kw: {
         "new_bsp": [],
         "flipped_patterns": [],
@@ -248,7 +261,69 @@ def test_render_market_close_eod_note():
     md, skip = market_close.render_market_close({}, today)
     assert skip is None and md, (skip, md)
     assert "日终计算未完成" in md, md
-    print("[6] 日终未完成注记 ok")
+    print("[6] 日终未完成注记（昨日日线）ok")
+
+
+def test_render_market_close_eod_today_bar_no_note():
+    """今日日线（00:00）已存在 → 不误报「日终计算未完成」。"""
+    _stub_common(market_close)
+    today = date(2026, 12, 4)
+    today_bar_ms = int(datetime.combine(today, dtime(0, 0)).timestamp() * 1000)
+    market_close._kline_last_timestamp = lambda code, kl_type: today_bar_ms
+    market_close.collect_signal_keys = _collect_stub()
+    market_close.diff_signals = lambda keys, **kw: {
+        "new_bsp": [],
+        "flipped_patterns": [],
+        "has_baseline": True,
+    }
+    md, skip = market_close.render_market_close({}, today)
+    assert skip is None and md, (skip, md)
+    assert "日终计算未完成" not in md, md
+    print("[6b] 今日日线不误报日终 ok")
+
+
+def test_render_market_close_partial_source_failure():
+    """bsp 采集失败：不参与差分、不写快照，也不声称「较昨日新增 ∅」。"""
+    _stub_common(market_close)
+    market_close.collect_signal_keys = _collect_stub(
+        {"bsp": set(), "pattern": {"sh.600000|K_DAY|cup|2026-12-04 14:00|up"}},
+        failed={"bsp"},
+    )
+    captured = {}
+
+    def fake_diff(keys, **kw):
+        captured["keys"] = keys
+        captured["kinds"] = set(kw.get("kinds") or ())
+        captured["today_date"] = kw.get("today_date")
+        return {"new_bsp": [], "flipped_patterns": [], "has_baseline": True}
+
+    market_close.diff_signals = fake_diff
+    md, skip = market_close.render_market_close({}, date(2026, 12, 4))
+    assert skip is None and md, (skip, md)
+    assert captured["kinds"] == {"pattern"}, captured
+    assert captured["today_date"] == date(2026, 12, 4), captured
+    assert "bsp" not in captured["keys"], captured
+    assert "买卖点数据源暂不可用" in md, md
+    assert "• 买卖点：" not in md, md
+    print("[6c] 单类数据源失败不污染差分 ok")
+
+
+def test_render_market_close_all_sources_failed_skip():
+    """两类信号源都失败 → 返回 skip 原因，而不是一张「较昨日新增 ∅」卡片。"""
+    _stub_common(market_close)
+    market_close.collect_signal_keys = _collect_stub(failed={"bsp", "pattern"})
+    called = {"diff": False}
+
+    def fake_diff(keys, **kw):
+        called["diff"] = True
+        return {"new_bsp": [], "flipped_patterns": [], "has_baseline": False}
+
+    market_close.diff_signals = fake_diff
+    md, skip = market_close.render_market_close({}, date(2026, 12, 4))
+    assert md is None, md
+    assert skip and "数据源不可用" in skip, skip
+    assert called["diff"] is False, "全失败时不应写快照/做差分"
+    print("[6d] 全部信号源失败返回 skip ok: %s" % skip)
 
 
 def test_append_log_idempotent_ok():
@@ -312,11 +387,47 @@ def test_diff_signals_two_days():
         # 无 outcome 的形态键（本基线回退格式）不产生翻转
         d3 = push_store.diff_signals(
             {"bsp": set(), "pattern": {"sh.600000|K_DAY|cup|2026-12-04"}},
-            today_date=SNAP_DAY3,        )
+            today_date=SNAP_DAY3,
+        )
         assert d3["flipped_patterns"] == [], d3
-        print("[8] diff_signals 两日差分 ok")
+
+        # 只处理 pattern 时：不得删除或写入当日 bsp 快照
+        push_store.diff_signals(
+            {"bsp": {"sz.999999|K_DAY|2026-12-04|1"}, "pattern": set()},
+            today_date=SNAP_DAY2,
+            kinds={"pattern"},
+        )
+        conn = _conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) FROM push_signal_snapshot WHERE task_date=%s AND kind='bsp'",
+                    (SNAP_DAY2,),
+                )
+                assert cur.fetchone()[0] == 2, "未选中的 bsp 快照不应被改写"
+                cur.execute(
+                    "SELECT COUNT(*) FROM push_signal_snapshot WHERE kind='bsp' AND sig_key LIKE %s",
+                    ("sz.999999%",),
+                )
+                assert cur.fetchone()[0] == 0, "失败类不得写入快照"
+        finally:
+            conn.close()
+        print("[8] diff_signals 两日差分 / 部分 kind 隔离 ok")
     finally:
         _cleanup_snapshots()
+
+
+def test_collect_signal_keys_reports_pg_failure():
+    """PG 探测失败 → (keys 空, failed 含两类)，驱动层据此跳过差分与写入。"""
+    old = push_store._pg_available
+    push_store._pg_available = lambda: False
+    try:
+        keys, failed = push_store.collect_signal_keys(with_status=True)
+    finally:
+        push_store._pg_available = old
+    assert keys == {"bsp": set(), "pattern": set()}, keys
+    assert failed == {"bsp", "pattern"}, failed
+    print("[8b] collect_signal_keys 失败上报 ok")
 
 
 def test_seeded_tasks_and_copy_discipline():
@@ -345,8 +456,12 @@ def main() -> None:
         test_render_market_open_all_fail_skip()
         test_render_market_close_baseline_and_new()
         test_render_market_close_eod_note()
+        test_render_market_close_eod_today_bar_no_note()
+        test_render_market_close_partial_source_failure()
+        test_render_market_close_all_sources_failed_skip()
         test_append_log_idempotent_ok()
         test_diff_signals_two_days()
+        test_collect_signal_keys_reports_pg_failure()
         test_seeded_tasks_and_copy_discipline()
     finally:
         _cleanup_snapshots()

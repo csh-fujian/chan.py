@@ -14,55 +14,19 @@ import logging
 from datetime import date, timedelta
 from typing import Any, Optional
 
+from .common import (
+    DISCLAIMER,
+    collect_watchlist as _collect_watchlist,
+    fetch_index_quotes as _fetch_index_quotes,
+    finish as _finish,
+    get_folder_stocks as _get_folder_stocks,
+    header as _header,
+    list_folders as _list_folders,
+    render_index_line as _render_index_line,
+    render_movers as _render_movers,
+)
+
 log = logging.getLogger("wecom.pusher.market_open")
-
-DISCLAIMER = "证据充分度，不构成投资建议"
-
-
-# ---- 数据源包装（测试可直接替换模块属性） ----
-
-def _fetch_index_quotes() -> list[dict[str, Any]]:
-    """akshare 实时指数（上证/深证/创业板）；任何失败由调用方省略该段。"""
-    import akshare as ak
-
-    df = ak.stock_zh_index_spot_em(symbol="沪深重要指数")
-    wanted = {
-        "上证指数": "上证",
-        "深证成指": "深证",
-        "创业板指": "创业板",
-        "000001": "上证",
-        "399001": "深证",
-        "399006": "创业板",
-    }
-    order = ["上证", "深证", "创业板"]
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for rec in df.to_dict("records"):
-        key_name = str(rec.get("名称") or "")
-        key_code = str(rec.get("代码") or "")
-        label = wanted.get(key_name) or wanted.get(key_code)
-        if not label or label in seen:
-            continue
-        try:
-            pct = float(rec.get("涨跌幅"))
-        except (TypeError, ValueError):
-            continue
-        out.append({"name": label, "pct": pct})
-        seen.add(label)
-    out.sort(key=lambda x: order.index(x["name"]) if x["name"] in order else 99)
-    return out
-
-
-def _list_folders() -> list[dict]:
-    from ...watchlist_store import list_folders
-
-    return list_folders()
-
-
-def _get_folder_stocks(folder_id: int) -> list[dict]:
-    from ...watchlist_store import get_folder_stocks
-
-    return get_folder_stocks(folder_id)
 
 
 def _query_bsp(**kwargs) -> dict:
@@ -81,55 +45,6 @@ def _query_patterns(**kwargs) -> dict:
     if "predict" in params and "predict" not in kwargs:
         kwargs["predict"] = "pending"
     return query_patterns(**kwargs)
-
-
-# ---- 取数与格式化 ----
-
-def _collect_watchlist() -> list[dict[str, Any]]:
-    """合并所有自选分组的股票（按 code 去重，保留首次出现）。"""
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for folder in _list_folders() or []:
-        fid = folder.get("id")
-        if fid is None:
-            continue
-        try:
-            stocks = _get_folder_stocks(fid) or []
-        except Exception as e:
-            log.warning("自选分组 %s 行情失败: %s", fid, e)
-            continue
-        for s in stocks:
-            code = s.get("code")
-            if not code or code in seen:
-                continue
-            seen.add(code)
-            out.append(s)
-    return out
-
-
-def _render_index_line(quotes: list[dict[str, Any]]) -> Optional[str]:
-    if not quotes:
-        return None
-    return "  ".join("%s %+.2f%%" % (q["name"], q["pct"]) for q in quotes)
-
-
-def _render_movers(stocks: list[dict[str, Any]], top: int = 5) -> Optional[str]:
-    ranked = [
-        s
-        for s in stocks
-        if isinstance(s.get("change_pct"), (int, float))
-        and s.get("code")
-    ]
-    if not ranked:
-        return None
-    ranked.sort(key=lambda s: abs(float(s["change_pct"])), reverse=True)
-    lines = ["**自选异动**"]
-    for s in ranked[:top]:
-        lines.append(
-            "• %s(%s) %+.2f%%"
-            % (s.get("name") or s["code"], s["code"], float(s["change_pct"]))
-        )
-    return "\n".join(lines)
 
 
 def _collect_bsp_candidates(today: date, min_grade: int) -> list[dict[str, Any]]:
@@ -206,24 +121,6 @@ def _render_patterns(items: list[dict[str, Any]], top: int = 5) -> Optional[str]
     return "\n".join(lines)
 
 
-def _header(title: str, params: dict, today: date) -> str:
-    stamp = today.strftime("%m-%d")
-    if params.get("time"):
-        stamp = "%s %s" % (stamp, params["time"])
-    return "**📊 %s · %s**" % (title, stamp)
-
-
-def _finish(
-    header: str, segments: list[Optional[str]]
-) -> tuple[Optional[str], Optional[str]]:
-    parts = [s for s in segments if s]
-    if not parts:
-        return None, "无指数/自选/关注数据，跳过本次推送"
-    return "\n\n".join([header] + parts + [DISCLAIMER]), None
-
-
-# ---- 渲染器 ----
-
 def render_market_open(params: dict, today: date) -> tuple[Optional[str], Optional[str]]:
     """开盘速览；返回 (markdown, skip_reason)。"""
     params = params or {}
@@ -234,9 +131,8 @@ def render_market_open(params: dict, today: date) -> tuple[Optional[str], Option
     except Exception as e:
         log.warning("开盘速览指数段省略: %s", e)
 
-    watchlist: list[dict[str, Any]] = []
     try:
-        watchlist = _collect_watchlist()
+        watchlist = _collect_watchlist(_list_folders, _get_folder_stocks)
         segments.append(_render_movers(watchlist))
     except Exception as e:
         log.warning("开盘速览自选段省略: %s", e)

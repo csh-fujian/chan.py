@@ -474,21 +474,59 @@ def _fetch_all(query, page_size: int = 500, **kwargs) -> list[dict]:
     return items
 
 
-def collect_signal_keys(days: int = 10, today: Optional[date] = None) -> dict[str, set[str]]:
-    """取近 days 天的买卖点/形态稳定键集合，返回 ``{"bsp": set, "pattern": set}``。
+def _pg_available() -> bool:
+    """探测 PG 是否可用。
+
+    bsp_store / pattern_store 在 PG 不可达时会**静默降级为空列表**（不抛异常），
+    单看 ``items=[]`` 无法区分「真的没有信号」与「数据源失败」。快照差分必须
+    区分二者，否则一次瞬时故障会写空基线、次日把所有信号误报为新增。
+    """
+    from ...config import PG_DSN
+
+    if not PG_DSN:
+        return False
+    import psycopg2
+
+    try:
+        conn = psycopg2.connect(PG_DSN)
+        conn.close()
+        return True
+    except Exception as e:
+        log.warning("快照采集前 PG 探测失败: %s", e)
+        return False
+
+
+def collect_signal_keys(
+    days: int = 10,
+    today: Optional[date] = None,
+    with_status: bool = False,
+):
+    """取近 days 天的买卖点/形态稳定键集合。
+
+    默认返回 ``{"bsp": set, "pattern": set}``；``with_status=True`` 时返回
+    ``(keys, failed_kinds)``，失败类集合用于驱动层**跳过该类的快照写入与差分**。
 
     买卖点来自 ``bsp_store.query_bsp``（全部类型、不筛确认状态）；形态来自
     ``pattern_store.query_patterns``。日期范围按日历日近似"近 N 个交易日"，
     用于快照差分已足够。任一数据源失败时保留另一类键（不互相阻塞）。
-    """
-    from ...bsp_store import query_bsp
-    from ...pattern_store import query_patterns
 
+    失败判定：PG 探测失败 → 两类都算失败（两个 store 都会静默降级为空）；
+    查询抛异常 → 该类失败。PG 正常但结果为空是合法空集，不算失败。
+    """
     day = today or date.today()
+    out: dict[str, set[str]] = {"bsp": set(), "pattern": set()}
+    failed: set[str] = set()
+
+    if not _pg_available():
+        failed.update(("bsp", "pattern"))
+        return (out, failed) if with_status else out
+
     date_from = (day - timedelta(days=days)).isoformat()
     date_to = day.isoformat()
 
-    out: dict[str, set[str]] = {"bsp": set(), "pattern": set()}
+    from ...bsp_store import query_bsp
+    from ...pattern_store import query_patterns
+
     try:
         rows = _fetch_all(
             query_bsp,
@@ -498,6 +536,7 @@ def collect_signal_keys(days: int = 10, today: Optional[date] = None) -> dict[st
         out["bsp"] = {k for k in (_bsp_key(r) for r in rows) if k}
     except Exception as e:  # 单源失败不阻塞另一类
         log.warning("collect bsp signal keys failed: %s", e)
+        failed.add("bsp")
 
     try:
         rows = _fetch_all(
@@ -508,8 +547,9 @@ def collect_signal_keys(days: int = 10, today: Optional[date] = None) -> dict[st
         out["pattern"] = {k for k in (_pattern_key(r) for r in rows) if k}
     except Exception as e:
         log.warning("collect pattern signal keys failed: %s", e)
+        failed.add("pattern")
 
-    return out
+    return (out, failed) if with_status else out
 
 
 def _split_pattern_key(sig_key: str) -> tuple[Optional[str], Optional[str]]:
@@ -520,20 +560,24 @@ def _split_pattern_key(sig_key: str) -> tuple[Optional[str], Optional[str]]:
     return None, None
 
 
-def _load_snapshot(cur, task_date: date) -> tuple[Optional[date], dict[str, set[str]]]:
-    """取 task_date 之前最近一份快照，返回 (快照日期, {kind: keys})。"""
+def _load_snapshot(
+    cur, task_date: date, kinds: set[str]
+) -> tuple[Optional[date], dict[str, set[str]]]:
+    """取 task_date 之前最近一份（仅限 kinds）快照，返回 (日期, {kind: keys})。"""
     cur.execute(
-        "SELECT MAX(task_date) FROM push_signal_snapshot WHERE task_date < %s",
-        (task_date,),
+        """SELECT MAX(task_date) FROM push_signal_snapshot
+           WHERE task_date < %s AND kind = ANY(%s)""",
+        (task_date, sorted(kinds)),
     )
     prev = cur.fetchone()[0]
     if prev is None:
-        return None, {"bsp": set(), "pattern": set()}
+        return None, {kind: set() for kind in kinds}
     cur.execute(
-        "SELECT kind, sig_key FROM push_signal_snapshot WHERE task_date = %s",
-        (prev,),
+        """SELECT kind, sig_key FROM push_signal_snapshot
+           WHERE task_date = %s AND kind = ANY(%s)""",
+        (prev, sorted(kinds)),
     )
-    keys: dict[str, set[str]] = {"bsp": set(), "pattern": set()}
+    keys: dict[str, set[str]] = {kind: set() for kind in kinds}
     for kind, sig_key in cur.fetchall():
         keys.setdefault(kind, set()).add(sig_key)
     return prev, keys
@@ -542,8 +586,9 @@ def _load_snapshot(cur, task_date: date) -> tuple[Optional[date], dict[str, set[
 def diff_signals(
     today_keys: dict[str, set[str]],
     today_date: Optional[date] = None,
+    kinds: Optional[set[str]] = None,
 ) -> dict[str, Any]:
-    """与上一份快照差分并写入今日快照。
+    """与上一份快照差分并写入今日快照（可限定 kind）。
 
     返回 ``{"new_bsp": [键...], "flipped_patterns": [{...}], "has_baseline": bool}``：
       - new_bsp：今日有、上一份快照没有的买卖点键
@@ -551,22 +596,33 @@ def diff_signals(
         不同；回退键（无 outcome）永不记为翻转
       - has_baseline：是否存在上一份快照（首日 False）
 
-    今日快照先删后写，重跑同一天不会残留旧键。
+    ``kinds`` 默认 ``{"bsp", "pattern"}``；只处理并写入选中的类。采集失败的数据源
+    必须从 kinds 中剔除，否则空集会覆盖当日真实快照、污染次日差分。
+
+    今日快照按 kind 先删后写，重跑同一天不会残留旧键；未选中的类保持原样。
     """
+    _ensure_tables()
     day = today_date or date.today()
-    today_bsp = set(today_keys.get("bsp") or ())
-    today_pattern = set(today_keys.get("pattern") or ())
+    selected = set(kinds) if kinds is not None else {"bsp", "pattern"}
+    selected &= {"bsp", "pattern"}
+    today_bsp = set(today_keys.get("bsp") or ()) if "bsp" in selected else set()
+    today_pattern = (
+        set(today_keys.get("pattern") or ()) if "pattern" in selected else set()
+    )
 
     conn = _get_pg_conn()
     try:
         with conn.cursor() as cur:
-            prev_day, prev = _load_snapshot(cur, day)
+            prev_day, prev = _load_snapshot(cur, day, selected)
             has_baseline = prev_day is not None
 
-            # 今日快照：先删后写（引擎重算后重跑也反映最新集合）
-            cur.execute(
-                "DELETE FROM push_signal_snapshot WHERE task_date = %s", (day,)
-            )
+            # 今日快照：按选中的 kind 先删后写（未选中的类不动）
+            for kind in sorted(selected):
+                cur.execute(
+                    """DELETE FROM push_signal_snapshot
+                       WHERE task_date = %s AND kind = %s""",
+                    (day, kind),
+                )
             rows = [("bsp", k) for k in sorted(today_bsp)]
             rows += [("pattern", k) for k in sorted(today_pattern)]
             if rows:
@@ -585,16 +641,16 @@ def diff_signals(
     finally:
         conn.close()
 
-    new_bsp = sorted(today_bsp - prev["bsp"]) if has_baseline else []
+    new_bsp = sorted(today_bsp - prev.get("bsp", set())) if has_baseline else []
 
     prev_pattern_outcome: dict[str, str] = {}
-    for key in prev["pattern"]:
+    for key in prev.get("pattern", set()):
         base, outcome = _split_pattern_key(key)
         if base is not None:
             prev_pattern_outcome[base] = outcome
 
     flipped: list[dict[str, Any]] = []
-    if has_baseline:
+    if has_baseline and "pattern" in selected:
         for key in sorted(today_pattern):
             base, outcome = _split_pattern_key(key)
             if base is None or base not in prev_pattern_outcome:
