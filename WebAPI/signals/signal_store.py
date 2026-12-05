@@ -47,6 +47,14 @@ _EVENT_COLS = (
     "last_seen_at, closed_at"
 )
 
+# 结果表列（§7）；评估周期固定为 T+1/3/5/10。
+_OUTCOME_COLS = (
+    "signal_event_id, horizon, entry_date, entry_price, eval_date, return_pct, "
+    "benchmark_code, benchmark_return_pct, excess_pct, direction_correct, "
+    "max_favorable_pct, max_adverse_pct, hit_stop, hit_target, first_hit, status"
+)
+_OUTCOME_HORIZONS = (1, 3, 5, 10)
+
 _GROUP_COLS = {
     "type": "type",
     "kind": "kind",
@@ -162,6 +170,31 @@ def _ensure_tables() -> None:
                 CREATE TABLE IF NOT EXISTS signal_sync_state (
                     kind          VARCHAR PRIMARY KEY,
                     backfilled_at TIMESTAMPTZ NOT NULL
+                )
+                """
+            )
+            # T+N 结果（Spec D5 / §7）：每个事件每个周期至多一行。
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS signal_outcome (
+                    id                   SERIAL PRIMARY KEY,
+                    signal_event_id      INTEGER NOT NULL,
+                    horizon              INTEGER NOT NULL,
+                    entry_date           VARCHAR NOT NULL,
+                    entry_price          DOUBLE PRECISION,
+                    eval_date            VARCHAR,
+                    return_pct           DOUBLE PRECISION,
+                    benchmark_code       VARCHAR NOT NULL DEFAULT 'sh.000001',
+                    benchmark_return_pct DOUBLE PRECISION,
+                    excess_pct           DOUBLE PRECISION,
+                    direction_correct    BOOLEAN,
+                    max_favorable_pct    DOUBLE PRECISION,
+                    max_adverse_pct      DOUBLE PRECISION,
+                    hit_stop             BOOLEAN,
+                    hit_target           BOOLEAN,
+                    first_hit            VARCHAR,
+                    status               VARCHAR NOT NULL DEFAULT 'ok',
+                    UNIQUE (signal_event_id, horizon)
                 )
                 """
             )
@@ -501,6 +534,157 @@ def close_event(event_id: int) -> bool:
             changed = cur.rowcount > 0
         conn.commit()
         return changed
+    finally:
+        conn.close()
+
+
+def _row_to_outcome(row) -> dict:
+    (
+        signal_event_id, horizon, entry_date, entry_price, eval_date, return_pct,
+        benchmark_code, benchmark_return_pct, excess_pct, direction_correct,
+        max_favorable_pct, max_adverse_pct, hit_stop, hit_target, first_hit,
+        status,
+    ) = row
+    return {
+        "signal_event_id": signal_event_id,
+        "horizon": int(horizon),
+        "entry_date": entry_date,
+        "entry_price": entry_price,
+        "eval_date": eval_date,
+        "return_pct": return_pct,
+        "benchmark_code": benchmark_code,
+        "benchmark_return_pct": benchmark_return_pct,
+        "excess_pct": excess_pct,
+        "direction_correct": direction_correct,
+        "max_favorable_pct": max_favorable_pct,
+        "max_adverse_pct": max_adverse_pct,
+        "hit_stop": hit_stop,
+        "hit_target": hit_target,
+        "first_hit": first_hit,
+        "status": status,
+    }
+
+
+def upsert_outcomes(rows: list[dict]) -> int:
+    """按 ``(signal_event_id, horizon)`` 幂等写入评估结果。
+
+    返回实际写入（含更新）的行数；同批内同键只保留最后一条。PG 不可达
+    或写入失败返回 0，不抛异常（评估循环不能因此中断）。
+    """
+    if not rows:
+        return 0
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return 0
+
+    deduped: dict[tuple[int, int], dict] = {}
+    for row in rows:
+        key = (int(row["signal_event_id"]), int(row["horizon"]))
+        deduped[key] = row
+
+    values = [
+        (
+            event_id,
+            horizon,
+            str(row["entry_date"]),
+            row.get("entry_price"),
+            row.get("eval_date"),
+            row.get("return_pct"),
+            row.get("benchmark_code") or "sh.000001",
+            row.get("benchmark_return_pct"),
+            row.get("excess_pct"),
+            row.get("direction_correct"),
+            row.get("max_favorable_pct"),
+            row.get("max_adverse_pct"),
+            row.get("hit_stop"),
+            row.get("hit_target"),
+            row.get("first_hit"),
+            row.get("status") or "ok",
+        )
+        for (event_id, horizon), row in deduped.items()
+    ]
+    sql = f"""
+        INSERT INTO signal_outcome ({_OUTCOME_COLS})
+        VALUES %s
+        ON CONFLICT (signal_event_id, horizon) DO UPDATE SET
+            entry_date           = EXCLUDED.entry_date,
+            entry_price          = EXCLUDED.entry_price,
+            eval_date            = EXCLUDED.eval_date,
+            return_pct           = EXCLUDED.return_pct,
+            benchmark_code       = EXCLUDED.benchmark_code,
+            benchmark_return_pct = EXCLUDED.benchmark_return_pct,
+            excess_pct           = EXCLUDED.excess_pct,
+            direction_correct    = EXCLUDED.direction_correct,
+            max_favorable_pct    = EXCLUDED.max_favorable_pct,
+            max_adverse_pct      = EXCLUDED.max_adverse_pct,
+            hit_stop             = EXCLUDED.hit_stop,
+            hit_target           = EXCLUDED.hit_target,
+            first_hit            = EXCLUDED.first_hit,
+            status               = EXCLUDED.status
+    """
+    try:
+        with conn.cursor() as cur:
+            execute_values(cur, sql, values)
+        conn.commit()
+        return len(values)
+    except Exception as e:
+        conn.rollback()
+        log.warning("写入信号结果失败: %s", e)
+        return 0
+    finally:
+        conn.close()
+
+
+def list_outcomes(event_id: int) -> list[dict]:
+    """某信号的全部周期结果（按周期升序）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_OUTCOME_COLS} FROM signal_outcome "
+                "WHERE signal_event_id = %s ORDER BY horizon",
+                (int(event_id),),
+            )
+            return [_row_to_outcome(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def events_due_for_eval(kind: str = "") -> list[dict]:
+    """``active`` 且仍有未写入周期的事件（最多 2000 条）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+
+    conditions = ["e.status = 'active'"]
+    params: list[Any] = []
+    if kind:
+        conditions.append("e.kind = %s")
+        params.append(kind)
+    horizons = ", ".join(str(h) for h in _OUTCOME_HORIZONS)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_EVENT_COLS}
+                  FROM signal_event e
+                 WHERE {" AND ".join(conditions)}
+                   AND (SELECT count(*)
+                          FROM signal_outcome o
+                         WHERE o.signal_event_id = e.id
+                           AND o.horizon IN ({horizons})) < {len(_OUTCOME_HORIZONS)}
+                 ORDER BY e.first_seen_at ASC, e.id ASC
+                 LIMIT 2000
+                """,
+                params,
+            )
+            return [_row_to_event(row) for row in cur.fetchall()]
     finally:
         conn.close()
 

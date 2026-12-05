@@ -548,3 +548,27 @@ CREATE TABLE IF NOT EXISTS signal_sync_state (
     kind          VARCHAR PRIMARY KEY,
     backfilled_at TIMESTAMPTZ NOT NULL
 );
+
+-- 2026-12-06 信号中心 phase 1：T+N 结果（design D5 / §7）。
+-- 每个事件每个周期至多一行；status='unfillable' 表示入场日一字板无法成交，
+-- 收益类字段为空。评估调度见 WebAPI/signals/outcome.py。
+CREATE TABLE IF NOT EXISTS signal_outcome (
+    id                   SERIAL PRIMARY KEY,
+    signal_event_id      INTEGER NOT NULL,
+    horizon              INTEGER NOT NULL,
+    entry_date           VARCHAR NOT NULL,
+    entry_price          DOUBLE PRECISION,
+    eval_date            VARCHAR,
+    return_pct           DOUBLE PRECISION,
+    benchmark_code       VARCHAR NOT NULL DEFAULT 'sh.000001',
+    benchmark_return_pct DOUBLE PRECISION,
+    excess_pct           DOUBLE PRECISION,
+    direction_correct    BOOLEAN,
+    max_favorable_pct    DOUBLE PRECISION,
+    max_adverse_pct      DOUBLE PRECISION,
+    hit_stop             BOOLEAN,
+    hit_target           BOOLEAN,
+    first_hit            VARCHAR,
+    status               VARCHAR NOT NULL DEFAULT 'ok',
+    UNIQUE (signal_event_id, horizon)
+);
