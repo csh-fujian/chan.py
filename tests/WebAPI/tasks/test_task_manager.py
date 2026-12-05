@@ -107,6 +107,29 @@ def _never(*args, **kwargs):
     raise AssertionError("无 PG 时不应调用 task_store")
 
 
+def _run_submitted_job(monkeypatch, claim):
+    """提交一个任务并等待其执行完毕；返回 (run_id, 实际执行到的 run_id 列表)。"""
+    monkeypatch.setattr(tm.task_store, "start_run", claim)
+    done = threading.Event()
+    seen = []
+
+    def job(run_id):
+        seen.append(run_id)
+        done.set()
+
+    async def scenario():
+        await tm.start()
+        rid = await tm.submit("signal_sync", job)
+        for _ in range(200):
+            if done.is_set():
+                break
+            await asyncio.sleep(0.01)
+        await tm.stop()
+        return rid
+
+    return asyncio.run(scenario()), seen
+
+
 def test_record_marks_failed_and_reraises(monkeypatch):
     runs = {}
     monkeypatch.setattr(tm.task_store, "create_run", lambda kind, params=None: 1)
@@ -243,6 +266,27 @@ def test_submit_skips_run_cancelled_while_queued(fake_store):
     asyncio.run(scenario())
     assert order == ["first"]
     assert fake_store.runs[2]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("status", ["failed", "succeeded"])
+def test_submit_runs_when_claim_reports_non_cancelled_state(
+    fake_store, monkeypatch, status
+):
+    """认领返回 False 但状态不是 cancelled（历史状态/竞态）时不能丢任务。"""
+
+    def claim(run_id):
+        fake_store.runs[run_id]["status"] = status
+        return False
+
+    rid, seen = _run_submitted_job(monkeypatch, claim)
+    assert seen == [rid]
+
+
+def test_submit_runs_when_claim_is_unknown(fake_store, monkeypatch):
+    """PG 不可达（认领返回 None）时照常执行任务，只放弃台账。"""
+
+    rid, seen = _run_submitted_job(monkeypatch, lambda run_id: None)
+    assert seen == [rid]
 
 
 def test_subscribe_receives_status_changes(fake_store):

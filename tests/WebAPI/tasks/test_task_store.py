@@ -74,6 +74,13 @@ def test_cancel_run_only_queued(pg_conn, monkeypatch):
     assert task_store.get_run(running)["status"] == "running"
 
 
+def test_start_run_returns_none_without_pg(monkeypatch):
+    """PG 不可达时无法判断能否认领，返回 None（不是 False=已取消）。"""
+    monkeypatch.setattr(task_store, "_get_pg_conn", lambda: None)
+
+    assert task_store.start_run(1) is None
+
+
 def test_set_progress_and_list_runs(pg_conn, monkeypatch):
     use_pg(monkeypatch, task_store, pg_conn)
 

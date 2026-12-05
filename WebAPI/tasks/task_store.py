@@ -101,16 +101,17 @@ def create_run(kind: str, params: dict | None = None) -> int | None:
         conn.close()
 
 
-def start_run(run_id: int) -> bool:
-    """queued → running 的原子认领，返回是否认领成功。
+def start_run(run_id: int) -> bool | None:
+    """queued → running 的原子认领（三态）。
 
-    执行方（``task_manager.record`` / ``submit`` 的工作协程）在调用任务函数前
-    调用；返回 False 表示该 run 已被取消（或已不在 queued），执行方据此跳过。
+    - True：认领成功，可以执行；
+    - False：行存在但已不是 queued（典型是 cancelled），调用方应确认状态后再决定；
+    - None：PG 不可达，无法判断（调用方应继续执行，只放弃本次台账写入）。
     """
     ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
-        return False
+        return None
     try:
         with conn.cursor() as cur:
             cur.execute(

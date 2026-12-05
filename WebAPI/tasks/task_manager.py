@@ -140,16 +140,36 @@ def _execute_run(
     honor_cancel: bool,
 ) -> dict:
     """认领 running → ``fn(run_id)`` → 落终态；异常写 failed 后原样抛出。"""
-    claimed = True
+    claimed: bool | None = True
     if run_id is not None:
         try:
             claimed = task_store.start_run(run_id)
         except Exception:
             log.exception("任务状态更新失败，继续执行: id=%s", run_id)
+            claimed = True
         _publish(run_id)
-        if honor_cancel and not claimed:
-            log.info("任务已取消，跳过执行: id=%s kind=%s", run_id, kind)
-            return _final_run(kind, params, run_id, "cancelled")
+        if honor_cancel and claimed is not True:
+            if claimed is None:
+                # PG 不可达：无法确认是否已取消，宁可执行也不能静默丢任务
+                log.warning(
+                    "PG 不可达，无法认领任务，继续执行: id=%s kind=%s", run_id, kind
+                )
+            else:
+                try:
+                    run = task_store.get_run(run_id)
+                except Exception:
+                    log.exception("读取任务状态失败，继续执行: id=%s", run_id)
+                    run = None
+                if run is not None and run.get("status") == "cancelled":
+                    log.info("任务已取消，跳过执行: id=%s kind=%s", run_id, kind)
+                    return _final_run(kind, params, run_id, "cancelled")
+                # 非 queued 且非 cancelled（历史状态/竞态）同样不能丢任务
+                log.warning(
+                    "任务状态不是 queued（%s），继续执行: id=%s kind=%s",
+                    (run or {}).get("status"),
+                    run_id,
+                    kind,
+                )
 
     try:
         fn(run_id if run_id is not None else 0)
