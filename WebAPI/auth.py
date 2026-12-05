@@ -233,6 +233,20 @@ def require_menu_system(user: dict = Depends(get_current_user)) -> dict:
     raise HTTPException(status_code=403, detail="无系统管理页面权限")
 
 
+def require_perm(code: str):
+    """依赖工厂：要求用户具备指定权限码（无权限 → 403；is_admin 全放行）。
+
+    语义与 ``require_menu_system`` 一致，供信号/预警/选股等新页面与操作复用。
+    """
+
+    def _dep(user: dict = Depends(get_current_user)) -> dict:
+        if user.get("is_admin") or code in (user.get("perms") or []):
+            return user
+        raise HTTPException(status_code=403, detail=f"无权限：{code}")
+
+    return _dep
+
+
 def require_menu_kline(user: dict = Depends(get_current_user)) -> dict:
     """依赖：K 线相关读接口守卫 — 需 menu:kline 权限（无权限 → 403；is_admin 全放行）。
 

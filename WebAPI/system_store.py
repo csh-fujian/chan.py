@@ -565,6 +565,74 @@ def delete_role(role_id: int) -> None:
         conn.close()
 
 
+# ---- 权限种子（信号平台 Phase 0/1） ----
+
+# (code, name, type)：type 与 init.sql 既有行一致（menu / button）
+SEED_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
+    ("menu:signals", "信号中心", "menu"),
+    ("menu:alerts", "预警中心", "menu"),
+    ("menu:screener", "选股", "menu"),
+    ("menu:portfolio", "持仓", "menu"),
+    ("menu:review", "大盘复盘", "menu"),
+    ("menu:data", "数据中心", "menu"),
+    ("notify:manage", "通知路由管理", "button"),
+    ("alert:manage", "预警管理", "button"),
+    ("portfolio:manage", "持仓管理", "button"),
+)
+
+# 默认角色授权（按 role.code）。admin 由 role.is_admin 全量放行，无需授权行。
+SEED_ROLE_GRANTS: dict[str, tuple[str, ...]] = {
+    "viewer": ("menu:signals", "menu:review", "menu:data"),
+    "trader": (
+        "menu:signals",
+        "menu:alerts",
+        "menu:screener",
+        "menu:portfolio",
+        "menu:review",
+        "menu:data",
+        "alert:manage",
+        "portfolio:manage",
+    ),
+}
+
+
+def ensure_permission_seeds() -> None:
+    """补齐信号平台权限码与默认角色授权（幂等；PG 不可用直接返回）。
+
+    只插入缺失的 permission 行，再为已存在的角色补齐授权；不删除任何既有
+    授权，也不创建角色。
+    """
+    try:
+        conn = _get_pg_conn()
+    except HTTPException as e:
+        log.warning("PG 不可用，跳过权限种子: %s", e.detail)
+        return
+
+    try:
+        with conn.cursor() as cur:
+            for code, name, ptype in SEED_PERMISSIONS:
+                cur.execute(
+                    """INSERT INTO permission (code, name, type)
+                       SELECT %s, %s, %s
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM permission WHERE code = %s
+                       )""",
+                    (code, name, ptype, code),
+                )
+            for role_code, codes in SEED_ROLE_GRANTS.items():
+                cur.execute(
+                    """INSERT INTO role_permission (role_id, permission_id)
+                       SELECT r.id, p.id FROM role r
+                       CROSS JOIN permission p
+                       WHERE r.code = %s AND p.code = ANY(%s)
+                       ON CONFLICT (role_id, permission_id) DO NOTHING""",
+                    (role_code, list(codes)),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # ---- 权限清单（design D2 GET /permissions） ----
 
 _CATEGORY_MAP = {"menu": "菜单", "button": "管理"}

@@ -12,7 +12,7 @@ from typing import Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import meta_sync
+from . import meta_sync, system_store
 from .routers import (
     agent,
     alerts,
@@ -208,6 +208,12 @@ async def _strategy_eod_loop() -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # 权限码种子：启动时补齐信号/预警/选股等新权限与默认角色授权（幂等）。
+    # 失败只记日志，不阻断服务启动（PG 不可用时 ensure 自身也已降级返回）。
+    try:
+        await asyncio.to_thread(system_store.ensure_permission_seeds)
+    except Exception:
+        log.exception("权限种子初始化失败，服务继续启动")
     tasks = [asyncio.create_task(_meta_sync_scheduler())]
     if BSP_CATCHUP_ENABLED:
         tasks.append(asyncio.create_task(_bsp_tick_loop()))
