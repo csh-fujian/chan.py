@@ -214,6 +214,42 @@ def t_inherit_last():
     check(r.code is None, f"无法归一应 code=None，实际 {r.code}")
 
 
+def t_name_question_followup_rules():
+    """名称问句不得静默沿用上一只票；只有追问句才继承 last_code。"""
+    # 1) 只给名称、非追问 → code=None，交给下游 search_stock
+    args = {"agent_key": "structure", "confidence": 0.9}
+    with fake_settings(), fake_chat(args=args):
+        r = router.route("看下平安银行", [], "sh.600000", "1d")
+    check(r.code is None, f"名称问句不应继承，实际 code={r.code}")
+
+    # 2) 指代式追问 → 继承 code，周期取问题里的 30 分钟
+    with fake_settings(), fake_chat(args=args):
+        r = router.route("那 30 分钟呢", [], "sh.600000", "1d")
+    check(r.code == "sh.600000", f"追问应继承 code，实际 {r.code}")
+    check(r.period == "30m", f"period={r.period}")
+
+    # 3) 问题里有显式数字代码 → 不继承上一轮
+    with fake_settings(), fake_chat(args=args):
+        r = router.route("600000 30分钟", [], "sz.000001", "1d")
+    check(r.code == "sh.600000", f"应取问题内代码，实际 {r.code}")
+    check(r.period == "30m", f"period={r.period}")
+
+    # 4) 模型把名称当 code 返回 → 归一失败后回落到问题内数字代码
+    args_bad_name = {
+        "agent_key": "structure",
+        "code": "平安银行",
+        "confidence": 0.9,
+    }
+    with fake_settings(), fake_chat(args=args_bad_name):
+        r = router.route("600000 现在什么结构", [], "sz.000001", "1d")
+    check(r.code == "sh.600000", f"应回落到问题内代码，实际 {r.code}")
+
+    # 5) 只含「怎么样」但不含「呢」且非前缀 ⇒ 不算追问，不继承
+    with fake_settings(), fake_chat(args=args):
+        r = router.route("平安银行怎么样", [], "sh.600000", "1d")
+    check(r.code is None, f"非追问不应继承，实际 code={r.code}")
+
+
 def t_low_confidence_clarify():
     """confidence < router_confidence_min → clarify，agent_key 回落 fallback。"""
     args = {
@@ -370,6 +406,7 @@ def main() -> int:
         ("tools 模式正常路由 + 工具 schema", t_tool_mode_normal),
         ("6 位代码补市场前缀", t_code_prefixes),
         ("继承 last_code/last_period", t_inherit_last),
+        ("名称问句不继承 + 追问规则", t_name_question_followup_rules),
         ("低置信度/未知 agent → clarify", t_low_confidence_clarify),
         ("LLMError → 关键词兜底各家族", t_llm_error_keyword_fallback),
         ("json 模式成功", t_json_mode_success),

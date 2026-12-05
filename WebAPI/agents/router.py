@@ -150,6 +150,28 @@ def _to_float(value: Any, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
+# 追问句前缀：只有这类指代词开头的问句才允许沿用上一轮标的
+_FOLLOWUP_PREFIXES = ("那", "它", "这个", "这只", "那只", "继续", "再看", "然后", "还有")
+
+# 首尾标点/空白（判断追问时剥掉，避免「平安银行？」影响长度/前缀判断）
+_EDGE_PUNCT = " \t\r\n，。！？!?、；;：:,.·\"'“”‘’（）()《》<>【】[]"
+
+
+def _is_followup(question: str) -> bool:
+    """判断问题是否在指代上一轮标的。
+
+    规则（与任务裁定一致）：去掉首尾标点后，以「那/它/这个/这只/那只/继续/
+    再看/然后/还有」开头，或不超过 8 个字且含「呢」。其余问句（尤其只给名称
+    的问句）不得继承 last_code，应交下游 search_stock 解析名称。
+    """
+    text = (question or "").strip(_EDGE_PUNCT)
+    if not text:
+        return False
+    if text.startswith(_FOLLOWUP_PREFIXES):
+        return True
+    return len(text) <= 8 and "呢" in text
+
+
 def _resolve_entities(
     agent_key: str,
     raw_code: Any,
@@ -161,13 +183,15 @@ def _resolve_entities(
     """归一 code/period，并按「模型 → 问题 → 上一轮 → 默认」补全。"""
     raw_code_text = _clean_text(raw_code)
     if raw_code_text is not None:
-        # 模型明确给了 code：归一失败就保持 None（不回填上一轮、不自造前缀），
-        # 交给下游 agent/tool 追问或 search_stock 解析。
+        # 模型明确给了 code：归一失败先看问题里的显式数字代码，仍无则为 None；
+        # 该分支永不回填 last_code，避免把名称问句错接到上一只票。
         code = meta_sync.normalize_code(raw_code_text)
-    else:
-        # 模型没给：优先取问题里明确写出的代码，其次继承上一轮
-        code = _extract_code(question)
         if code is None:
+            code = _extract_code(question)
+    else:
+        # 模型没给：问题里有显式代码就用；没有则仅在追问句里继承上一轮标的。
+        code = _extract_code(question)
+        if code is None and _is_followup(question):
             code = meta_sync.normalize_code(_clean_text(last_code))
 
     period = _normalize_period(raw_period)
