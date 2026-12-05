@@ -450,3 +450,18 @@ BEGIN
     END IF;
 END
 $$;
+
+-- 2026-12-06 task_run：任务运行台账（TaskManager，design D13；与
+-- WebAPI/tasks/task_store.py 的惰性 DDL 等价）
+CREATE TABLE IF NOT EXISTS task_run (
+    id          SERIAL PRIMARY KEY,
+    kind        VARCHAR,
+    status      VARCHAR,
+    progress    INT DEFAULT 0,
+    params      JSONB DEFAULT '{}',
+    error       TEXT,
+    started_at  TIMESTAMPTZ,
+    ended_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_task_run_kind_started
+    ON task_run (kind, started_at DESC);
