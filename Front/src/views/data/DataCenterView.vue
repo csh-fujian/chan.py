@@ -8,6 +8,22 @@
             数据源健康
             <span class="panel__sub">连续失败与熔断由数据源管理器自动记录</span>
             <span class="spacer"></span>
+            <el-input
+              v-model="ingestCodesInput"
+              size="small"
+              placeholder="代码（可选，默认全部）"
+              clearable
+              class="ingest-codes-input"
+              :disabled="ingestLoading"
+            />
+            <button
+              class="btn btn--primary btn--sm"
+              :disabled="!canIngest || ingestLoading"
+              :title="canIngest ? '仅灌数据库中已有日线的股票' : '需要数据中心权限（menu:data）'"
+              @click="onManualIngest"
+            >
+              手动灌数
+            </button>
             <button class="btn btn--default btn--sm" :disabled="healthLoading" @click="loadHealth">
               <el-icon><Refresh /></el-icon> 刷新
             </button>
@@ -76,6 +92,12 @@
                 </template>
               </el-table-column>
             </el-table>
+          </div>
+          <div v-if="ingestResult" class="ingest-result">
+            <span class="ingest-result__ok">
+              灌数任务{{ ingestResult.taskId != null ? ` #${ingestResult.taskId}` : '' }} 已提交
+            </span>
+            <span class="dim">在任务中心查看进度</span>
           </div>
         </section>
 
@@ -203,16 +225,18 @@ import * as newsApi from '@/api/modules/news'
 import type { DataSourceHealth, NewsRefreshResult, Quote, QuoteMap } from '@/api/types'
 
 /**
- * 数据中心（Phase 2 Task 8，权限 menu:data）。
+ * 数据中心（Phase 2 Task 8 / Phase 4 Task 2，权限 menu:data）。
  * - 数据源健康：连续失败 / 平均耗时 / 熔断截止 / 最后错误，可复位熔断
+ * - 手动灌数：触发 kl_ingest 任务（仅已有日线的股票），进度去任务中心看
  * - 行情预览：按代码查询实时快照
  * - 公告与新闻：按天数与可选代码触发采集
  */
 
 const auth = useAuthStore()
-/** 复位熔断需 manage；新闻采集需 menu:data；菜单可见性由路由 meta.perm 控制 */
+/** 复位熔断需 manage；新闻采集/手动灌数需 menu:data；菜单可见性由路由 meta.perm 控制 */
 const canManage = computed(() => auth.hasPerm('manage'))
 const canRefreshNews = computed(() => auth.hasPerm('menu:data'))
+const canIngest = computed(() => auth.hasPerm('menu:data'))
 
 const MAX_QUOTE_CODES = 200
 const QUOTE_DEFAULT = 'sz.000001,sh.600000'
@@ -276,6 +300,41 @@ async function onResetBreaker(row: DataSourceHealth) {
     // 无 PG 503 / 行不存在 404 的提示由拦截器展示
   } finally {
     resettingKey.value = ''
+  }
+}
+
+// ---- 手动灌数 ----
+const ingestCodesInput = ref('')
+const ingestLoading = ref(false)
+const ingestResult = ref<{ taskId: number | null } | null>(null)
+
+async function onManualIngest() {
+  if (!canIngest.value) return
+  const codes = parseCodes(ingestCodesInput.value)
+  const scope = codes.length ? `${codes.length} 个代码` : '全部股票'
+  try {
+    await ElMessageBox.confirm(
+      `确定对${scope}手动灌数？仅数据库中已有日线（K_DAY/QFQ）的股票会被灌入。`,
+      '手动灌数',
+      {
+        type: 'warning',
+        confirmButtonText: '开始灌数',
+        cancelButtonText: '取消',
+      },
+    )
+  } catch {
+    return
+  }
+  ingestLoading.value = true
+  try {
+    const res = await dataApi.ingestData(codes)
+    ingestResult.value = { taskId: res?.task_run_id ?? null }
+    ElMessage.success('灌数任务已提交，在任务中心查看进度')
+  } catch {
+    // 503（无 PG/DuckDB）、422（未知代码）、409（已有任务）由拦截器展示
+    ingestResult.value = null
+  } finally {
+    ingestLoading.value = false
   }
 }
 
@@ -404,6 +463,9 @@ onMounted(() => {
 .codes-input {
   width: 280px;
 }
+.ingest-codes-input {
+  width: 200px;
+}
 .news-days {
   width: 100px;
 }
@@ -433,6 +495,18 @@ onMounted(() => {
   font-size: 12px;
   color: var(--rise);
   cursor: help;
+}
+
+.ingest-result {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-md);
+  padding: var(--sp-sm) var(--sp-lg);
+  font-size: 12px;
+  border-top: 1px solid var(--border-base);
+}
+.ingest-result__ok {
+  color: var(--fall);
 }
 
 .news-hint {

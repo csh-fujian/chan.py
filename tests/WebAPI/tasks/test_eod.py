@@ -387,6 +387,106 @@ def test_post_chain_dispatches_new_signal_events_once(monkeypatch):
     assert dispatched == [new]
 
 
+# ---------------------------------------------------------------- 定时灌数
+
+
+def test_scheduled_ingest_skips_when_running(monkeypatch):
+    """已有 running 的 kl_ingest → 跳过本次定时灌数（不重复写 DuckDB）。"""
+    called: list = []
+    monkeypatch.setattr(
+        eod.task_store,
+        "list_runs",
+        lambda kind="", status="", limit=50: (
+            [{"id": 1, "kind": kind, "status": status}]
+            if status == "running"
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        eod.task_manager, "record", lambda *a, **kw: called.append(a)
+    )
+
+    asyncio.run(eod._run_scheduled_ingest())
+
+    assert called == []
+
+
+def test_scheduled_ingest_skips_when_queued(monkeypatch):
+    """已有 queued 的 kl_ingest → 同样跳过本次。"""
+    called: list = []
+    monkeypatch.setattr(
+        eod.task_store,
+        "list_runs",
+        lambda kind="", status="", limit=50: (
+            [{"id": 2, "kind": kind, "status": status}]
+            if status == "queued"
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        eod.task_manager, "record", lambda *a, **kw: called.append(a)
+    )
+
+    asyncio.run(eod._run_scheduled_ingest())
+
+    assert called == []
+
+
+def test_scheduled_ingest_runs_when_idle(monkeypatch):
+    """无活跃灌数任务 → 照常 record。"""
+    called: list = []
+    monkeypatch.setattr(
+        eod.task_store, "list_runs", lambda kind="", status="", limit=50: []
+    )
+    monkeypatch.setattr(
+        eod.task_manager,
+        "record",
+        lambda kind, fn, params=None: called.append(kind),
+    )
+
+    asyncio.run(eod._run_scheduled_ingest())
+
+    assert called == ["kl_ingest"]
+
+
+def test_scheduled_ingest_notifies_on_failure(monkeypatch):
+    """灌数失败仍发 task.failed 通知（与原循环语义一致）。"""
+    notes: list = []
+    monkeypatch.setattr(
+        eod.task_store, "list_runs", lambda kind="", status="", limit=50: []
+    )
+
+    def boom(kind, fn, params=None):
+        raise RuntimeError("ingest down")
+
+    monkeypatch.setattr(eod.task_manager, "record", boom)
+    monkeypatch.setattr(eod.notifier, "notify", lambda msg: notes.append(msg))
+
+    asyncio.run(eod._run_scheduled_ingest())
+
+    assert len(notes) == 1
+    assert notes[0].context["kind"] == "kl_ingest"
+
+
+def test_scheduled_ingest_runs_when_status_query_fails(monkeypatch):
+    """活跃任务查询异常（按无活跃处理）→ 仍照常灌数，不阻塞定时链路。"""
+    called: list = []
+
+    def boom(kind="", status="", limit=50):
+        raise RuntimeError("pg down")
+
+    monkeypatch.setattr(eod.task_store, "list_runs", boom)
+    monkeypatch.setattr(
+        eod.task_manager,
+        "record",
+        lambda kind, fn, params=None: called.append(kind),
+    )
+
+    asyncio.run(eod._run_scheduled_ingest())
+
+    assert called == ["kl_ingest"]
+
+
 # ---------------------------------------------------------------- 循环
 
 
@@ -408,6 +508,10 @@ def test_eod_loop_ingests_then_posts_in_order(monkeypatch):
             raise asyncio.CancelledError()
 
     monkeypatch.setattr(eod.asyncio, "sleep", fake_sleep)
+    # 循环内先查活跃灌数任务：固定为空，避免真实 PG 探测。
+    monkeypatch.setattr(
+        eod.task_store, "list_runs", lambda kind="", status="", limit=50: []
+    )
     monkeypatch.setattr(
         eod.task_manager,
         "record",

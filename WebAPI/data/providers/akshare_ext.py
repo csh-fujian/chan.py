@@ -7,27 +7,70 @@ AkShare 惰性导入（``import akshare`` 放在方法内），因此导入 ``We
 **单位**：AkShare ``成交量`` 为「手」→ ×100 转为股；``成交额`` 已是元。
 列名以 AkShare 实际输出为准（代码/名称/最新价/昨收/今开/最高/最低/成交量/
 成交额/涨跌幅）。
+
+**多市场**：``get_quotes`` 按市场分组——A 股走 ``stock_zh_a_spot_em``（成交量
+手→股），港股走 ``stock_hk_spot_em``、美股走 ``stock_us_spot_em``（成交量已是
+股，不再换算），行情字典新增 ``currency``（CNY/HKD/USD）。港美报价由
+``HK_US_QUOTE_ENABLED`` 控制（默认开启）；港美源异常只影响该市场，A 股源在
+仅请求 A 股时仍按原语义上抛 ``ProviderError``。
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 import time
 from datetime import date as date_cls
 from datetime import datetime
 
 from ..base import Provider, ProviderError
+from ... import markets
 from ...review import breadth
 
 log = logging.getLogger("data.akshare")
 
 _VOLUME_SCALE = 100
 
+# 港股/美股报价总开关：默认开启；设为 0/false/off/no 时关闭。
+_HK_US_OFF_VALUES = {"0", "false", "off", "no"}
+
+
+def _env_flag(name: str, default: bool = True) -> bool:
+    """读取布尔环境变量；仅显式的 0/false/off/no 视为关闭。"""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in _HK_US_OFF_VALUES
+
+
+HK_US_QUOTE_ENABLED = _env_flag("HK_US_QUOTE_ENABLED", True)
+
 # 全市场快照列名（AkShare 偶有改名的防御性别名）。
 _PRICE_COLUMNS = ("最新价", "现价", "price")
 _CHANGE_PCT_COLUMNS = ("涨跌幅", "涨跌幅度", "change_pct")
 _AMOUNT_COLUMNS = ("成交额", "成交金额", "amount")
+
+# 各市场快照列名 → 统一行情字段（现价/名称三市场一致，其余列名不同）。
+_CN_FIELDS = {
+    "pre_close": "昨收",
+    "open": "今开",
+    "high": "最高",
+    "low": "最低",
+    "volume": "成交量",
+    "amount": "成交额",
+    "change_pct": "涨跌幅",
+}
+_HK_FIELDS = dict(_CN_FIELDS)
+_US_FIELDS = {
+    "pre_close": "昨收价",
+    "open": "开盘价",
+    "high": "最高价",
+    "low": "最低价",
+    "volume": "成交量",
+    "amount": "成交额",
+    "change_pct": "涨跌幅",
+}
 
 
 def _ak():
@@ -136,10 +179,16 @@ class AkshareProvider(Provider):
     """AkShare 数据源：支持行情、指数、板块与涨停池。"""
 
     name = "akshare"
+    markets = {"cn", "hk", "us"}
 
     # ---- 个股行情 ----
 
     def get_quotes(self, codes: list[str]) -> dict[str, dict]:
+        """按市场分组取行情：A 股 / 港股 / 美股互不影响。
+
+        港美源异常只在本地记录日志并返回该市场的已有结果；只请求 A 股时
+        保持原有语义（源失败上抛 ``ProviderError``，由管理器回退/熔断）。
+        """
         wanted = [
             str(code or "").strip()
             for code in codes or []
@@ -148,6 +197,42 @@ class AkshareProvider(Provider):
         if not wanted:
             return {}
 
+        cn_codes: list[str] = []
+        hk_codes: list[str] = []
+        us_codes: list[str] = []
+        for code in wanted:
+            market = markets.detect_market(code)
+            if market == "hk":
+                hk_codes.append(code)
+            elif market == "us":
+                us_codes.append(code)
+            else:
+                cn_codes.append(code)
+
+        out: dict[str, dict] = {}
+        try:
+            if cn_codes:
+                out.update(self._get_cn_quotes(cn_codes))
+        except Exception as e:  # noqa: BLE001 - 按市场隔离，见方法说明
+            if not hk_codes and not us_codes:
+                raise
+            log.warning("akshare A 股行情失败（仅返回港美行情）: %s", e)
+
+        if HK_US_QUOTE_ENABLED:
+            if hk_codes:
+                try:
+                    out.update(self._get_hk_quotes(hk_codes))
+                except Exception as e:  # noqa: BLE001 - 单市场失败不影响其它市场
+                    log.warning("akshare 港股行情失败（已忽略）: %s", e)
+            if us_codes:
+                try:
+                    out.update(self._get_us_quotes(us_codes))
+                except Exception as e:  # noqa: BLE001 - 单市场失败不影响其它市场
+                    log.warning("akshare 美股行情失败（已忽略）: %s", e)
+        return out
+
+    def _get_cn_quotes(self, codes: list[str]) -> dict[str, dict]:
+        """A 股快照：沿用原路径与单位（成交量手 → 股）。"""
         try:
             frame = _ak().stock_zh_a_spot_em()
         except ProviderError:
@@ -164,11 +249,85 @@ class AkshareProvider(Provider):
 
         as_of = _as_of()
         out: dict[str, dict] = {}
-        for code in wanted:
+        for code in codes:
             record = by_code.get(_normalize_code(code))
             if record is None:
                 continue
-            quote = _quote_from_record(record, code, as_of)
+            quote = _quote_from_record(
+                record, code, as_of, currency=markets.currency("cn")
+            )
+            if quote is not None:
+                out[code] = quote
+        return out
+
+    def _get_hk_quotes(self, codes: list[str]) -> dict[str, dict]:
+        """港股快照：``代码`` 为 5 位数字，成交量已是股、金额为港元。"""
+        try:
+            frame = _ak().stock_hk_spot_em()
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"akshare hk spot failed: {e}") from e
+
+        records = _frame_records(frame, ("代码", "最新价"), "hk spot")
+        by_code: dict[str, dict] = {}
+        for record in records:
+            key = markets.normalize_code(record.get("代码"), "hk")
+            if key and key not in by_code:
+                by_code[key] = record
+
+        as_of = _as_of()
+        out: dict[str, dict] = {}
+        for code in codes:
+            record = by_code.get(markets.normalize_code(code))
+            if record is None:
+                continue
+            quote = _quote_from_record(
+                record,
+                code,
+                as_of,
+                currency=markets.currency("hk"),
+                fields=_HK_FIELDS,
+                volume_scale=1,
+            )
+            if quote is not None:
+                out[code] = quote
+        return out
+
+    def _get_us_quotes(self, codes: list[str]) -> dict[str, dict]:
+        """美股快照：``代码`` 形如 ``105.MSFT``，取最后一个点后的简称。"""
+        try:
+            frame = _ak().stock_us_spot_em()
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"akshare us spot failed: {e}") from e
+
+        records = _frame_records(frame, ("代码", "最新价"), "us spot")
+        by_code: dict[str, dict] = {}
+        for record in records:
+            raw = str(record.get("代码") or "").strip()
+            if not raw:
+                continue
+            ticker = raw.rsplit(".", 1)[-1]
+            key = markets.normalize_code(ticker, "us")
+            if key and key not in by_code:
+                by_code[key] = record
+
+        as_of = _as_of()
+        out: dict[str, dict] = {}
+        for code in codes:
+            record = by_code.get(markets.normalize_code(code))
+            if record is None:
+                continue
+            quote = _quote_from_record(
+                record,
+                code,
+                as_of,
+                currency=markets.currency("us"),
+                fields=_US_FIELDS,
+                volume_scale=1,
+            )
             if quote is not None:
                 out[code] = quote
         return out
@@ -334,31 +493,41 @@ class AkshareProvider(Provider):
         return breadth.compute(rows)
 
 
-def _quote_from_record(record: dict, code: str, as_of: int) -> dict | None:
+def _quote_from_record(
+    record: dict,
+    code: str,
+    as_of: int,
+    *,
+    currency: str = "CNY",
+    fields: dict[str, str] | None = None,
+    volume_scale: int = _VOLUME_SCALE,
+) -> dict | None:
     """把 AkShare 快照行转成统一行情字典；缺现价或现价≤0 时返回 ``None``。"""
+    columns = fields or _CN_FIELDS
     price = _to_float(record.get("最新价"))
     # 停牌/未开盘/无成交时快照常给 0：不是有效行情，整条丢弃。
     if price is None or price <= 0:
         return None
-    pre_close = _to_float(record.get("昨收"))
-    change_pct = _to_float(record.get("涨跌幅"))
+    pre_close = _to_float(record.get(columns["pre_close"]))
+    change_pct = _to_float(record.get(columns["change_pct"]))
     if change_pct is None and pre_close:
         change_pct = (price / pre_close - 1) * 100
-    volume = _to_float(record.get("成交量"))
+    volume = _to_float(record.get(columns["volume"]))
     return {
         "name": _text(record.get("名称")),
         "price": price,
         "pre_close": pre_close,
-        "open": _to_float(record.get("今开")),
-        "volume": None if volume is None else volume * _VOLUME_SCALE,
-        "high": _to_float(record.get("最高")),
-        "low": _to_float(record.get("最低")),
-        "amount": _to_float(record.get("成交额")),
+        "open": _to_float(record.get(columns["open"])),
+        "volume": None if volume is None else volume * volume_scale,
+        "high": _to_float(record.get(columns["high"])),
+        "low": _to_float(record.get(columns["low"])),
+        "amount": _to_float(record.get(columns["amount"])),
         "change_pct": change_pct,
         "code": code,
+        "currency": currency,
         "provider": "akshare",
         "as_of": as_of,
     }
 
 
-__all__ = ["AkshareProvider"]
+__all__ = ["AkshareProvider", "HK_US_QUOTE_ENABLED"]

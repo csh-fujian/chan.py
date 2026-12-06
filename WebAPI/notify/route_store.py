@@ -113,7 +113,7 @@ def _get_pg_conn():
     import psycopg2
 
     try:
-        conn = psycopg2.connect(PG_DSN)
+        conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
         if not _pg_down:
             log.warning("PG 不可达，通知路由降级为无数据库模式: %s", e)

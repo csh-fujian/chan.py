@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from WebAPI.data import base, manager
+from WebAPI.data.providers import akshare_ext
 
 
 def test_env_float_falls_back_on_invalid(monkeypatch):
@@ -57,3 +60,29 @@ def test_manager_constants_are_sane_types():
     assert manager.DATA_BREAKER_FAILURES >= 1
     assert isinstance(manager.DATA_BREAKER_SECONDS, float)
     assert manager.DATA_BREAKER_SECONDS >= 0
+
+
+# ---- HK_US_QUOTE_ENABLED 的总开关解析（akshare_ext._env_flag）----
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off", "no", " OFF ", "No"])
+def test_env_flag_disables_on_explicit_off_values(monkeypatch, value):
+    monkeypatch.setenv("DATA_TEST_FLAG", value)
+
+    assert akshare_ext._env_flag("DATA_TEST_FLAG", True) is False
+
+
+@pytest.mark.parametrize("value", ["1", "true", "", "yes", "anything"])
+def test_env_flag_enables_otherwise(monkeypatch, value):
+    monkeypatch.setenv("DATA_TEST_FLAG", value)
+
+    assert akshare_ext._env_flag("DATA_TEST_FLAG", True) is True
+    assert akshare_ext._env_flag("DATA_TEST_FLAG", False) is True
+
+
+def test_env_flag_uses_default_when_unset(monkeypatch):
+    monkeypatch.delenv("DATA_TEST_FLAG", raising=False)
+
+    assert akshare_ext._env_flag("DATA_TEST_FLAG", True) is True
+    assert akshare_ext._env_flag("DATA_TEST_FLAG", False) is False
+

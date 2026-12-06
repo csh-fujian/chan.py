@@ -235,8 +235,14 @@ async def submit(
     fn: Callable[[int], Any],
     params: dict | None = None,
 ) -> int | None:
-    """入队后立即返回 run id；工作协程按同类型并发上限在线程中执行。"""
+    """入队后立即返回 run id；工作协程按同类型并发上限在线程中执行。
+
+    无 PG（``create_run`` 返回 None）时不入队、不推送，直接返回 None——
+    调用方据此返回 503，避免「接口失败但后台仍执行」。
+    """
     run_id = task_store.create_run(kind, params)
+    if run_id is None:
+        return None
     _publish(run_id)
     queue = _ensure_runtime()
     await queue.put((kind, fn, params, run_id))

@@ -17,7 +17,7 @@
 - PG 不可用：读空、写 503（`is_available` 探针 + 30s 熔断）；时间戳毫秒。
 - 不新增依赖；港股/美股报价只用 AkShare 现有函数。
 - 开发/验收样本 8–10 只；不跑全库；不新增真实 LLM 调用。
-- 新 env：`HK_US_QUOTE_ENABLED=1`（关闭时港股/美股报价返回空）、`GATE_STRICT=0`（是否把新增可选检查纳入门禁，默认 0）。
+- 新 env：`HK_US_QUOTE_ENABLED=1`（关闭时港股/美股报价返回空）。
 - 权限：任务中心登录可读、取消需 `manage`；诊断 `/system/doctor` 需 `manage`；手动灌数 `menu:data`。
 - Phase 4 在 worktree `E:/CodingWork/01csh/chan.py-phase4`（分支 `feat/phase4-markets-ops`）进行，从 `e662016` 起；不推送。
 - 测试 `TEST_PG_DSN=postgresql://postgres:postgres@127.0.0.1:5432/chan`；解释器 `./.venv/Scripts/python.exe`；提交信息中文。
@@ -92,12 +92,13 @@
 **Interfaces:**
 - `GET /api/system/doctor`（`manage`）→
   ```
-  {checked_at(ms), pg:{ok,detail}, duckdb:{ok,latest_bar}, llm:{configured,provider,model},
-   data_sources:[{provider,api_name,consecutive_failures,breaker_open_until,last_error}],
-   notify:{channels:[{name,configured}], routes_enabled:int, recent_failed:int},
-   tasks:{running:int, recent_failed:int}}
+  {checked_at(ms), pg:{ok,detail}, duckdb:{ok,latest_bar,detail}, llm:{configured,provider,model},
+   data_sources:{ok,detail,items:[{provider,api_name,consecutive_failures,breaker_open_until,last_error}]},
+   notify:{ok,channels:[{name,configured}], routes_enabled:int, recent_failed:int},
+   tasks:{ok,running:int, recent_failed:int},
+   features:{...开关}}
   ```
-  每项独立 try/except；失败项 `ok=false` + `detail` 字符串；接口本身始终 200。
+  每项独立 try/except；失败项 `ok=false` + `detail` 字符串；接口本身始终 200。**实施偏差（已复审确认）**：`data_sources` 最终为 `{ok,detail,items}`，并新增 `features` 段；前端类型与之一致。
 - 前端系统页新增“系统诊断”标签（manage）：状态卡 + 各数据源表 + 通知/任务摘要 + 刷新；红/绿标识。
 
 - [ ] **Step 1: 写失败测试**：正常聚合；逐项故障（PG/DuckDB/LLM/data/notify 各 mock 抛错）仍 200 且该项 false；权限 403。

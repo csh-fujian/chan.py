@@ -6,11 +6,28 @@ import type { DataSourceHealth, Quote, QuoteMap } from '@/api/types'
  * - 健康表无 PG 时返回空列表
  * - 复位熔断需 manage 权限；无 PG/不可达 503，行不存在 404
  * - 行情预览单次最多 200 个代码（超出后端 422）
+ * - 手动灌数为异步任务：返回 task_run_id，进度在任务中心查看；
+ *   codes 为空表示灌 DuckDB 内全部 K_DAY/QFQ 代码
  */
 
 /** 全部数据源健康行（含熔断截止时间） */
 export function getHealth() {
   return client.get<unknown, DataSourceHealth[]>('/data/sources/health')
+}
+
+/** 手动灌数任务结果 */
+export interface IngestTaskResult {
+  task_run_id: number | null
+}
+
+/**
+ * 触发手动灌数（`kl_ingest` 任务）。
+ *
+ * `codes` 为空数组表示库内全量；非空时后端要求每个代码已存在于
+ * DuckDB 的 `K_DAY/QFQ`（未知代码 422）。已有灌数任务时 409。
+ */
+export function ingestData(codes: string[] = []) {
+  return client.post<unknown, IngestTaskResult>('/data/ingest', { codes })
 }
 
 /** 复位指定数据源的熔断与连续失败计数（管理员/管理权限） */
@@ -57,6 +74,7 @@ export async function getQuotes(codes: string[]): Promise<QuoteMap> {
         change_pct: quote.change_pct ?? null,
         provider: quote.provider ?? provider,
         as_of: quote.as_of ?? null,
+        ...(quote.currency ? { currency: quote.currency } : {}),
       }
     }
     return out

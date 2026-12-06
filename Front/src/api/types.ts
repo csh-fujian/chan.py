@@ -700,7 +700,7 @@ export interface ScreenerRunDetail extends ScreenerRun {
   items: ScreenerItem[]
 }
 
-/** 新建运行返回（POST /api/screener/runs；PG 中途丢失时 task_run_id 可为 null） */
+/** 新建运行返回（POST /api/screener/runs；任务台账创建失败时接口返回 503，task_run_id 保留可空以兼容旧数据） */
 export interface ScreenerRunRef {
   run_id: number
   task_run_id: number | null
@@ -874,6 +874,8 @@ export interface Quote {
   change_pct: number | null
   /** 命中数据的提供者 */
   provider: string | null
+  /** 报价币种：CNY / HKD / USD（缺失时省略） */
+  currency?: string
   /** 快照时间（ms 时间戳） */
   as_of: number | null
 }
@@ -1262,6 +1264,82 @@ export interface LlmBudget {
   cost: number
   budget: number
   exceeded: boolean
+}
+
+// ---------------------------------------------------------------------------
+// 系统诊断（Phase 4 Task 4，GET /system/doctor，manage 权限）
+// ---------------------------------------------------------------------------
+export interface DoctorPgStatus {
+  ok: boolean
+  detail: string
+}
+
+export interface DoctorDuckdbStatus {
+  ok: boolean
+  latest_bar: string | null
+  detail: string
+}
+
+export interface DoctorLlmStatus {
+  configured: boolean
+  provider: string
+  model: string
+  detail: string
+}
+
+export interface DoctorDataSource {
+  provider: string
+  api_name: string
+  consecutive_failures: number
+  breaker_open_until: number | null
+  last_error: string | null
+}
+
+/** 数据源健康段：PG 不可达时 list_health 静默返回空，故需 ok/detail 区分空表与读不到 */
+export interface DoctorDataSourcesStatus {
+  ok: boolean
+  detail: string
+  items: DoctorDataSource[]
+}
+
+export interface DoctorNotifyChannel {
+  name: string
+  configured: boolean
+}
+
+export interface DoctorNotifyStatus {
+  ok: boolean
+  detail?: string
+  channels: DoctorNotifyChannel[]
+  routes_enabled: number
+  recent_failed: number
+}
+
+export interface DoctorTasksStatus {
+  ok: boolean
+  detail?: string
+  running: number
+  recent_failed: number
+}
+
+export interface DoctorFeatures {
+  portfolio: boolean
+  review: boolean
+  news: boolean
+  screening: boolean
+  alerts: boolean
+}
+
+/** GET /system/doctor 响应（各段独立降级，接口本身始终 200） */
+export interface SystemDoctorReport {
+  checked_at: number
+  pg: DoctorPgStatus
+  duckdb: DoctorDuckdbStatus
+  llm: DoctorLlmStatus
+  data_sources: DoctorDataSourcesStatus
+  notify: DoctorNotifyStatus
+  tasks: DoctorTasksStatus
+  features?: DoctorFeatures
 }
 
 // ---------------------------------------------------------------------------

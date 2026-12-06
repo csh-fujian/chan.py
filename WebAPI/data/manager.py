@@ -13,6 +13,10 @@
   时间与错误，但不增加连续失败计数、不打开熔断。
 - 提供者顺序按接口固定：行情 ``tencent, sina, akshare``；指数/板块/涨停池
   ``akshare, tencent``（腾讯仅个股行情）；市场广度仅 ``akshare``。
+- 行情按市场分流：``cn`` 走 ``tencent, sina, akshare`` 回退链；``hk`` / ``us``
+  只交给 ``markets`` 声明支持该市场的提供者（当前仅 ``akshare``），健康与
+  熔断使用 ``quotes:hk`` / ``quotes:us`` 与 A 股状态隔离；``HK_US_QUOTE_ENABLED``
+  关闭时跳过港美分组。
 - 缓存键是「去重后的代码集合」，与传入顺序无关；广度结果单独缓存
   ``DATA_BREADTH_CACHE_SECONDS``（默认 60s）。
 """
@@ -23,6 +27,7 @@ import logging
 import threading
 import time
 
+from .. import markets
 from . import health_store
 from .base import ProviderError, env_float, env_int
 
@@ -38,6 +43,8 @@ MAX_QUOTE_CODES = 200
 
 _API_ORDER = {
     "quotes": ("tencent", "sina", "akshare"),
+    "quotes:hk": ("akshare",),
+    "quotes:us": ("akshare",),
     "index_quotes": ("akshare", "tencent"),
     "sector_ranking": ("akshare", "tencent"),
     "limit_pool": ("akshare", "tencent"),
@@ -74,6 +81,25 @@ def _breaker_until_ms() -> int:
 
 def _cache_key(codes: list[str]) -> tuple[str, ...]:
     return tuple(sorted({code for code in codes if code}))
+
+
+def _partition_markets(codes: list[str]) -> dict[str, list[str]]:
+    """按市场分组（保序）；``detect_market`` 只会返回已知市场。"""
+    groups: dict[str, list[str]] = {market: [] for market in markets.MARKETS}
+    for code in codes:
+        groups[markets.detect_market(code)].append(code)
+    return groups
+
+
+def _hk_us_quotes_enabled() -> bool:
+    """港美报价开关：与 AkShare 提供者共用同一模块常量（便于统一开关）。
+
+    惰性导入避免 manager 在模块加载阶段就拉入具体提供者；每次调用重新读取
+    模块属性，测试 monkeypatch ``akshare_ext.HK_US_QUOTE_ENABLED`` 即生效。
+    """
+    from .providers import akshare_ext
+
+    return bool(akshare_ext.HK_US_QUOTE_ENABLED)
 
 
 def _copy_quotes(quotes: dict[str, dict]) -> dict[str, dict]:
@@ -157,24 +183,32 @@ class DataSourceManager:
             count_for_breaker=False,
         )
 
-    def _ordered(self, api_name: str) -> list:
+    def _ordered(self, api_name: str, market: str | None = None) -> list:
         order = _API_ORDER.get(api_name, ())
         rank = {name: index for index, name in enumerate(order)}
-        return sorted(
+        ordered = sorted(
             self.providers,
             key=lambda provider: rank.get(
                 _provider_name(provider), len(order)
             ),
         )
+        if market is None:
+            return ordered
+        return [
+            provider
+            for provider in ordered
+            if market in getattr(provider, "markets", {"cn"})
+        ]
 
-    def _attempts(self, api_name: str, call):
+    def _attempts(self, api_name: str, call, market: str | None = None):
         """逐个尝试提供者，产出 ``(name, result)``；健康与熔断在此统一处理。
 
+        ``market`` 不为空时只尝试 ``markets`` 声明支持该市场的提供者。
         探测位在 ``finally`` 释放：即使 ``KeyboardInterrupt`` 等非 ``Exception``
         路径逃逸也不会永久占位；正常路径在写完健康记录后才释放，避免「探测
         成功但健康尚未落库」的窗口里其他线程再次进入。
         """
-        for provider in self._ordered(api_name):
+        for provider in self._ordered(api_name, market):
             name = _provider_name(provider)
             if self._is_open(name, api_name):
                 continue
@@ -269,14 +303,37 @@ class DataSourceManager:
         ):
             return _copy_quotes(cached[1])
 
-        # 保序去重：提供者只请求一次，缓存键仍按集合比较。
+        # 保序去重后按市场分组：各市场独立走能力匹配的提供者，互不短路。
+        # 缓存仍按整个代码集合存放合并结果（与既有键口径一致）。
         unique = list(dict.fromkeys(codes))
+        groups = _partition_markets(unique)
+
+        quotes: dict[str, dict] = {}
+        if groups["cn"]:
+            quotes.update(self._market_quotes("cn", groups["cn"]))
+        if _hk_us_quotes_enabled():
+            for market in ("hk", "us"):
+                if groups[market]:
+                    quotes.update(self._market_quotes(market, groups[market]))
+
+        if not quotes:
+            return {}
+        _QUOTE_CACHE[key] = (time.monotonic(), _copy_quotes(quotes))
+        return _copy_quotes(quotes)
+
+    def _market_quotes(self, market: str, codes: list[str]) -> dict[str, dict]:
+        """单个市场的首个非空结果；全部失败返回 ``{}``。
+
+        A 股沿用 ``quotes`` 健康行；港美使用 ``quotes:hk`` / ``quotes:us``，
+        避免与 A 股的连续失败/熔断状态互相影响。
+        """
+        api_name = "quotes" if market == "cn" else f"quotes:{market}"
         for _name, result in self._attempts(
-            "quotes", lambda provider: provider.get_quotes(unique)
+            api_name,
+            lambda provider: provider.get_quotes(codes),
+            market=market,
         ):
-            quotes = _copy_quotes(result)
-            _QUOTE_CACHE[key] = (time.monotonic(), quotes)
-            return _copy_quotes(quotes)
+            return result
         return {}
 
     def get_index_quotes(self) -> list[dict]:

@@ -60,7 +60,7 @@ def _get_pg_conn():
     if not PG_DSN:
         return None
     try:
-        conn = psycopg2.connect(PG_DSN)
+        conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
         if not _pg_down:
             log.warning("PG 不可达，预警存储降级为只读空模式: %s", e)
