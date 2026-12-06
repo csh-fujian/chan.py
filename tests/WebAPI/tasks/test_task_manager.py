@@ -234,6 +234,32 @@ def test_start_marks_stale_running_failed(fake_store, monkeypatch):
     assert calls == [1]
 
 
+def test_submit_without_run_id_does_not_publish_or_enqueue(monkeypatch):
+    """create_run 返回 None（无 PG）→ submit 返回 None，且不推送、不入队。"""
+    published: list = []
+    ensured: list = []
+    executed: list = []
+
+    monkeypatch.setattr(tm.task_store, "create_run", lambda kind, params=None: None)
+    monkeypatch.setattr(tm, "_publish", lambda run_id: published.append(run_id))
+
+    class FakeQueue:
+        async def put(self, item):
+            executed.append(item)
+
+    monkeypatch.setattr(
+        tm, "_ensure_runtime", lambda: ensured.append(1) or FakeQueue()
+    )
+
+    async def scenario():
+        return await tm.submit("signal_sync", lambda run_id: executed.append(run_id))
+
+    assert asyncio.run(scenario()) is None
+    assert published == []
+    assert ensured == []
+    assert executed == []
+
+
 def test_submit_returns_immediately_and_serializes_same_kind(fake_store):
     order = []
     release = threading.Event()
