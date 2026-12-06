@@ -28,7 +28,7 @@ def _get_pg_conn():
     import psycopg2
 
     try:
-        return psycopg2.connect(PG_DSN)
+        return psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
         log.warning("PG 不可达: %s", e)
         raise HTTPException(

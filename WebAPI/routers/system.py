@@ -102,12 +102,19 @@ def _error_detail(section: str, exc: Exception, message: str = "探测失败") -
     return message
 
 
+def _pg_unavailable_detail() -> str:
+    """区分「未配置」与「配置了但连不上」，供 PG 依赖段复用。"""
+    return "PG 不可达" if task_store.PG_DSN else "PG 未配置"
+
+
 def _doctor_pg() -> dict:
+    if not task_store.PG_DSN:
+        return {"ok": False, "detail": "PG 未配置"}
     try:
         ok = bool(task_store.is_available())
         return {
             "ok": ok,
-            "detail": "PostgreSQL 连接正常" if ok else "PostgreSQL 不可达",
+            "detail": "PostgreSQL 连接正常" if ok else "PG 不可达",
         }
     except Exception as e:  # noqa: BLE001 - 单段降级
         return {"ok": False, "detail": _error_detail("PG", e)}
@@ -138,6 +145,24 @@ def _doctor_duckdb() -> dict:
 
 
 def _doctor_llm(pg_ok: bool) -> dict:
+    # PG 不可达时不调用 resolve_llm_config（其 _get_pg_conn 会抛 503）：
+    # 只按环境变量判定，未配置则明确「依赖 PG，无法判定」。
+    if not pg_ok:
+        env = get_llm_env()
+        if env.get("base_url") and env.get("api_key") and env.get("model"):
+            return {
+                "configured": True,
+                "provider": "env",
+                "model": env["model"],
+                "detail": "",
+            }
+        return {
+            "configured": False,
+            "provider": "",
+            "model": "",
+            "detail": "依赖 PG，无法判定",
+        }
+
     try:
         cfg = resolve_llm_config()
     except Exception as e:  # noqa: BLE001 - 单段降级
@@ -153,8 +178,7 @@ def _doctor_llm(pg_ok: bool) -> dict:
             "configured": False,
             "provider": "",
             "model": "",
-            # 预设存 PG：PG 不可达时无法区分「未配置」与「读不到」
-            "detail": "LLM 未配置" if pg_ok else "依赖 PG，无法判定",
+            "detail": "LLM 未配置",
         }
     return {
         "configured": True,
@@ -169,7 +193,7 @@ def _doctor_data_sources(pg_ok: bool) -> dict:
         rows = get_manager().health()
         # 健康表在 PG 不可达时静默返回 []，需结合 PG 探测区分「空表」与「读不到」
         if not rows and not pg_ok:
-            return {"ok": False, "detail": "PG 不可达", "items": []}
+            return {"ok": False, "detail": _pg_unavailable_detail(), "items": []}
         items = [
             {
                 "provider": row.get("provider") or "",
@@ -194,7 +218,7 @@ def _doctor_notify(pg_ok: bool) -> dict:
         if not pg_ok:
             return {
                 "ok": False,
-                "detail": "PG 不可达",
+                "detail": _pg_unavailable_detail(),
                 "channels": channels,
                 "routes_enabled": 0,
                 "recent_failed": 0,
@@ -226,7 +250,7 @@ def _doctor_tasks(pg_ok: bool) -> dict:
         if not pg_ok or not task_store.is_available():
             return {
                 "ok": False,
-                "detail": "PG 不可达",
+                "detail": _pg_unavailable_detail(),
                 "running": 0,
                 "recent_failed": 0,
             }
