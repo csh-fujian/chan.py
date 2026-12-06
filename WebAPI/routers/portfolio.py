@@ -21,7 +21,7 @@ import asyncio
 import logging
 
 import psycopg2
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..auth import require_perm
 from ..portfolio import portfolio_store, service
@@ -119,10 +119,19 @@ async def delete_account(account_id: int, user: dict = Depends(_WRITE)):
 # ---- 成交 ----
 
 @router.get("/accounts/{account_id}/trades")
-async def list_trades(account_id: int, user: dict = Depends(_READ)):
+async def list_trades(
+    account_id: int,
+    limit: int = Query(500, ge=1, le=2000),
+    user: dict = Depends(_READ),
+):
+    """成交列表（扁平数组，按交易日/id 升序）。
+
+    ``limit`` 默认 500、上限 2000，避免长账本一次性下发；返回结构保持数组以
+    向后兼容既有前端。
+    """
     if not await _account_visible(account_id):
         return []
-    return await _call(service.list_trades, account_id)
+    return await _call(service.list_trades, account_id, limit)
 
 
 @router.post("/accounts/{account_id}/trades")
