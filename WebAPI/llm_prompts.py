@@ -8,7 +8,7 @@ LLM 系统提示词常量 — design.md D8.3 默认系统提示词（v1 定稿 2
 build_attribution_prompt，供 POST /monitor/{id}/analyze 组装归因 prompt。
 """
 
-from datetime import datetime
+from .news.context import format_day
 
 DEFAULT_SYSTEM_PROMPT = """# Role: 缠论量化拓扑专家与资深全栈算法架构师
 
@@ -99,21 +99,6 @@ ATTRIBUTION_SYSTEM_PROMPT = """# Role: 缠论交易归因分析专家
 """
 
 
-def _format_news_day(value) -> str:
-    """新闻发布时间（毫秒 epoch / datetime / ISO）→ ``YYYY-MM-DD``。"""
-    if isinstance(value, datetime):
-        return value.strftime("%Y-%m-%d")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            return datetime.fromtimestamp(float(value) / 1000.0).strftime("%Y-%m-%d")
-        except (OverflowError, OSError, ValueError):
-            return ""
-    text = str(value or "").strip()
-    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
-        return text[:10]
-    return ""
-
-
 def _news_lines(news) -> list[str]:
     """把新闻项渲染为 ``- YYYY-MM-DD 标题（来源）`` 行（最多 5 条）。"""
     lines: list[str] = []
@@ -123,7 +108,7 @@ def _news_lines(news) -> list[str]:
         title = str(item.get("title") or "").strip()
         if not title:
             continue
-        day = _format_news_day(item.get("published_at"))
+        day = format_day(item.get("published_at"))
         source = str(item.get("source") or "").strip()
         prefix = f"{day} " if day else ""
         suffix = f"（{source}）" if source else ""

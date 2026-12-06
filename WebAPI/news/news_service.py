@@ -25,6 +25,17 @@ SEARCH_MAX_CODES = 10
 SEARCH_LIMIT = 10
 RSS_LIMIT = 20
 
+# 进程内搜索节流：同一天同一代码最多搜索一次（内存态，跨日自动清空）。
+_SEARCH_DONE: set[tuple[str, str]] = set()
+_SEARCH_DONE_DATE = ""
+
+
+def _reset_search_done(day_key: str) -> None:
+    global _SEARCH_DONE_DATE
+    if day_key != _SEARCH_DONE_DATE:
+        _SEARCH_DONE.clear()
+        _SEARCH_DONE_DATE = day_key
+
 
 def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
@@ -70,10 +81,16 @@ def _search_codes(codes: list[str] | None) -> list[str]:
     return unique[:SEARCH_MAX_CODES]
 
 
-def _refresh_search(codes: list[str] | None) -> tuple[int, int]:
-    """按代码抓取搜索新闻；单个代码失败不影响其它代码。"""
+def _refresh_search(codes: list[str] | None, today: date) -> tuple[int, int]:
+    """按代码抓取搜索新闻；同一天同一代码至多一次，单代码失败不影响其它代码。"""
+    day_key = today.isoformat()
+    _reset_search_done(day_key)
     fetched = inserted = 0
     for code in _search_codes(codes):
+        key = (day_key, code)
+        if key in _SEARCH_DONE:
+            continue
+        _SEARCH_DONE.add(key)  # 先占位：失败也不在同一日反复重试
         try:
             items = search.fetch(f"{code} 公告", SEARCH_LIMIT)
             for item in items:
@@ -101,7 +118,10 @@ def _refresh_rss() -> tuple[int, int]:
             inserted += _upsert(items)
             fetched += len(items)
         except Exception as e:
-            log.warning("RSS 新闻失败（跳过）%s: %s: %s", url, type(e).__name__, e)
+            # 只记录 host：feed URL/异常文本可能携带 token，禁止入日志。
+            log.warning(
+                "RSS 新闻失败（跳过）%s: %s", rss.feed_host(url) or "rss", type(e).__name__
+            )
     return fetched, inserted
 
 
@@ -110,13 +130,10 @@ def refresh(
 ) -> dict:
     """抓取公告/搜索/RSS 并写入 ``news_item``。
 
-    - ``codes is None``：公告抓取全市场；跳过按代码搜索，RSS 仍执行；
-    - ``codes == []``：明确的空集合，直接返回零值（不触网）；
+    - ``codes is None``：公告抓取全市场；跳过按代码搜索；RSS 仍执行；
+    - ``codes == []``：跳过公告与搜索（不触网），**仍执行全局 RSS**；
     - 返回 ``{fetched, inserted, failed_dates}``，失败日期按 ``YYYY-MM-DD``。
     """
-    if codes == []:
-        return {"fetched": 0, "inserted": 0, "failed_dates": []}
-
     try:
         span = max(1, int(days))
     except (TypeError, ValueError):
@@ -127,21 +144,25 @@ def refresh(
     inserted = 0
     failed_dates: list[str] = []
 
-    for offset in range(span):
-        day = (today - timedelta(days=offset)).isoformat()
-        try:
-            items = eastmoney.fetch_announcements(day, codes)
-            written = _upsert(items)
-            fetched += len(items)
-            inserted += int(written or 0)
-        except Exception as e:
-            failed_dates.append(day)
-            log.warning(
-                "新闻采集失败 %s: %s: %s", day, type(e).__name__, e
-            )
-            continue
+    if codes != []:
+        for offset in range(span):
+            day = (today - timedelta(days=offset)).isoformat()
+            try:
+                items = eastmoney.fetch_announcements(day, codes)
+                written = _upsert(items)
+                fetched += len(items)
+                inserted += int(written or 0)
+            except Exception as e:
+                failed_dates.append(day)
+                log.warning(
+                    "新闻采集失败 %s: %s: %s", day, type(e).__name__, e
+                )
+                continue
+        search_fetched, search_inserted = _refresh_search(codes, today)
+    else:
+        # 空代码集：公告与搜索均跳过，但全局 RSS 仍需采集。
+        search_fetched = search_inserted = 0
 
-    search_fetched, search_inserted = _refresh_search(codes)
     rss_fetched, rss_inserted = _refresh_rss()
     fetched += search_fetched + rss_fetched
     inserted += search_inserted + rss_inserted

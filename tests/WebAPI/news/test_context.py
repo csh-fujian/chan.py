@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from WebAPI.news import context
 
 
@@ -93,3 +95,14 @@ def test_build_news_context_store_failure_returns_empty(monkeypatch):
     monkeypatch.setattr(context.news_store, "latest_for_codes", boom)
 
     assert context.build_news_context("sz.000001") == ""
+
+
+def test_build_news_context_zero_limit_returns_empty_without_store(monkeypatch):
+    monkeypatch.setattr(
+        context.news_store,
+        "latest_for_codes",
+        lambda *args, **kwargs: pytest.fail("limit=0 不应读取存储"),
+    )
+
+    assert context.build_news_context("sz.000001", limit=0) == ""
+    assert context.build_news_context("sz.000001", limit=-3) == ""

@@ -28,6 +28,14 @@ def feeds() -> list[str]:
     return [url.strip() for url in raw.split(",") if url.strip()]
 
 
+def feed_host(url: str) -> str:
+    """feed 地址的 hostname（不含端口/路径/查询串）；失败返回空串。"""
+    try:
+        return urlsplit(str(url or "")).hostname or ""
+    except ValueError:
+        return ""
+
+
 def _local(tag) -> str:
     text = str(tag or "")
     return text.rsplit("}", 1)[-1].lower()
@@ -41,14 +49,14 @@ def _child_text(node, name: str) -> str:
 
 
 def _published(text: str):
-    """RFC 822 ``pubDate`` → datetime；无法解析时保留原串（由存储层处理）。"""
+    """RFC 822 ``pubDate`` → datetime；无效/未知格式返回 ``None``。"""
     raw = (text or "").strip()
     if not raw:
         return None
     try:
         return parsedate_to_datetime(raw)
     except (TypeError, ValueError, OverflowError):
-        return raw
+        return None
 
 
 def _limit(value, default: int = DEFAULT_LIMIT) -> int:
@@ -72,10 +80,13 @@ def fetch(url: str, limit: int = DEFAULT_LIMIT) -> list[dict]:
             payload = getattr(resp, "text", "") or ""
         root = ElementTree.fromstring(payload)
     except Exception as e:  # noqa: BLE001 - 坏源跳过
-        log.warning("RSS 抓取失败（跳过）%s: %s: %s", address, type(e).__name__, e)
+        # 只记录 host：feed URL/异常文本可能携带 token，禁止入日志。
+        log.warning(
+            "RSS 抓取失败（跳过）%s: %s", feed_host(address) or "rss", type(e).__name__
+        )
         return []
 
-    source = urlsplit(address).netloc or "rss"
+    source = feed_host(address) or "rss"
     batch = _limit(limit)
     items: list[dict] = []
     for node in root.iter():
@@ -98,4 +109,4 @@ def fetch(url: str, limit: int = DEFAULT_LIMIT) -> list[dict]:
     return items
 
 
-__all__ = ["DEFAULT_LIMIT", "TIMEOUT_SECONDS", "feeds", "fetch"]
+__all__ = ["DEFAULT_LIMIT", "TIMEOUT_SECONDS", "feed_host", "feeds", "fetch"]

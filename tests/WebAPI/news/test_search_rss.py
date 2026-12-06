@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import logging
+from datetime import date, datetime
 
 import pytest
 
@@ -201,6 +202,38 @@ def test_rss_malformed_xml_returns_empty(monkeypatch):
     assert rss.fetch("https://feeds.example.com/rss") == []
 
 
+def test_rss_invalid_pubdate_is_none_without_dropping_item(monkeypatch):
+    xml = """<?xml version="1.0"?><rss version="2.0"><channel>
+      <item><title>坏日期</title><link>u1</link><pubDate>not-a-date</pubDate></item>
+      <item><title>好日期</title><link>u2</link>
+        <pubDate>Fri, 05 Dec 2026 08:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+    monkeypatch.setattr(
+        rss.requests, "get", lambda *a, **k: FakeResponse(content=xml.encode("utf-8"))
+    )
+
+    items = rss.fetch("https://feeds.example.com/rss")
+
+    assert [item["title"] for item in items] == ["坏日期", "好日期"]
+    assert items[0]["published_at"] is None
+    assert isinstance(items[1]["published_at"], datetime)
+
+
+def test_rss_failure_log_hides_url_token(monkeypatch, caplog):
+    url = "https://feeds.example.com/rss?token=supersecret"
+
+    def boom(*args, **kwargs):
+        raise RuntimeError(f"request failed for {url}")
+
+    monkeypatch.setattr(rss.requests, "get", boom)
+
+    with caplog.at_level(logging.WARNING, logger="news.rss"):
+        assert rss.fetch(url) == []
+
+    assert "supersecret" not in caplog.text
+    assert "feeds.example.com" in caplog.text
+
+
 def test_rss_request_failure_returns_empty(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("timeout")
@@ -318,3 +351,73 @@ def test_refresh_search_and_rss_failures_are_isolated(monkeypatch):
     result = news_service.refresh(["sz.000001"], days=1)
 
     assert result == {"fetched": 1, "inserted": 1, "failed_dates": []}
+
+
+def test_search_runs_once_per_code_per_day(monkeypatch):
+    queries: list[str] = []
+
+    monkeypatch.setattr(
+        news_service.eastmoney, "fetch_announcements", lambda day, codes=None: []
+    )
+    monkeypatch.setattr(
+        news_service.search,
+        "fetch",
+        lambda query, limit=10: (queries.append(query), [])[1],
+    )
+    monkeypatch.setattr(news_service.rss, "feeds", lambda: [])
+    monkeypatch.setattr(news_service.news_store, "upsert_items", lambda items: 0)
+
+    news_service.refresh(["sz.000001"], days=1)
+    news_service.refresh(["sz.000001"], days=1)
+
+    assert queries == ["sz.000001 公告"]
+
+
+def test_search_cache_resets_on_new_day(monkeypatch):
+    class FakeDate:
+        current = date(2026, 12, 6)
+
+        @classmethod
+        def today(cls):
+            return cls.current
+
+    queries: list[str] = []
+
+    monkeypatch.setattr(news_service, "date", FakeDate)
+    monkeypatch.setattr(
+        news_service.eastmoney, "fetch_announcements", lambda day, codes=None: []
+    )
+    monkeypatch.setattr(
+        news_service.search,
+        "fetch",
+        lambda query, limit=10: (queries.append(query), [])[1],
+    )
+    monkeypatch.setattr(news_service.rss, "feeds", lambda: [])
+    monkeypatch.setattr(news_service.news_store, "upsert_items", lambda items: 0)
+
+    news_service.refresh(["sz.000001"], days=1)
+    FakeDate.current = date(2026, 12, 7)
+    news_service.refresh(["sz.000001"], days=1)
+
+    assert queries == ["sz.000001 公告", "sz.000001 公告"]
+
+
+def test_refresh_rss_failure_log_hides_url_token(monkeypatch, caplog):
+    url = "https://feeds.example.com/rss?token=supersecret"
+
+    monkeypatch.setattr(
+        news_service.eastmoney, "fetch_announcements", lambda day, codes=None: []
+    )
+    monkeypatch.setattr(news_service.rss, "feeds", lambda: [url])
+
+    def boom(*args, **kwargs):
+        raise RuntimeError(f"rss failed for {url}")
+
+    monkeypatch.setattr(news_service.rss, "fetch", boom)
+    monkeypatch.setattr(news_service.news_store, "upsert_items", lambda items: 0)
+
+    with caplog.at_level(logging.WARNING, logger="news.service"):
+        news_service.refresh([], days=1)
+
+    assert "supersecret" not in caplog.text
+    assert "feeds.example.com" in caplog.text

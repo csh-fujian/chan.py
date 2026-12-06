@@ -60,7 +60,11 @@ def _text(value) -> str:
 
 
 def normalize_code(raw) -> str:
-    """异构代码 → ``<sh|sz>.<6位>``；无法归一返回空串。"""
+    """异构代码 → ``<sh|sz>.<6位>``；无法归一返回空串。
+
+    全包唯一实现（``news.context`` 直接复用）；北交所裸代码目前按 data 包
+    规则推断为 ``sz.``（已知限制）。
+    """
     text = _text(raw).lower()
     if not text:
         return ""
@@ -69,8 +73,9 @@ def normalize_code(raw) -> str:
     if match:
         text = f"{match.group(2)}.{match.group(1)}"
     symbol = market_symbol(text)
-    if len(symbol) > 2 and symbol[:2] in ("sh", "sz", "bj"):
-        return f"{symbol[:2]}.{symbol[2:]}"
+    body = symbol[2:] if len(symbol) > 2 else ""
+    if symbol[:2] in ("sh", "sz", "bj") and len(body) == 6 and body.isdigit():
+        return f"{symbol[:2]}.{body}"
     return ""
 
 
