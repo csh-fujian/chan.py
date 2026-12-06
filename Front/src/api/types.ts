@@ -700,7 +700,7 @@ export interface ScreenerRunDetail extends ScreenerRun {
   items: ScreenerItem[]
 }
 
-/** 新建运行返回（POST /api/screener/runs；PG 中途丢失时 task_run_id 可为 null） */
+/** 新建运行返回（POST /api/screener/runs；任务台账创建失败时接口返回 503，task_run_id 保留可空以兼容旧数据） */
 export interface ScreenerRunRef {
   run_id: number
   task_run_id: number | null

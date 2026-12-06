@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from WebAPI.routers import data as data_router
+from WebAPI.tasks import eod
 
 pytestmark = pytest.mark.anyio
 
@@ -100,9 +101,17 @@ async def test_ingest_unknown_codes_returns_422_without_task(
 
 
 async def test_ingest_empty_codes_list_uses_full_list(
-    client, user_header, submitted
+    client, user_header, submitted, monkeypatch
 ):
     """前端默认提交 ``{"codes": []}``：等同省略，按全量建任务。"""
+    seen: dict = {}
+
+    def fake_run_kl_ingest(run_id, codes=None):
+        seen.update(run_id=run_id, codes=codes)
+        return {"returncode": 0}
+
+    monkeypatch.setattr(eod, "run_kl_ingest", fake_run_kl_ingest)
+
     resp = await client.post(
         "/api/data/ingest", json={"codes": []}, headers=user_header
     )
@@ -110,6 +119,10 @@ async def test_ingest_empty_codes_list_uses_full_list(
     assert resp.status_code == 200
     assert resp.json() == {"task_run_id": 42}
     assert submitted["params"] == {"codes": []}
+
+    # 任务函数收到空列表，由 run_kl_ingest 回退 DuckDB 全量。
+    submitted["fn"](7)
+    assert seen == {"run_id": 7, "codes": []}
 
 
 async def test_ingest_without_codes_uses_full_list(
