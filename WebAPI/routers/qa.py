@@ -27,6 +27,7 @@ from ..auth import get_current_user
 from ..llm_client import complete_stream
 from ..llm_prompts import DEFAULT_SYSTEM_PROMPT
 from ..llm_store import resolve_llm_config
+from ..news.context import build_news_context
 
 router = APIRouter(prefix="/api/qa", tags=["qa"])
 
@@ -63,6 +64,22 @@ def _sse(obj: dict) -> str:
 
 
 # ---- 结构注入（实现见 agents/tools/chan_structure.py，与企微 agent 共用） ----
+
+
+def _compose_prompt(context: str, news_context: str, question: str) -> str:
+    """结构上下文 + 新闻上下文 + 用户问题；两者皆空时保持纯问题格式。
+
+    新闻为空时与旧格式逐字一致：``f"{context}\\n\\n【用户问题】\\n{question}"``。
+    """
+    sections: list[str] = []
+    if context:
+        sections.append(context)
+    if news_context:
+        sections.append(news_context)
+    if not sections:
+        return question
+    sections.append(f"【用户问题】\n{question}")
+    return "\n\n".join(sections)
 
 
 # ---- 问答路由 ----
@@ -113,9 +130,11 @@ async def qa_ask(
     watcher = asyncio.create_task(_watch_disconnect())
 
     def event_stream() -> Iterator[str]:
-        # 3. 结构注入（失败静默跳过，不注入则纯文本）
+        # 3. 结构注入（失败静默跳过，不注入则纯文本）；新闻仅作补充证据，
+        #    读取失败由 build_news_context 自行吞掉，绝不影响问答主流程。
         context = build_structure_context(code, period) if code else ""
-        prompt = f"{context}\n\n【用户问题】\n{question}" if context else question
+        news_context = build_news_context(code) if code else ""
+        prompt = _compose_prompt(context, news_context, question)
 
         chunks: list[str] = []
         try:

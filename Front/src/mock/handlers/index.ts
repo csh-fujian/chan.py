@@ -7,7 +7,6 @@ import { bspHandlers } from './bsp'
 import { strategyHandlers } from './strategy'
 import { monitorHandlers } from './monitor'
 import { performanceHandlers } from './performance'
-import { screenerHandlers } from './screener'
 import { alertsHandlers } from './alerts'
 import { systemHandlers } from './system'
 
@@ -21,7 +20,6 @@ export const handlers = [
   ...strategyHandlers,
   ...monitorHandlers,
   ...performanceHandlers,
-  ...screenerHandlers,
   ...alertsHandlers,
   ...systemHandlers,
 ]

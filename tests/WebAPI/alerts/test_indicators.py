@@ -129,6 +129,23 @@ def test_price_above_and_below():
     )[0]
 
 
+def test_zero_or_missing_price_returns_none():
+    """停牌/未开盘行情现价为 0：不判定、不触发（None 而非 False）。"""
+    for rule_type in ("price_below", "pct_change"):
+        assert (
+            indicators.evaluate_quote_rule(
+                rule_type, {"threshold": 10}, _quote(price=0), []
+            )
+            is None
+        )
+        assert (
+            indicators.evaluate_quote_rule(
+                rule_type, {"threshold": 10}, _quote(price=None), []
+            )
+            is None
+        )
+
+
 # ---- 量比 ----
 
 

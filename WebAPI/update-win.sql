@@ -632,3 +632,78 @@ CREATE INDEX IF NOT EXISTS idx_notification_user
 
 CREATE INDEX IF NOT EXISTS idx_notification_unread
     ON notification (user_id) WHERE read_at IS NULL;
+
+-- 2026-12-06 Phase 2 Task 1：数据源健康表（多源行情熔断与健康展示）。
+-- 主键 (provider, api_name)；对外时间统一为毫秒 epoch。
+CREATE TABLE IF NOT EXISTS data_source_health (
+    provider              VARCHAR NOT NULL,
+    api_name              VARCHAR NOT NULL,
+    last_success_at       TIMESTAMPTZ,
+    last_failure_at       TIMESTAMPTZ,
+    consecutive_failures  INTEGER NOT NULL DEFAULT 0,
+    avg_latency_ms        INTEGER,
+    breaker_open_until    TIMESTAMPTZ,
+    last_error            TEXT,
+    PRIMARY KEY (provider, api_name)
+);
+
+-- 2026-12-06 Phase 2 Task 3：选股运行与结果明细。
+-- screening_run 一次运行一行；screening_item 以 (run_id, code) 唯一，
+-- replace_items 同事务先删后插。时间对外统一为毫秒 epoch。
+CREATE TABLE IF NOT EXISTS screening_run (
+    id            SERIAL PRIMARY KEY,
+    strategy_key  VARCHAR NOT NULL,
+    params        JSONB NOT NULL DEFAULT '{}',
+    universe      VARCHAR NOT NULL DEFAULT 'computed',
+    as_of         DATE NOT NULL,
+    status        VARCHAR NOT NULL DEFAULT 'queued',
+    task_run_id   INT,
+    item_count    INT NOT NULL DEFAULT 0,
+    error         TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at   TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_screening_run_created
+    ON screening_run (created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS screening_item (
+    id              BIGSERIAL PRIMARY KEY,
+    run_id          INT NOT NULL
+                    REFERENCES screening_run(id) ON DELETE CASCADE,
+    code            VARCHAR NOT NULL,
+    name            VARCHAR NOT NULL DEFAULT '',
+    industries      JSONB NOT NULL DEFAULT '[]',
+    price           DOUBLE PRECISION,
+    change_pct      DOUBLE PRECISION,
+    score           DOUBLE PRECISION,
+    reasons         JSONB NOT NULL DEFAULT '[]',
+    signal_event_id INT,
+    UNIQUE (run_id, code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_screening_item_score
+    ON screening_item (run_id, score DESC);
+
+-- 2026-12-06 Phase 2 Task 5：新闻条目（东财公告）。
+-- content_hash = sha1(source|code|title|url) 唯一；重复采集 ON CONFLICT DO NOTHING。
+-- 时间对外统一为毫秒 epoch。
+CREATE TABLE IF NOT EXISTS news_item (
+    id            BIGSERIAL PRIMARY KEY,
+    source        VARCHAR,
+    market        VARCHAR DEFAULT 'cn',
+    code          VARCHAR,
+    title         VARCHAR,
+    url           VARCHAR,
+    published_at  TIMESTAMPTZ,
+    summary       TEXT,
+    content_hash  VARCHAR UNIQUE,
+    raw           JSONB DEFAULT '{}',
+    created_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_news_item_code_published
+    ON news_item (code, published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_news_item_published
+    ON news_item (published_at DESC);

@@ -19,7 +19,9 @@ from .routers import (
     alerts,
     bsp,
     chan_config,
+    data,
     monitor,
+    news,
     notify,
     pattern,
     performance,
@@ -33,6 +35,7 @@ from .routers import (
     watchlist,
     wecom,
 )
+from .screening import screener_store
 from .signals import sync as signal_sync
 from .tasks import task_manager
 from .tasks.eod import _seconds_until
@@ -252,6 +255,16 @@ async def _lifespan(app: FastAPI):
     except Exception:
         log.exception("任务管理器启动失败，其余服务继续")
     app.state.task_manager = task_manager
+    # 选股运行对齐：进程重启后 queued/running 行按其 task_run 终态收敛
+    # （task_manager.start 已把遗留 running 任务标 failed）。
+    try:
+        reconciled = await asyncio.to_thread(
+            screener_store.reconcile_stale_runs
+        )
+        if reconciled:
+            log.info("已将 %d 条选股运行对齐到任务终态", reconciled)
+    except Exception:
+        log.exception("选股运行状态对齐失败，其余服务继续")
     # 信号同步循环（design D2 / D13）：SIGNAL_SYNC_ENABLED=0 时关闭（回滚手段）。
     if signal_sync.SIGNAL_SYNC_ENABLED:
         tasks.append(asyncio.create_task(signal_sync.sync_loop()))
@@ -271,6 +284,14 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(eod_chain.eod_loop()))
     else:
         eod_log.info("日终链路未启用 (EOD_CHAIN_ENABLED=0)")
+    # 新闻采集（Phase 2 Task 5）：每日抓取东财公告；NEWS_ENABLED=0 关闭。
+    # 与 eod_loop 同模式：启动时建任务，关停时统一 cancel。
+    from .tasks import news as news_task
+
+    if news_task.NEWS_ENABLED:
+        tasks.append(asyncio.create_task(news_task.news_loop()))
+    else:
+        log.info("新闻采集未启用 (NEWS_ENABLED=0)")
     # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
     # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
     bot = None
@@ -365,8 +386,10 @@ app.add_middleware(
 # ---- 挂载业务路由 ----
 app.include_router(stocks.router)
 app.include_router(watchlist.router)
+app.include_router(data.router)
 app.include_router(bsp.router)
 app.include_router(monitor.router)
+app.include_router(news.router)
 app.include_router(strategy.router)
 app.include_router(performance.router)
 app.include_router(screener.router)
