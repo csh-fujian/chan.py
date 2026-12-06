@@ -180,7 +180,11 @@ async def data_ingest(
     """
     await _ensure_pg()
 
-    wanted, invalid = _normalize_wanted(body.codes if body else None)
+    raw_codes = body.codes if body else None
+    wanted, invalid = _normalize_wanted(raw_codes)
+    # 显式传了非空列表却全是空白：不能当成「未指定」走全量。
+    if raw_codes and not wanted and not invalid:
+        raise HTTPException(status_code=422, detail="codes 不能全为空白")
     if wanted and eod.KL_INGEST_CONFIG:
         raise HTTPException(
             status_code=409,

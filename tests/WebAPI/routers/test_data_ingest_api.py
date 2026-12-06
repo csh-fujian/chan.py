@@ -121,6 +121,34 @@ async def test_ingest_without_codes_uses_full_list(
     assert seen == {"run_id": 7, "codes": []}
 
 
+@pytest.mark.parametrize("codes", [[" "], ["", "  "], ["\t"]])
+async def test_ingest_all_blank_codes_returns_422(
+    client, user_header, submitted, codes
+):
+    """非空但归一后为空（全空白）不能当成全量，返回 422。"""
+    resp = await client.post(
+        "/api/data/ingest", json={"codes": codes}, headers=user_header
+    )
+
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "codes 不能全为空白"}
+    assert "submit" not in submitted
+
+
+async def test_ingest_drops_blank_entries_when_some_valid(
+    client, user_header, submitted
+):
+    """部分空白代码只丢弃空项，剩余有效代码照常灌数。"""
+    resp = await client.post(
+        "/api/data/ingest",
+        json={"codes": [" ", "600000"]},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 200
+    assert submitted["params"] == {"codes": ["sh.600000"]}
+
+
 async def test_ingest_passes_codes_to_task_despite_pg_readback_failure(
     client, user_header, monkeypatch, submitted
 ):
