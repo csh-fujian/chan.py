@@ -504,6 +504,27 @@ async def test_doctor_llm_env_fallback_when_pg_unreachable(
     assert "sk-env" not in resp.text
 
 
+async def test_doctor_llm_env_without_api_key_when_pg_unreachable(
+    client, user_header, monkeypatch
+):
+    """env 兜底只要求 base_url+model（与 resolve_llm_config 一致）：本地端点可无 key。"""
+    _install_pg_down(monkeypatch)
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setenv("LLM_MODEL", "local-model")
+
+    resp = await client.get("/api/system/doctor", headers=user_header)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["pg"]["ok"] is False
+    assert body["llm"] == {
+        "configured": True,
+        "provider": "env",
+        "model": "local-model",
+        "detail": "",
+    }
+
+
 async def test_doctor_pg_unconfigured_is_distinct_from_unreachable(
     client, user_header, monkeypatch
 ):
@@ -523,7 +544,7 @@ async def test_doctor_pg_unconfigured_is_distinct_from_unreachable(
     assert body["notify"]["detail"] == "PG 未配置"
     assert body["tasks"]["ok"] is False
     assert body["tasks"]["detail"] == "PG 未配置"
-    assert body["llm"]["detail"] == "依赖 PG，无法判定"
+    assert body["llm"]["detail"] == "PG 未配置，LLM 仅能靠 env"
 
 
 async def test_doctor_requires_manage(client, viewer_header):

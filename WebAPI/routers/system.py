@@ -149,7 +149,9 @@ def _doctor_llm(pg_ok: bool) -> dict:
     # 只按环境变量判定，未配置则明确「依赖 PG，无法判定」。
     if not pg_ok:
         env = get_llm_env()
-        if env.get("base_url") and env.get("api_key") and env.get("model"):
+        # 与 resolve_llm_config 的 env 兜底口径一致：base_url+model 即已配置
+        # （api_key 可空，兼容本地无需鉴权的端点）。
+        if env.get("base_url") and env.get("model"):
             return {
                 "configured": True,
                 "provider": "env",
@@ -160,7 +162,11 @@ def _doctor_llm(pg_ok: bool) -> dict:
             "configured": False,
             "provider": "",
             "model": "",
-            "detail": "依赖 PG，无法判定",
+            "detail": (
+                "依赖 PG，无法判定"
+                if task_store.PG_DSN
+                else "PG 未配置，LLM 仅能靠 env"
+            ),
         }
 
     try:
