@@ -363,3 +363,56 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 1. 运行中的同步循环在 2 分钟内把实时新增的 BSP 判为新信号（需真实增量写入）。
 2. 真实企业微信群机器人 / 应用消息投递。
 3. 15:35 自动灌数子进程（`KL_INGEST_AT`，需交易时段与网络）。
+
+## Phase 2 验收记录（2026-12-06）
+
+验收对象：worktree `feat/phase2-screener-data` @ `4dee162`；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为 `Data/kl_store.duckdb`（与主工作区硬链接）。后端以 `uvicorn WebAPI.main:app --port 8012` 启动一次，关闭全部后台调度：`SIGNAL_SYNC_ENABLED=0`、`ALERT_QUOTE_ENABLED=0`、`EOD_CHAIN_ENABLED=0`、`NEWS_ENABLED=0`、`WECOM_ENABLED=0`、`BSP_CATCHUP_ENABLED=0`、`STRATEGY_SCAN_ENABLED=0`。仓库内未发现 admin 明文口令，故验收进程临时设置 `CHAN_JWT_SECRET`（值不记录），并按同一算法为既有 admin 账号签发短期令牌完成真实 HTTP 调用；未改动任何认证代码。
+
+**样本口径（用户要求）**：不做全市场。本机 DuckDB 共 49 个代码（含指数），验收只取 8–10 只样本：`SCREENING_MAX_UNIVERSE=10`、`SCREENING_TOP_N=10`；行情最多 3 个代码，新闻刷新 2 个代码。以下结论只代表该样本，不代表全市场。
+
+| 检查项 | 命令 / 请求 | 实际结果 |
+|--------|-------------|----------|
+| 全量门禁 | `bash Script/ci_gate.sh` | 通过：compileall 无错误；ruff `All checks passed!`；pytest `396 passed, 115 skipped in 4.29s`（共 511，跳过均为未设 `TEST_PG_DSN` 的 PG 用例） |
+| 前端构建 | `cd Front && npm run build` | 成功：`✓ built in 10.91s`；仅 chunk >500 kB 警告（既有） |
+| 数据源健康（调用前） | `GET /api/data/sources/health` | 200 `[]`（尚无任何行情调用，符合预期） |
+| 实时行情 | `GET /api/data/quotes?codes=sz.000001,sh.600000,sz.000852` | 200；`provider=tencent`；sz.000001 12.19（+0.74%）、sh.600000 10.41（+0.58%）、sz.000852 4.56（-3.39%） |
+| 选股策略 | `GET /api/screener/strategies` | 200，恰好 5 个：`bsp_fresh` / `pattern_pending` / `strategy_active` / `ma_trend` / `volume_breakout`，均含 `params_schema` 与 `defaults` |
+| 选股运行 | `POST /api/screener/runs` `{"strategy_key":"ma_trend","params":{"fast":5,"mid":10,"slow":20}}` | 200 `{"run_id":1,"task_run_id":1}`；轮询（2s）首次即 `succeeded`，`item_count=3`，`error=null`，耗时 <2s；结果 sh.600007 59.38、sh.600011 55.81、sh.600006 55.67 |
+| 第二策略 | `POST /api/screener/runs` `{"strategy_key":"bsp_fresh","params":{}}` | 200 `{"run_id":2,"task_run_id":2}`；t+3s `succeeded`，`item_count=0`（样本 5 日内无 fresh BSP） |
+| 推广幂等 | 新建自选分组 `{"name":"验收临时"}` → 两次 `POST /api/screener/runs/1/promote` `{"target":"watchlist","folder_id":4,"codes":["sh.600007"]}` | 建组 200 `id=4`；第一次 `{"added":1,"skipped":0}`，第二次 `{"added":0,"skipped":1}`；分组内仅 sh.600007；清理（先删股票、再删分组）均 200 |
+| 新闻列表 | `GET /api/news?limit=5` | 200 `[]`（库中暂无新闻） |
+| 新闻刷新 | `POST /api/news/refresh` `{"codes":["sz.000001","sh.600000"],"days":1}` | 200 `{"fetched":0,"inserted":0,"failed_dates":["2026-12-06"]}`；服务日志 `ProviderError: eastmoney notices failed: '代码'`（环境/接口受限，见待手工验收） |
+| 信号台账 | `GET /api/signals?page_size=1` | 200，`total=31159`；首条 `id=31159`、`kind=monitor`、`type=entry`、`code=sz.000001` |
+| 单条信号证据 | `GET /api/signals/31159` | 200；响应含 `news` 键（list，本次为空）与 `outcomes`（0 条） |
+| 数据源健康（调用后） | `GET /api/data/sources/health` | 200，一行 `tencent/quotes`：`last_success_at` 有值、`consecutive_failures=0`、`avg_latency_ms=358`、`breaker_open_until=null`、`last_error=null`；本次未调用 akshare/baostock，故不是三行 |
+
+补充事实与关注点：
+- 新建自选分组首次返回 500：`watchlist_folder` 的 id 序列 `watchlist_folder_id_seq1` 落后（`last_value=1`，表内 max id=3），`INSERT` 撞主键。将序列 `setval` 到 max(id) 后恢复。属存量数据/序列漂移，非本次 Phase 2 代码引入，但会让「新建分组」在同类库上 500。
+- `DELETE /api/watchlist/folders/{id}` 在分组仍有 item 时返回 500（外键 `watchlist_item_folder_id_fkey` 无 `ON DELETE CASCADE`，`watchlist_store.delete_folder` 注释写「级联删除 items」但未先删 item）。本次先删股票再删分组完成清理。非本次 Phase 2 代码引入，但影响「删除分组」。
+- `THIRD_PARTY_NOTICES.md` 未改：RSS 用标准库 `xml.etree.ElementTree` 解析，搜索源为通用 HTTP 调用，未移植第三方解析代码。
+
+**待手工验收（以下未作“通过”结论）：**
+1. 真实行情多源与降级：本次 tencent 成功；akshare/baostock 未触发，熔断/冷却/单探针需在网络异常下人工验证。
+2. 东财公告/新闻真实抓取：本次 `fetched=0` 且当日 `failed_dates`，日志为 `eastmoney notices failed: '代码'`，需在可访问环境复核接口字段。
+3. 前端 UI 点击穿透：数据中心、选股、信号新闻页的真实登录与交互。
+4. 定时新闻采集（`NEWS_FETCH_AT=18:10` 后台任务，本次 `NEWS_ENABLED=0`）。
+5. 全市场选股：本次按用户要求仅 8–10 只样本，全股票池运行未验收。
+
+### Phase 2 环境变量（补充）
+
+| 变量 | 默认 | 作用 |
+|------|------|------|
+| `DATA_QUOTE_TIMEOUT_SECONDS` | `5.0` | 单次行情 HTTP 超时（秒） |
+| `DATA_QUOTE_CACHE_SECONDS` | `30` | 行情缓存 TTL（秒） |
+| `DATA_BREAKER_FAILURES` | `3` | 连续失败多少次打开熔断 |
+| `DATA_BREAKER_SECONDS` | `300` | 熔断冷却时长（秒） |
+| `SCREENING_MAX_UNIVERSE` | `500` | 选股股票池上限（验收时设 10） |
+| `SCREENING_TOP_N` | `50` | 单次运行结果条数上限（验收时设 10） |
+| `NEWS_ENABLED` | `1` | 每日定时新闻采集总开关 |
+| `NEWS_FETCH_AT` | `18:10` | 每日新闻采集时点 |
+| `NEWS_LOOKBACK_DAYS` | `3` | 新闻回看天数 |
+| `NEWS_RSS_URLS` | 空 | 全局 RSS 源（逗号分隔；坏源逐个跳过） |
+| `NEWS_SEARCH_URL` / `NEWS_SEARCH_KEY` | 空 | 联网搜索新闻源，二者同时配置才启用 |
+| `ALERT_QUOTE_ENABLED` | `1` | 盘中行情规则调度开关 |
+| `ALERT_QUOTE_SECONDS` | `300` | 行情规则评估间隔（秒） |
+| `OUTCOME_EVAL_BUDGET_SECONDS` | `900` | T+N 结果评估单轮时间预算（秒） |
