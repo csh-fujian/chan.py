@@ -5,7 +5,8 @@
 - ``POST /api/data/sources/{provider}/{api_name}/reset-breaker``：管理员手动
   恢复熔断；无 PG 配置、PG 不可达返回 503，行不存在返回 404；
 - ``GET /api/data/quotes?codes=``：透传管理器行情，返回 ``{quotes, provider}``；
-  代码数超过 200 返回 422。
+  支持 A 股 / 港股 / 美股代码（``sz.000001,hk.00700,us.MSFT``），无法识别的
+  代码由提供者忽略；代码数超过 200 返回 422。
 
 无 PG 时健康接口返回 ``[]``（store 自身降级）；所有阻塞调用经
 ``asyncio.to_thread`` 避免阻塞事件循环。
@@ -76,7 +77,8 @@ async def data_quotes(
     codes: str = Query(
         default="",
         description=(
-            f"逗号分隔，如 sz.000001,sh.600000；最多 {MAX_QUOTE_CODES} 个"
+            f"逗号分隔，如 sz.000001,sh.600000,hk.00700,us.MSFT；"
+            f"最多 {MAX_QUOTE_CODES} 个"
         ),
     ),
     _user: dict = Depends(_READ),

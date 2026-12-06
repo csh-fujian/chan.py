@@ -5,7 +5,9 @@
 
 - ``price`` / ``pre_close`` / ``open`` / ``high`` / ``low``：元；
 - ``volume``：股（源为「手」时 ×100）；
-- ``amount``：元（源为「万元」时 ×10000）。
+- ``amount``：元（源为「万元」时 ×10000）；
+- ``currency``：报价币种，A 股 ``CNY``、港股 ``HKD``、美股 ``USD``（市场识别
+  与代码归一见 ``WebAPI.markets``）。
 
 各提供者继承 ``Provider``，只覆盖自己支持的能力；管理器的回退顺序由
 ``manager`` 决定，与提供者本身无关。不支持的能力抛 ``ProviderError("unsupported")``，
