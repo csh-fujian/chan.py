@@ -516,7 +516,7 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | 未知代码 | `POST /api/data/ingest {"codes":["sz.999999"]}` | 422 `{"detail":"存在不在 DuckDB K_DAY/QFQ 中的代码","unknown":["sz.999999"]}`，未创建任务 |
 | 手动灌数提交 | `POST /api/data/ingest {"codes":["sz.000001","sh.600000"]}` | 200 `{"task_run_id":6}`；`GET /api/tasks?kind=kl_ingest` 可见 `id=6,status=queued,params.codes=[…]` |
 | 重复灌数 | 再次 `POST /api/data/ingest` | 409 `已有灌数任务在排队或运行，请稍后再试` |
-| 任务 SSE | 原生 ASGI `GET /api/tasks/stream`，读 3 帧 | `status=ok`，`event: task` 6 帧（连接先推最近 50 条），无心跳；读取后主动断开 |
+| 任务 SSE | 原生 ASGI `GET /api/tasks/stream`，读 3 帧 | `status=ok`，`event: task` 6 帧（连接先推最近 50 条）；读满 3 帧即主动断开，未等到 15s 心跳 |
 | 取消任务 | `POST /api/tasks/6/cancel` → 复查 | 200 `{"success":true}`；`task_run.id=6` 状态 `cancelled` |
 | 系统诊断 | `GET /api/system/doctor` | 200；分段 `pg/duckdb/data_sources/notify/tasks` 均 `ok=true`；`llm` 段为 `{configured:false,…}`（无 LLM 配置，未联网探测）、`features` 段为开关字典 |
 | 僵尸任务自愈 | 验收前 `task_store.mark_stale_running_failed()`（模拟进程重启） | 标记 1 条遗留 `running`（上次验收被强杀的灌数）为 `failed`，随后手动灌数恢复可用 |
@@ -543,4 +543,4 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 
 - 港美日线灌数 + 缠论结构计算未实现（P4-R2）；`kl_ingest` 仍只服务 DuckDB 既有 A 股代码。
 - AkShare 港美快照调用本身无超时（上游断开时快速失败；若上游挂起，请求会一直等待提供者返回）。提供者失败会被熔断与「忽略失败」兜底，但没有请求级硬超时——属既有实现残留。
-- 4 位港股代码（如 `00700` 不带 `hk.` 前缀）会按 A 股规则归一，可能误判；请使用 `hk.00700` 形式。
+- 4 位裸港股代码（如 `0700`）无法识别（5 位 `00700` 可以）；请使用 `hk.00700`、`hk.0700` 或 `0700.HK` 形式（后者归一为 `hk.0700`）。
