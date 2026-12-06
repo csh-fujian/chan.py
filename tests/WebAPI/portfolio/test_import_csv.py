@@ -1,0 +1,361 @@
+"""组合 CSV 导入：解析、逐行校验、全有或全无写入与接口契约。
+
+解析部分为纯函数（无需 PG）；服务/接口部分需要 ``TEST_PG_DSN``。
+"""
+
+from __future__ import annotations
+
+import os
+
+import httpx
+import pytest
+
+from tests.conftest import use_pg
+from WebAPI import auth
+from WebAPI.app import app
+from WebAPI.portfolio import import_csv, portfolio_store, service
+
+TEST_PG_DSN = os.environ.get("TEST_PG_DSN")
+
+requires_pg = pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
+
+HEADER = "date,code,side,qty,price,fee,note\n"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+# ---- 解析（纯函数） ----
+
+def test_parse_valid_comma_rows_normalizes_fields():
+    text = (
+        "Date,Code,Side,Qty,Price,Fee,Note\n"
+        "2026-01-05,600000,买,100,10.5,5,建仓\n"
+        "2026/01/06,000001.sz,buy,200,20,0,\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["errors"] == []
+    rows = parsed["rows"]
+    assert [row["line"] for row in rows] == [2, 3]
+
+    first = rows[0]
+    assert first["code"] == "sh.600000"
+    assert first["side"] == "buy"
+    assert first["qty"] == pytest.approx(100)
+    assert first["price"] == pytest.approx(10.5)
+    assert first["fee"] == pytest.approx(5)
+    assert first["date"] == "2026-01-05"
+    assert first["note"] == "建仓"
+
+    second = rows[1]
+    assert second["code"] == "sz.000001"
+    assert second["date"] == "2026-01-06"
+    assert second["note"] == ""
+
+
+def test_parse_tab_bom_and_blank_lines():
+    text = (
+        "\ufeffdate\tcode\tside\tqty\tprice\tfee\tnote\r\n"
+        "\r\n"
+        "2026-01-05\t600000\t卖\t10\t11\t0\t\n"
+        "   \r\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["errors"] == []
+    assert len(parsed["rows"]) == 1
+    row = parsed["rows"][0]
+    assert row["line"] == 3
+    assert row["code"] == "sh.600000"
+    assert row["side"] == "sell"
+
+
+def test_parse_defaults_fee_and_note_when_optional_columns_missing():
+    text = (
+        HEADER
+        + "2026-01-05,600000,buy,100,10\n"
+        + "2026-01-06,600000,sell,50,12,2\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["errors"] == []
+    assert parsed["rows"][0]["fee"] == pytest.approx(0)
+    assert parsed["rows"][0]["note"] == ""
+    assert parsed["rows"][1]["fee"] == pytest.approx(2)
+
+
+def test_parse_reports_each_invalid_row_with_line_number():
+    text = (
+        HEADER
+        + "2026-13-01,600000,buy,100,10,0,坏日期\n"
+        + "2026-01-05,600000,hold,100,10,0,坏方向\n"
+        + "2026-01-05,not-a-code,buy,100,10,0,坏代码\n"
+        + "2026-01-05,600000,buy,0,10,0,\n"
+        + "2026-01-05,600000,buy,100,-1,0,\n"
+        + "2026-01-05,600000,buy,100\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["rows"] == []
+    assert [error["line"] for error in parsed["errors"]] == [2, 3, 4, 5, 6, 7]
+    assert all(error["message"] for error in parsed["errors"])
+
+
+def test_parse_rejects_header_with_wrong_columns():
+    parsed = import_csv.parse(
+        "date,code,side,qty,price\n2026-01-05,600000,buy,1,1\n"
+    )
+
+    assert parsed["rows"] == []
+    assert parsed["errors"][0]["line"] == 1
+    assert "表头" in parsed["errors"][0]["message"]
+
+
+def test_parse_empty_text_returns_error():
+    parsed = import_csv.parse("\n   \n")
+
+    assert parsed["rows"] == []
+    assert parsed["errors"][0]["line"] == 1
+
+
+def test_parse_keeps_valid_rows_when_other_rows_fail():
+    parsed = import_csv.parse(
+        HEADER
+        + "2026-01-05,600000,buy,100,10,0,ok\n"
+        + "bad-date,600000,buy,100,10,0,bad\n"
+    )
+
+    assert [row["line"] for row in parsed["rows"]] == [2]
+    assert [error["line"] for error in parsed["errors"]] == [3]
+
+
+# ---- 服务 / 接口（需要 PG） ----
+
+def _account(name: str = "导入账户", initial_cash: float = 100000) -> dict:
+    return portfolio_store.create_account(name, initial_cash=initial_cash)
+
+
+def _buy(account_id: int, code: str, qty: float, price: float, day: str) -> dict:
+    return service.add_trade(
+        account_id,
+        {
+            "code": code,
+            "side": "buy",
+            "qty": qty,
+            "price": price,
+            "fee": 0,
+            "traded_at": day,
+        },
+    )
+
+
+@requires_pg
+def test_import_dry_run_validates_without_writing(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    csv_text = HEADER + "2026-01-06,600000,卖,40,12,1,减仓\n"
+
+    result = service.import_csv_text(account["id"], csv_text, dry_run=True)
+
+    assert result["dry_run"] is True
+    assert result["valid"] == 1
+    assert result["errors"] == []
+    assert result["imported"] == 0
+
+    trades = portfolio_store.list_all_trades(account["id"])
+    assert len(trades) == 1
+    positions = portfolio_store.list_positions(account["id"])
+    assert positions[0]["qty"] == pytest.approx(100)
+
+
+@requires_pg
+def test_import_is_all_or_nothing_when_any_row_invalid(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    csv_text = (
+        HEADER
+        + "2026-01-06,000001,buy,100,20,0,合法行\n"
+        + "2026-01-06,600000,buy,0,10,0,非法数量\n"
+    )
+
+    result = service.import_csv_text(account["id"], csv_text)
+
+    assert result["valid"] == 1
+    assert [error["line"] for error in result["errors"]] == [3]
+    assert result["imported"] == 0
+    # 合法行也不能落库（全有或全无）。
+    assert [trade["code"] for trade in portfolio_store.list_all_trades(account["id"])] == [
+        "sh.600000"
+    ]
+
+
+@requires_pg
+def test_import_oversell_checks_existing_and_prior_rows(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    csv_text = (
+        HEADER
+        + "2026-01-06,600000,卖,60,11,0,先卖 60\n"
+        + "2026-01-06,600000,卖,60,11,0,再卖 60 超量\n"
+    )
+
+    result = service.import_csv_text(account["id"], csv_text)
+
+    assert result["valid"] == 1
+    assert [error["line"] for error in result["errors"]] == [3]
+    assert "卖出数量超过持仓" in result["errors"][0]["message"]
+    assert result["imported"] == 0
+    assert len(portfolio_store.list_all_trades(account["id"])) == 1
+
+
+@requires_pg
+def test_import_success_inserts_in_order_and_rebuilds_once(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    rebuild_calls: list[int] = []
+    original_replace = portfolio_store.replace_positions
+
+    def counted_replace(account_id: int, rows: list[dict]) -> int:
+        rebuild_calls.append(len(rows))
+        return original_replace(account_id, rows)
+
+    monkeypatch.setattr(portfolio_store, "replace_positions", counted_replace)
+
+    csv_text = (
+        HEADER
+        + "2026-01-06,600000,卖,40,12,1,减仓\n"
+        + "2026-01-07,600000,buy,100,9,0,加仓\n"
+    )
+
+    result = service.import_csv_text(account["id"], csv_text)
+
+    assert result["dry_run"] is False
+    assert result["valid"] == 2
+    assert result["errors"] == []
+    assert result["imported"] == 2
+
+    trades = portfolio_store.list_all_trades(account["id"])
+    assert [trade["side"] for trade in trades] == ["buy", "sell", "buy"]
+    assert [trade["traded_at"] for trade in trades] == [
+        "2026-01-05",
+        "2026-01-06",
+        "2026-01-07",
+    ]
+
+    positions = portfolio_store.list_positions(account["id"])
+    assert len(positions) == 1
+    assert positions[0]["qty"] == pytest.approx(160)
+    assert positions[0]["avg_cost"] == pytest.approx(9.375)
+    assert rebuild_calls == [1]
+
+
+@requires_pg
+def test_import_compensates_inserted_rows_on_write_failure(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    original_add = portfolio_store.add_trade
+    calls = {"count": 0}
+
+    def flaky_add(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("模拟写入失败")
+        return original_add(*args, **kwargs)
+
+    monkeypatch.setattr(portfolio_store, "add_trade", flaky_add)
+
+    csv_text = (
+        HEADER
+        + "2026-01-06,000001,buy,100,20,0,一\n"
+        + "2026-01-06,000002,buy,100,20,0,二\n"
+    )
+
+    with pytest.raises(RuntimeError):
+        service.import_csv_text(account["id"], csv_text)
+
+    # 第一行已插入也必须补偿删除，账本保持原样。
+    assert [trade["code"] for trade in portfolio_store.list_all_trades(account["id"])] == [
+        "sh.600000"
+    ]
+
+
+# ---- 接口 ----
+
+@pytest.fixture
+async def api_client():
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+@pytest.fixture
+def admin_header():
+    app.dependency_overrides[auth.get_current_user] = lambda: {
+        "id": 1,
+        "username": "admin",
+        "nickname": "Admin",
+        "role": "admin",
+        "status": "active",
+        "perms": ["menu:portfolio", "portfolio:manage"],
+        "is_admin": True,
+    }
+    yield {"Authorization": "Bearer test-token"}
+    app.dependency_overrides.pop(auth.get_current_user, None)
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_returns_shape_and_respects_dry_run(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    body = {
+        "csv": HEADER + "2026-01-06,600000,卖,40,12,1,减仓\n",
+        "dry_run": True,
+    }
+    resp = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json=body,
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload == {
+        "valid": 1,
+        "errors": [],
+        "imported": 0,
+        "dry_run": True,
+    }
+
+    resp = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={**body, "dry_run": False},
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["imported"] == 1
+    assert payload["dry_run"] is False
+    assert len(portfolio_store.list_all_trades(account["id"])) == 2

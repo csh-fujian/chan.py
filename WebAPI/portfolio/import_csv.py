@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""组合成交流水 CSV 解析（纯函数，不访问数据库）。
+
+输入约定（与 Phase 3 计划一致）：
+
+- 首行为表头 ``date,code,side,qty,price,fee,note``，顺序固定、大小写不敏感，
+  允许首尾空格；分隔符按表头自动识别逗号或制表符；
+- 日期 ``YYYY-MM-DD`` / ``YYYY/MM/DD``，归一为 ``YYYY-MM-DD``；
+- 方向 ``buy`` / ``sell``（大小写不敏感）或中文 ``买`` / ``卖``，归一为
+  ``buy`` / ``sell``；
+- 代码按全包统一规则归一为 ``sh./sz./bj.`` + 6 位；``fee`` / ``note`` 可省略；
+- 空行跳过；行号按物理行号（1 起，含表头）报告。
+
+返回 ``{"rows": [...], "errors": [{"line", "message"}]}``：合法的行仍会返回，
+调用方据此做整体校验；编码由调用方处理（本函数只接受已解码文本）。
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime
+from typing import Any
+
+from ..news.context import normalize_code
+
+HEADER = ("date", "code", "side", "qty", "price", "fee", "note")
+_DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d")
+_SIDE_ALIASES = {"buy": "buy", "sell": "sell", "买": "buy", "卖": "sell"}
+_MIN_COLUMNS = 5  # date, code, side, qty, price 必填
+
+
+def _error(line: int, message: str) -> dict:
+    return {"line": int(line), "message": message}
+
+
+def _number(value: Any, field: str) -> float:
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} 必须是数字") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{field} 必须是有限数字")
+    return number
+
+
+def _date(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("date 不能为空")
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    raise ValueError(f"date 非法：{text}（应为 YYYY-MM-DD 或 YYYY/MM/DD）")
+
+
+def _parse_row(raw: str, delimiter: str) -> dict:
+    """解析一行数据；非法行抛 ``ValueError``（消息直接面向用户）。"""
+    cells = [cell.strip() for cell in raw.split(delimiter)]
+    if len(cells) < _MIN_COLUMNS:
+        raise ValueError(
+            f"列数不足（至少 {_MIN_COLUMNS} 列：date,code,side,qty,price）"
+        )
+    if len(cells) > len(HEADER):
+        raise ValueError(f"列数过多（最多 {len(HEADER)} 列）")
+
+    date, code_raw, side_raw, qty_raw, price_raw = cells[:_MIN_COLUMNS]
+    fee_raw = cells[5] if len(cells) > 5 else ""
+    note = cells[6] if len(cells) > 6 else ""
+
+    date_text = _date(date)
+
+    code = normalize_code(code_raw)
+    if not code:
+        raise ValueError(f"code 非法：{code_raw or '空'}")
+
+    side = _SIDE_ALIASES.get(str(side_raw or "").strip().lower())
+    if side is None:
+        raise ValueError("side 必须是 buy/sell 或 买/卖")
+
+    qty = _number(qty_raw, "qty")
+    if qty <= 0:
+        raise ValueError("qty 必须大于 0")
+
+    price = _number(price_raw, "price")
+    if price <= 0:
+        raise ValueError("price 必须大于 0")
+
+    fee = _number(fee_raw, "fee") if fee_raw else 0.0
+    if fee < 0:
+        raise ValueError("fee 不能为负")
+
+    return {
+        "code": code,
+        "side": side,
+        "qty": round(qty, 4),
+        "price": round(price, 4),
+        "fee": round(fee, 2),
+        "date": date_text,
+        "note": note,
+    }
+
+
+def parse(text: str) -> dict:
+    """解析 CSV 文本；返回 ``{"rows": [...], "errors": [...]}``，从不抛异常。"""
+    if not isinstance(text, str):
+        return {"rows": [], "errors": [_error(1, "CSV 内容必须是文本")]}
+
+    lines = text.lstrip("\ufeff").splitlines()
+
+    header_index = next(
+        (index for index, line in enumerate(lines) if line.strip()), None
+    )
+    if header_index is None:
+        return {"rows": [], "errors": [_error(1, "CSV 内容为空")]}
+
+    header_line = lines[header_index]
+    delimiter = "\t" if header_line.count("\t") > header_line.count(",") else ","
+    columns = tuple(cell.strip().lower() for cell in header_line.split(delimiter))
+    if columns != HEADER:
+        return {
+            "rows": [],
+            "errors": [
+                _error(
+                    header_index + 1,
+                    f"表头必须是 {','.join(HEADER)}",
+                )
+            ],
+        }
+
+    rows: list[dict] = []
+    errors: list[dict] = []
+    for line_number, raw in enumerate(lines[header_index + 1 :], start=header_index + 2):
+        if not raw.strip():
+            continue
+        try:
+            row = _parse_row(raw, delimiter)
+        except ValueError as exc:
+            errors.append(_error(line_number, str(exc)))
+            continue
+        rows.append({"line": line_number, **row})
+
+    return {"rows": rows, "errors": errors}

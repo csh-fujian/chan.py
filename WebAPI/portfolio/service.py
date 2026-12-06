@@ -20,7 +20,7 @@ from datetime import date, datetime
 from .. import stock_store
 from ..data import get_manager
 from ..news.context import normalize_code
-from . import portfolio_store, positions
+from . import import_csv, portfolio_store, positions
 
 log = logging.getLogger("portfolio.service")
 
@@ -208,6 +208,96 @@ def delete_trade(trade_id: int) -> bool:
     if deleted:
         rebuild_positions(trade["account_id"])
     return deleted
+
+
+# ---- CSV 批量导入 ----
+
+def import_trades(account_id: int, rows: list[dict], dry_run: bool = False) -> dict:
+    """逐行校验 + 顺序模拟超卖，全部合法后才写入（全有或全无）。
+
+    ``rows`` 为 :func:`import_csv.parse` 的合法行（含物理行号 ``line``）。
+    每一行都用「已有成交 + 之前通过校验的行」跑一次
+    :func:`positions.rebuild`，卖出超量归属到当前行；任一行失败则整批不写。
+    写入按行顺序逐条插入，最后只重算/覆盖一次持仓；若插入或重算中途失败，
+    已插入的行会补偿删除，避免账本与持仓不一致。
+
+    返回 ``{"valid", "errors", "imported", "dry_run"}``：``valid`` 为通过校验
+    的行数，``imported`` 为实际写入的行数（``dry_run`` 或任一行失败时为 0）。
+    """
+    existing = portfolio_store.list_all_trades(account_id)
+    simulated = [*existing]
+    next_id = _next_trade_id(existing)
+    prepared: list[dict] = []
+    errors: list[dict] = []
+
+    for index, row in enumerate(rows or []):
+        line = int(row.get("line") or index + 2)
+        try:
+            trade = _validate_trade(
+                {
+                    "code": row.get("code"),
+                    "side": row.get("side"),
+                    "qty": row.get("qty"),
+                    "price": row.get("price"),
+                    "fee": row.get("fee", 0),
+                    "traded_at": row.get("date") or row.get("traded_at"),
+                    "note": row.get("note", ""),
+                }
+            )
+            candidate = {**trade, "id": next_id}
+            positions.rebuild(account_id, [*simulated, candidate])
+        except ValueError as exc:
+            errors.append({"line": line, "message": str(exc) or "数据非法"})
+            continue
+        next_id += 1
+        prepared.append(trade)
+        simulated.append(candidate)
+
+    result = {
+        "valid": len(prepared),
+        "errors": errors,
+        "imported": 0,
+        "dry_run": bool(dry_run),
+    }
+    if errors or dry_run or not prepared:
+        return result
+
+    saved: list[dict] = []
+    try:
+        for trade in prepared:
+            saved.append(portfolio_store.add_trade(account_id, **trade))
+        rebuilt = positions.rebuild(account_id, [*existing, *saved])
+        portfolio_store.replace_positions(account_id, rebuilt)
+    except Exception:
+        # 任一步失败：删除本批已插入的成交，保持账本原样。
+        for trade in saved:
+            try:
+                portfolio_store.delete_trade(trade["id"])
+            except Exception:
+                log.exception("补偿删除导入成交失败: trade_id=%s", trade.get("id"))
+        raise
+    result["imported"] = len(saved)
+    return result
+
+
+def import_csv_text(account_id: int, text: str, dry_run: bool = False) -> dict:
+    """解析 CSV 文本并导入；解析错误与逐行业务错误合并后一次返回。"""
+    parsed = import_csv.parse(text)
+    has_parse_errors = bool(parsed["errors"])
+    # 解析阶段有过错误时只做业务校验，绝不写入（全有或全无）。
+    result = import_trades(
+        account_id, parsed["rows"], dry_run=bool(dry_run) or has_parse_errors
+    )
+    errors = sorted(
+        [*parsed["errors"], *result["errors"]],
+        key=lambda error: int(error.get("line") or 0),
+    )
+    return {
+        "valid": result["valid"],
+        "errors": errors,
+        "imported": 0 if errors else result["imported"],
+        "dry_run": bool(dry_run),
+    }
 
 
 # ---- 持仓与估值 ----

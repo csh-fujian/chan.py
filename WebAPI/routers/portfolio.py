@@ -5,6 +5,7 @@
 
 - 账户：``GET/POST /accounts``、``PUT/DELETE /accounts/{id}``
 - 成交：``GET/POST /accounts/{id}/trades``、``DELETE /trades/{id}``
+- 导入：``POST /accounts/{id}/import`` → ``{valid, errors, imported, dry_run}``
 - 持仓：``GET /accounts/{id}/positions`` → ``{positions, summary}``
 - 现金：``GET/POST /accounts/{id}/cash``
 
@@ -138,6 +139,21 @@ async def delete_trade(trade_id: int, user: dict = Depends(_WRITE)):
     if not deleted:
         raise HTTPException(status_code=404, detail="成交不存在")
     return {"success": True}
+
+
+# ---- 导入 ----
+
+@router.post("/accounts/{account_id}/import")
+async def import_trades(account_id: int, body: dict, user: dict = Depends(_WRITE)):
+    """CSV 批量导入：先整批校验（含顺序超卖模拟），任一行失败则一行不写。"""
+    await _require_available()
+    await _require_account(account_id)
+    csv_text = body.get("csv")
+    if not isinstance(csv_text, str):
+        raise HTTPException(status_code=422, detail="csv 必须是文本")
+    return await _call(
+        service.import_csv_text, account_id, csv_text, bool(body.get("dry_run"))
+    )
 
 
 # ---- 持仓 ----
