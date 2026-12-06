@@ -78,6 +78,7 @@ const allMenus: MenuItem[] = [
   { key: 'screener', label: '选股', to: '/screener' },
   { key: 'signals', label: '信号中心', to: '/signals' },
   { key: 'data', label: '数据中心', to: '/data' },
+  { key: 'review', label: '大盘复盘', to: '/review' },
   { key: 'alerts', label: '预警中心', to: '/alerts' },
   { key: 'system', label: '权限管理', to: '/system', admin: true },
 ]
