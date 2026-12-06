@@ -102,7 +102,8 @@ def test_empty_result_falls_back_and_is_recorded(pg_conn, monkeypatch):
 
     assert out == {"sz.000001": _quote("sz.000001")}
     health = _by_provider(mgr.health())
-    assert health[("empty", "quotes")]["consecutive_failures"] == 1
+    # 空结果属于软失败：记录错误但不计入熔断计数。
+    assert health[("empty", "quotes")]["consecutive_failures"] == 0
     assert health[("empty", "quotes")]["last_error"] == "empty result"
 
 

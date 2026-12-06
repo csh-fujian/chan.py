@@ -91,6 +91,22 @@ class InterruptProvider:
         raise KeyboardInterrupt("simulated escape")
 
 
+class ToggleProvider:
+    """可切换「空结果」与「传输失败」的提供者。"""
+
+    name = "alpha"
+
+    def __init__(self, mode: str = "empty"):
+        self.mode = mode
+        self.calls = 0
+
+    def get_quotes(self, codes):
+        self.calls += 1
+        if self.mode == "empty":
+            return {}
+        raise RuntimeError("transport boom")
+
+
 @pytest.fixture(autouse=True)
 def _clean_state():
     manager.clear_cache()
@@ -251,7 +267,7 @@ def test_empty_results_are_recorded_without_arming_breaker(
         assert mgr.get_quotes(["sz.000001"]) == {}
 
     row = health_store.get_health("empty", "quotes")
-    assert row["consecutive_failures"] >= 1
+    assert row["consecutive_failures"] == 0  # 软失败不计数
     assert row["last_error"] == "empty result"
     assert row["breaker_open_until"] is None
 
@@ -283,9 +299,42 @@ def test_non_breaker_provider_error_does_not_arm_breaker(
         assert mgr.get_quotes(["sz.000001"]) == {}
 
     row = health_store.get_health("noquote", "quotes")
-    assert row["consecutive_failures"] >= 1
+    assert row["consecutive_failures"] == 0  # 软失败不计数
     assert row["breaker_open_until"] is None
     assert provider.calls == 3
+
+
+def test_empty_results_do_not_contribute_to_breaker_threshold(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, health_store, pg_conn)
+    _configure(monkeypatch, failures=3, seconds=30)
+    provider = ToggleProvider(mode="empty")
+    mgr = manager.DataSourceManager([provider])
+
+    for _ in range(3):
+        assert mgr.get_quotes(["sz.000001"]) == {}
+    row = health_store.get_health("alpha", "quotes")
+    assert row["consecutive_failures"] == 0
+    assert row["breaker_open_until"] is None
+
+    # 三次空结果之后来一次传输失败：只算 1 次，不立即熔断。
+    provider.mode = "fail"
+    assert mgr.get_quotes(["sz.000001"]) == {}
+    row = health_store.get_health("alpha", "quotes")
+    assert row["consecutive_failures"] == 1
+    assert row["breaker_open_until"] is None
+
+    # 连续三次传输失败才打开熔断。
+    assert mgr.get_quotes(["sz.000001"]) == {}
+    assert mgr.get_quotes(["sz.000001"]) == {}
+    row = health_store.get_health("alpha", "quotes")
+    assert row["consecutive_failures"] == 3
+    assert row["breaker_open_until"] is not None
+
+    calls_before = provider.calls
+    assert mgr.get_quotes(["sz.000001"]) == {}
+    assert provider.calls == calls_before  # 打开后跳过
 
 
 def test_probe_slot_released_when_non_exception_escapes(

@@ -6,9 +6,11 @@
 - 每次真正尝试提供者都写一条健康记录（成功/失败）；缓存命中不触碰提供者
   与健康表。能力不支持（``ProviderError("unsupported")``）静默跳过，不记
   成功/失败，也永远不会因此熔断。
-- 熔断：同一 ``(provider, api_name)`` 连续失败 ``DATA_BREAKER_FAILURES`` 次
-  即写 ``breaker_open_until = now + DATA_BREAKER_SECONDS``；打开期间直接跳过；
-  冷却结束后只放行一个探测（进程内互斥），成功清零、失败重新打开。
+- 熔断：同一 ``(provider, api_name)`` 连续**数据源故障**达到
+  ``DATA_BREAKER_FAILURES`` 次即写 ``breaker_open_until = now +
+  DATA_BREAKER_SECONDS``；打开期间直接跳过；冷却结束后只放行一个探测（进程内
+  互斥），成功清零、失败重新打开。无行情/空结果/输入非法属于软失败：记录
+  时间与错误，但不增加连续失败计数、不打开熔断。
 - 提供者顺序按接口固定：行情 ``tencent, sina, akshare``；指数/板块/涨停池
   ``akshare, tencent``（腾讯仅个股行情）。
 - 缓存键是「去重后的代码集合」，与传入顺序无关。
@@ -125,18 +127,25 @@ class DataSourceManager:
         *,
         counts_for_breaker: bool = True,
     ) -> None:
-        """记录一次失败；仅数据源故障才携带熔断阈值。"""
+        """记录一次失败；仅数据源故障才计数并携带熔断阈值。"""
         if counts_for_breaker:
             health_store.record_failure(
                 provider,
                 api_name,
                 error,
                 latency_ms,
+                count_for_breaker=True,
                 breaker_failures=DATA_BREAKER_FAILURES,
                 breaker_until_ms=_breaker_until_ms(),
             )
             return
-        health_store.record_failure(provider, api_name, error, latency_ms)
+        health_store.record_failure(
+            provider,
+            api_name,
+            error,
+            latency_ms,
+            count_for_breaker=False,
+        )
 
     def _ordered(self, api_name: str) -> list:
         order = _API_ORDER.get(api_name, ())

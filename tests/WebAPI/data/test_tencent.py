@@ -135,6 +135,16 @@ def test_unparseable_body_raises_provider_error(monkeypatch):
     assert excinfo.value.counts_for_breaker is False
 
 
+def test_garbage_body_counts_for_breaker(monkeypatch):
+    # 零 v_* 行（HTML/反爬/截断）属于结构错误，参与熔断。
+    _serve(monkeypatch, "<html><body>blocked</body></html>")
+
+    with pytest.raises(ProviderError) as excinfo:
+        tencent.TencentProvider().get_quotes(["sz.000001"])
+
+    assert excinfo.value.counts_for_breaker is True
+
+
 def test_empty_numeric_fields_are_none_not_zero(monkeypatch):
     fields = SZ_LINE.split('="', 1)[1].rstrip('";').split("~")
     assert len(fields) == 40

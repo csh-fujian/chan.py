@@ -144,6 +144,31 @@ def test_record_failure_arms_breaker_only_at_threshold(pg_conn, monkeypatch):
     assert row["breaker_open_until"] == until
 
 
+def test_soft_failure_updates_error_without_affecting_breaker(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, health_store, pg_conn)
+
+    health_store.record_failure(
+        "tencent", "quotes", "empty result", 10, count_for_breaker=False
+    )
+    row = health_store.get_health("tencent", "quotes")
+    assert _ms(row["last_failure_at"])
+    assert row["last_error"] == "empty result"
+    assert row["consecutive_failures"] == 0
+    assert row["breaker_open_until"] is None
+
+    # 硬失败照常计数；随后软失败只刷新时间与错误文本。
+    health_store.record_failure("tencent", "quotes", "boom", 10)
+    health_store.record_failure(
+        "tencent", "quotes", "empty again", 10, count_for_breaker=False
+    )
+    row = health_store.get_health("tencent", "quotes")
+    assert row["consecutive_failures"] == 1
+    assert row["last_error"] == "empty again"
+    assert row["breaker_open_until"] is None
+
+
 def test_pg_unavailable_degrades_silently(monkeypatch):
     monkeypatch.setattr(health_store, "_get_pg_conn", lambda: None)
 

@@ -84,11 +84,18 @@ class SinaProvider(Provider):
         parsed: dict[str, dict] = {}
         for group in chunked(symbols):
             body = self._fetch(group)
-            for match in _LINE_RE.finditer(body):
+            matches = list(_LINE_RE.finditer(body))
+            if not matches:
+                # 零 var hq_str_* 行（HTML/反爬/截断）：结构错误，参与熔断。
+                raise ProviderError(
+                    "sina response has no quote lines"
+                )
+            for match in matches:
                 quote = _parse_line(match.group(2))
                 if quote is not None:
                     parsed[match.group(1).lower()] = quote
         if not parsed:
+            # 行存在但全部无效：正常无行情，不计入熔断。
             raise ProviderError(
                 "sina response has no valid quote",
                 counts_for_breaker=False,

@@ -110,8 +110,29 @@ def test_get_quotes_wraps_akshare_error(monkeypatch):
 
     _install(monkeypatch, stock_zh_a_spot_em=boom)
 
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as excinfo:
         akshare_ext.AkshareProvider().get_quotes(["sz.000001"])
+
+    assert excinfo.value.counts_for_breaker is True
+
+
+def test_get_quotes_missing_columns_is_structural_error(monkeypatch):
+    _install(
+        monkeypatch,
+        stock_zh_a_spot_em=lambda: pd.DataFrame([{"foo": 1}]),
+    )
+
+    with pytest.raises(ProviderError) as excinfo:
+        akshare_ext.AkshareProvider().get_quotes(["sz.000001"])
+
+    assert excinfo.value.counts_for_breaker is True
+
+
+def test_get_quotes_empty_frame_is_soft(monkeypatch):
+    frame = pd.DataFrame(columns=["代码", "名称", "最新价"])
+    _install(monkeypatch, stock_zh_a_spot_em=lambda: frame)
+
+    assert akshare_ext.AkshareProvider().get_quotes(["sz.000001"]) == {}
 
 
 def test_get_index_quotes_maps_columns(monkeypatch):
@@ -255,3 +276,54 @@ def test_invalid_limit_pool_date_is_non_breaker_error():
         akshare_ext.AkshareProvider().get_limit_pool("2026-13")
 
     assert excinfo.value.counts_for_breaker is False
+
+
+def test_get_index_quotes_missing_columns_is_structural_error(monkeypatch):
+    frame = pd.DataFrame([{"名称": "上证指数"}])
+    _install(monkeypatch, stock_zh_index_spot_em=lambda symbol=None: frame)
+
+    with pytest.raises(ProviderError) as excinfo:
+        akshare_ext.AkshareProvider().get_index_quotes()
+
+    assert excinfo.value.counts_for_breaker is True
+
+
+def test_get_index_quotes_empty_frame_is_soft(monkeypatch):
+    frame = pd.DataFrame(columns=["代码", "名称", "最新价", "涨跌幅"])
+    _install(monkeypatch, stock_zh_index_spot_em=lambda symbol=None: frame)
+
+    assert akshare_ext.AkshareProvider().get_index_quotes() == []
+
+
+def test_get_sector_ranking_missing_columns_is_structural_error(monkeypatch):
+    frame = pd.DataFrame([{"foo": 1}])
+    _install(monkeypatch, stock_board_industry_name_em=lambda: frame)
+
+    with pytest.raises(ProviderError) as excinfo:
+        akshare_ext.AkshareProvider().get_sector_ranking()
+
+    assert excinfo.value.counts_for_breaker is True
+
+
+def test_get_sector_ranking_empty_frame_is_soft(monkeypatch):
+    frame = pd.DataFrame(columns=["板块名称", "板块代码", "涨跌幅"])
+    _install(monkeypatch, stock_board_industry_name_em=lambda: frame)
+
+    assert akshare_ext.AkshareProvider().get_sector_ranking() == []
+
+
+def test_get_limit_pool_missing_columns_is_structural_error(monkeypatch):
+    frame = pd.DataFrame([{"foo": 1}])
+    _install(monkeypatch, stock_zt_pool_em=lambda date=None: frame)
+
+    with pytest.raises(ProviderError) as excinfo:
+        akshare_ext.AkshareProvider().get_limit_pool()
+
+    assert excinfo.value.counts_for_breaker is True
+
+
+def test_get_limit_pool_empty_frame_is_soft(monkeypatch):
+    frame = pd.DataFrame(columns=["代码", "名称"])
+    _install(monkeypatch, stock_zt_pool_em=lambda date=None: frame)
+
+    assert akshare_ext.AkshareProvider().get_limit_pool() == []

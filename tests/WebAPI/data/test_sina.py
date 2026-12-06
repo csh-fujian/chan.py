@@ -168,6 +168,16 @@ def test_unparseable_body_raises_provider_error(monkeypatch):
     assert excinfo.value.counts_for_breaker is False
 
 
+def test_garbage_body_counts_for_breaker(monkeypatch):
+    # 零 var hq_str_* 行（HTML/反爬/截断）属于结构错误，参与熔断。
+    _serve(monkeypatch, lambda symbol: "<html><body>blocked</body></html>")
+
+    with pytest.raises(ProviderError) as excinfo:
+        sina.SinaProvider().get_quotes(["sz.000001"])
+
+    assert excinfo.value.counts_for_breaker is True
+
+
 def test_120_codes_split_into_two_requests_and_merged(monkeypatch):
     codes = [f"sz.{index:06d}" for index in range(1, 121)]
     captured: dict = {}

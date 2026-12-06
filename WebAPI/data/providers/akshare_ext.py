@@ -60,13 +60,35 @@ def _normalize_code(value) -> str:
     return text
 
 
-def _records(frame) -> list[dict]:
+def _frame_records(
+    frame,
+    required: tuple[str, ...],
+    api: str,
+    any_of: tuple[str, ...] = (),
+) -> list[dict]:
+    """校验 AkShare DataFrame 结构并转为记录列表。
+
+    - ``None`` / 非 DataFrame / 无列：结构错误（参与熔断）；
+    - 零行：正常空结果（软失败，由管理器不计数），直接返回 ``[]``；
+    - 有行但缺必需列：结构错误（参与熔断）。
+    """
     if frame is None:
-        return []
+        raise ProviderError(f"akshare {api} returned no frame")
+    columns = getattr(frame, "columns", None)
+    if columns is None:
+        raise ProviderError(f"akshare {api} frame has no columns")
     try:
-        return frame.to_dict("records")
-    except Exception:  # noqa: BLE001 - 非 DataFrame 按空处理
+        records = frame.to_dict("records")
+    except Exception as e:  # noqa: BLE001 - 非 DataFrame 结构错误
+        raise ProviderError(f"akshare {api} invalid frame: {e}") from e
+    if not records:
         return []
+    missing = [name for name in required if name not in columns]
+    if any_of and not any(name in columns for name in any_of):
+        missing.append("|".join(any_of))
+    if missing:
+        raise ProviderError(f"akshare {api} missing columns: {missing}")
+    return records
 
 
 def _as_of() -> int:
@@ -118,8 +140,9 @@ class AkshareProvider(Provider):
         except Exception as e:
             raise ProviderError(f"akshare spot failed: {e}") from e
 
+        records = _frame_records(frame, ("代码", "最新价"), "spot")
         by_code: dict[str, dict] = {}
-        for record in _records(frame):
+        for record in records:
             key = _normalize_code(record.get("代码"))
             if key and key not in by_code:
                 by_code[key] = record
@@ -145,9 +168,10 @@ class AkshareProvider(Provider):
         except Exception as e:
             raise ProviderError(f"akshare index failed: {e}") from e
 
+        records = _frame_records(frame, ("代码", "最新价"), "index")
         as_of = _as_of()
         rows: list[dict] = []
-        for record in _records(frame):
+        for record in records:
             code = _text(record.get("代码"))
             price = _to_float(record.get("最新价"))
             if not code or price is None:
@@ -183,8 +207,14 @@ class AkshareProvider(Provider):
         except Exception as e:
             raise ProviderError(f"akshare sector failed: {e}") from e
 
+        records = _frame_records(
+            frame,
+            ("涨跌幅",),
+            "sector",
+            any_of=("板块名称", "名称"),
+        )
         rows: list[dict] = []
-        for record in _records(frame):
+        for record in records:
             name = _text(record.get("板块名称")) or _text(record.get("名称"))
             if not name:
                 continue
@@ -222,8 +252,9 @@ class AkshareProvider(Provider):
         except Exception as e:
             raise ProviderError(f"akshare limit pool failed: {e}") from e
 
+        records = _frame_records(frame, ("代码",), "limit pool")
         rows: list[dict] = []
-        for record in _records(frame):
+        for record in records:
             code = _text(record.get("代码"))
             if not code:
                 continue

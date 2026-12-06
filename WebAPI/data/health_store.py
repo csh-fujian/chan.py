@@ -181,15 +181,19 @@ def record_failure(
     error,
     latency_ms: int | None,
     *,
+    count_for_breaker: bool = True,
     breaker_failures: int | None = None,
     breaker_until_ms: int | None = None,
 ) -> None:
-    """记录一次失败：刷新最近失败时间、累加连续失败、保存错误文本。
+    """记录一次失败：刷新最近失败时间、保存错误文本。
 
     ``latency_ms`` 保留在签名里以便调用方统一计时；失败延迟不计入平均延迟。
 
-    传入 ``breaker_failures`` 与 ``breaker_until_ms`` 时，累计失败达到阈值即把
-    ``breaker_open_until`` 写到指定毫秒时刻；未达阈值则保持原值（不提前打开）。
+    - ``count_for_breaker=False``（软失败：无行情/空结果/输入非法）：只更新
+      ``last_failure_at`` 与 ``last_error``，**不**修改 ``consecutive_failures``
+      与 ``breaker_open_until``；
+    - 默认（硬失败：网络/HTTP/结构错误）：累加 ``consecutive_failures``；若传入
+      ``breaker_failures`` 与 ``breaker_until_ms``，达到阈值即写入熔断截止时间。
     """
     del latency_ms
     _ensure_tables()
@@ -199,7 +203,20 @@ def record_failure(
     text = _error_text(error)
     try:
         with conn.cursor() as cur:
-            if breaker_failures is None or breaker_until_ms is None:
+            if not count_for_breaker:
+                cur.execute(
+                    """
+                    INSERT INTO data_source_health
+                        (provider, api_name, last_failure_at,
+                         consecutive_failures, last_error)
+                    VALUES (%s, %s, NOW(), 0, %s)
+                    ON CONFLICT (provider, api_name) DO UPDATE SET
+                        last_failure_at = NOW(),
+                        last_error = EXCLUDED.last_error
+                    """,
+                    (str(provider), str(api_name), text),
+                )
+            elif breaker_failures is None or breaker_until_ms is None:
                 cur.execute(
                     """
                     INSERT INTO data_source_health
