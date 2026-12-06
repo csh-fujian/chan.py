@@ -10,6 +10,7 @@ import type {
   LlmUsageResponse,
   LlmUsageSummaryResponse,
   LlmBudget,
+  SystemDoctorReport,
 } from '@/api/types'
 
 // --- 用户 ---
@@ -130,4 +131,10 @@ export function getLlmUsageSummary(params?: { month?: string }) {
 /** 当月成本与预算（budget<=0 表示未配置/不限） */
 export function getLlmBudget() {
   return client.get<unknown, LlmBudget>('/system/llm/budget')
+}
+
+// --- 系统诊断（Phase 4 Task 4，manage 权限） ---
+/** 系统诊断聚合：PG/DuckDB/LLM/数据源/通知/任务/功能开关（各段独立降级） */
+export function getSystemDoctor() {
+  return client.get<unknown, SystemDoctorReport>('/system/doctor')
 }

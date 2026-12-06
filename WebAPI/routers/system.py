@@ -7,14 +7,18 @@ System 路由 — 权限管理 API（用户/角色/权限，design D2）+ LLM �
 """
 
 import asyncio
+import logging
 import re
+import time
 from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from ..alerts import alert_store
 from ..auth import hash_password, require_manage, require_menu_system
+from ..data import get_manager
 from ..llm_client import LLMError, complete
 from ..llm_store import (
     activate_provider,
@@ -27,6 +31,13 @@ from ..llm_store import (
 )
 from ..config import get_llm_env, get_llm_usage_config
 from ..llm_usage_store import current_month, list_usage, month_cost, month_summary
+from ..news import news_store
+from ..notify import route_store
+from ..notify.channels import CHANNELS
+from ..portfolio import portfolio_store
+from ..review import review_store
+from ..screening import screener_store
+from ..signals import kl_reader
 from ..system_store import (
     bind_role_users,
     create_role,
@@ -41,8 +52,11 @@ from ..system_store import (
     update_role,
     update_user,
 )
+from ..tasks import task_store
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+log = logging.getLogger("system.doctor")
 
 # 月份参数必须严格为 YYYY-MM（拒绝 2026-1 这类宽松写法；再校验月份取值）。
 _MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
@@ -73,6 +87,232 @@ def _check_month_param(value: str) -> str:
         # 9999-12 的次月初为 10000 年，超出 datetime 支持范围。
         raise HTTPException(status_code=422, detail="month 年份需不超过 9998")
     return value
+
+
+# ---- 系统诊断（Phase 4 Task 4） ----
+# 每段独立探测并 try/except：任何一段失败只让该段不可用，/doctor 本身始终 200。
+
+_RECENT_FAILED_LIMIT = 50
+_RUNNING_LIMIT = 100
+
+
+def _error_detail(section: str, exc: Exception, message: str = "探测失败") -> str:
+    """记录原始异常（仅日志），对外只返回受控类别，避免泄露堆栈/连接串。"""
+    log.warning("诊断 %s 失败: %s", section, exc)
+    return message
+
+
+def _pg_unavailable_detail() -> str:
+    """区分「未配置」与「配置了但连不上」，供 PG 依赖段复用。"""
+    return "PG 不可达" if task_store.PG_DSN else "PG 未配置"
+
+
+def _doctor_pg() -> dict:
+    if not task_store.PG_DSN:
+        return {"ok": False, "detail": "PG 未配置"}
+    try:
+        ok = bool(task_store.is_available())
+        return {
+            "ok": ok,
+            "detail": "PostgreSQL 连接正常" if ok else "PG 不可达",
+        }
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {"ok": False, "detail": _error_detail("PG", e)}
+
+
+def _doctor_duckdb() -> dict:
+    """先验证库文件可打开：缺失/不可读 → ok=false；可读但无日线 → ok=true + null。"""
+    try:
+        conn = kl_reader._connect()
+        conn.close()
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {
+            "ok": False,
+            "latest_bar": None,
+            "detail": _error_detail("DuckDB", e, "DuckDB 不可用"),
+        }
+
+    try:
+        latest = kl_reader.latest_daily_bar_date()
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {"ok": False, "latest_bar": None, "detail": _error_detail("DuckDB", e)}
+
+    return {
+        "ok": True,
+        "latest_bar": latest,
+        "detail": "" if latest else "无日线数据",
+    }
+
+
+def _doctor_llm(pg_ok: bool) -> dict:
+    # PG 不可达时不调用 resolve_llm_config（其 _get_pg_conn 会抛 503）：
+    # 只按环境变量判定，未配置则明确「依赖 PG，无法判定」。
+    if not pg_ok:
+        env = get_llm_env()
+        # 与 resolve_llm_config 的 env 兜底口径一致：base_url+model 即已配置
+        # （api_key 可空，兼容本地无需鉴权的端点）。
+        if env.get("base_url") and env.get("model"):
+            return {
+                "configured": True,
+                "provider": "env",
+                "model": env["model"],
+                "detail": "",
+            }
+        return {
+            "configured": False,
+            "provider": "",
+            "model": "",
+            "detail": (
+                "依赖 PG，无法判定"
+                if task_store.PG_DSN
+                else "PG 未配置，LLM 仅能靠 env"
+            ),
+        }
+
+    try:
+        cfg = resolve_llm_config()
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {
+            "configured": False,
+            "provider": "",
+            "model": "",
+            "detail": _error_detail("LLM", e),
+        }
+
+    if not cfg:
+        return {
+            "configured": False,
+            "provider": "",
+            "model": "",
+            "detail": "LLM 未配置",
+        }
+    return {
+        "configured": True,
+        "provider": str(cfg.get("provider") or ""),
+        "model": str(cfg.get("model") or ""),
+        "detail": "",
+    }
+
+
+def _doctor_data_sources(pg_ok: bool) -> dict:
+    try:
+        rows = get_manager().health()
+        # 健康表在 PG 不可达时静默返回 []，需结合 PG 探测区分「空表」与「读不到」
+        if not rows and not pg_ok:
+            return {"ok": False, "detail": _pg_unavailable_detail(), "items": []}
+        items = [
+            {
+                "provider": row.get("provider") or "",
+                "api_name": row.get("api_name") or "",
+                "consecutive_failures": int(row.get("consecutive_failures") or 0),
+                "breaker_open_until": row.get("breaker_open_until"),
+                "last_error": row.get("last_error"),
+            }
+            for row in rows
+        ]
+        return {"ok": True, "detail": "", "items": items}
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {"ok": False, "detail": _error_detail("数据源", e), "items": []}
+
+
+def _doctor_notify(pg_ok: bool) -> dict:
+    try:
+        channels = [
+            {"name": name, "configured": bool(channel.is_configured())}
+            for name, channel in CHANNELS.items()
+        ]
+        if not pg_ok:
+            return {
+                "ok": False,
+                "detail": _pg_unavailable_detail(),
+                "channels": channels,
+                "routes_enabled": 0,
+                "recent_failed": 0,
+            }
+        routes = route_store.list_routes()
+        failed = route_store.list_deliveries(
+            status="failed", limit=_RECENT_FAILED_LIMIT
+        )
+        return {
+            "ok": True,
+            "detail": "",
+            "channels": channels,
+            "routes_enabled": sum(1 for route in routes if route.get("enabled")),
+            "recent_failed": len(failed),
+        }
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {
+            "ok": False,
+            "detail": _error_detail("通知", e),
+            "channels": [],
+            "routes_enabled": 0,
+            "recent_failed": 0,
+        }
+
+
+def _doctor_tasks(pg_ok: bool) -> dict:
+    try:
+        # 0/0 不能显示为绿色：PG 不可达时直接判失败
+        if not pg_ok or not task_store.is_available():
+            return {
+                "ok": False,
+                "detail": _pg_unavailable_detail(),
+                "running": 0,
+                "recent_failed": 0,
+            }
+        running = task_store.list_runs(status="running", limit=_RUNNING_LIMIT)
+        failed = task_store.list_runs(status="failed", limit=_RECENT_FAILED_LIMIT)
+        return {
+            "ok": True,
+            "detail": "",
+            "running": len(running),
+            "recent_failed": len(failed),
+        }
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {
+            "ok": False,
+            "detail": _error_detail("任务", e),
+            "running": 0,
+            "recent_failed": 0,
+        }
+
+
+def _feature_flags() -> dict:
+    stores = {
+        "portfolio": portfolio_store,
+        "review": review_store,
+        "news": news_store,
+        "screening": screener_store,
+        "alerts": alert_store,
+    }
+    flags: dict[str, bool] = {}
+    for name, store in stores.items():
+        try:
+            flags[name] = bool(store.is_available())
+        except Exception:  # noqa: BLE001 - 单项降级
+            flags[name] = False
+    return flags
+
+
+def _build_doctor_report() -> dict:
+    pg = _doctor_pg()
+    pg_ok = bool(pg["ok"])
+    return {
+        "checked_at": int(time.time() * 1000),
+        "pg": pg,
+        "duckdb": _doctor_duckdb(),
+        "llm": _doctor_llm(pg_ok),
+        "data_sources": _doctor_data_sources(pg_ok),
+        "notify": _doctor_notify(pg_ok),
+        "tasks": _doctor_tasks(pg_ok),
+        "features": _feature_flags(),
+    }
+
+
+@router.get("/doctor")
+async def system_doctor(current_user: dict = Depends(require_manage)):
+    """系统诊断聚合：PG/DuckDB/LLM/数据源/通知/任务/功能开关，各段独立降级。"""
+    return await asyncio.to_thread(_build_doctor_report)
 
 
 # ---- LLM 供应商预设（全部挂 get_current_user + manage 权限，design D8.1） ----

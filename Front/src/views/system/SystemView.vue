@@ -292,6 +292,10 @@
         <el-tab-pane v-if="canNotifyManage" lazy label="通知路由" name="notify">
           <NotifyRoutesPanel />
         </el-tab-pane>
+        <!-- 系统诊断（Phase 4 Task 4）：manage 权限可见 -->
+        <el-tab-pane v-if="canManage" lazy label="系统诊断" name="doctor">
+          <SystemDoctorPanel />
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -395,11 +399,12 @@ import LlmProviderDialog from './LlmProviderDialog.vue'
 import LlmUsagePanel from './LlmUsagePanel.vue'
 import WecomPanel from './WecomPanel.vue'
 import NotifyRoutesPanel from './NotifyRoutesPanel.vue'
+import SystemDoctorPanel from './SystemDoctorPanel.vue'
 import * as systemApi from '@/api/modules/system'
 import { useAuthStore } from '@/stores/auth'
 import type { User, Role, Permission, LlmProvider, LlmTestResult } from '@/api/types'
 
-const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'llm-usage' | 'wecom' | 'notify'>('users')
+const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'llm-usage' | 'wecom' | 'notify' | 'doctor'>('users')
 
 // manage 权限：LLM 供应商入口仅管理员可见（design D8.1 / 6.5）
 const auth = useAuthStore()
