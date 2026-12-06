@@ -15,6 +15,11 @@ export interface TaskQuery {
   limit?: number
 }
 
+/** SSE 空闲阈值：后端心跳 15s，连续 45s 无数据判定断流 */
+const STREAM_IDLE_TIMEOUT_MS = 45_000
+/** 看门狗检查间隔 */
+const STREAM_WATCHDOG_TICK_MS = 5_000
+
 /** 任务运行台账（limit 后端上限 500，默认 50） */
 export function getTasks(params: TaskQuery = {}) {
   return client.get<unknown, TaskRun[]>('/tasks', { params })
@@ -35,15 +40,39 @@ export function cancelTask(id: number) {
 export function openTaskStream(
   onEvent: (run: TaskRun) => void,
   onError?: (detail: string) => void,
+  onOpen?: () => void,
 ): () => void {
   const auth = useAuthStore()
   const base = import.meta.env.VITE_API_BASE || '/api'
   const controller = new AbortController()
   let closed = false
+  // 空闲看门狗：后端每 15s 一个心跳（`: ping`），超过 45s 无任何数据即视为断流。
+  let lastActivity = Date.now()
+  let idleTimer: ReturnType<typeof setInterval> | null = null
+
+  const stopWatchdog = () => {
+    if (idleTimer !== null) {
+      clearInterval(idleTimer)
+      idleTimer = null
+    }
+  }
 
   const fail = (detail: string) => {
     if (closed) return
     onError?.(detail)
+  }
+
+  const startWatchdog = () => {
+    stopWatchdog()
+    lastActivity = Date.now()
+    idleTimer = setInterval(() => {
+      if (Date.now() - lastActivity <= STREAM_IDLE_TIMEOUT_MS) return
+      stopWatchdog()
+      // 先回调（此刻 closed 仍为 false），再中断读取
+      fail(`任务流 ${STREAM_IDLE_TIMEOUT_MS / 1000} 秒无数据，连接中断`)
+      closed = true
+      controller.abort()
+    }, STREAM_WATCHDOG_TICK_MS)
   }
 
   void (async () => {
@@ -64,14 +93,18 @@ export function openTaskStream(
         fail('响应无内容流')
         return
       }
+      if (!closed) onOpen?.()
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
       let buf = ''
+      startWatchdog()
 
       while (!closed) {
         const { done, value } = await reader.read()
         if (done) break
+        // 任何字节（含心跳注释）都算连接存活
+        lastActivity = Date.now()
         buf += decoder.decode(value, { stream: true })
         // SSE 事件以空行分隔（兼容 \r\n\r\n），心跳注释（`: ping`）解析为 null 后忽略
         let sep: number
@@ -82,7 +115,11 @@ export function openTaskStream(
           if (run && !closed) onEvent(run)
         }
       }
+      stopWatchdog()
+      // 服务端正常关闭（重启 / 网关空闲超时）同样视为断流，交由调用方提示并重连
+      fail('任务流已结束')
     } catch (e) {
+      stopWatchdog()
       if (e instanceof DOMException && e.name === 'AbortError') return
       fail(e instanceof Error ? e.message : String(e))
     }
@@ -90,6 +127,7 @@ export function openTaskStream(
 
   return () => {
     closed = true
+    stopWatchdog()
     controller.abort()
   }
 }

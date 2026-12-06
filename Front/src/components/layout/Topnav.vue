@@ -65,6 +65,8 @@ interface MenuItem {
   label: string
   to: string
   admin?: boolean
+  /** 登录即可见，不校验 menu:* 权限 */
+  loginVisible?: boolean
 }
 
 const allMenus: MenuItem[] = [
@@ -80,11 +82,12 @@ const allMenus: MenuItem[] = [
   { key: 'data', label: '数据中心', to: '/data' },
   { key: 'review', label: '大盘复盘', to: '/review' },
   { key: 'alerts', label: '预警中心', to: '/alerts' },
+  { key: 'tasks', label: '任务中心', to: '/tasks', loginVisible: true },
   { key: 'system', label: '权限管理', to: '/system', admin: true },
 ]
 
 const menuItems = computed(() =>
-  allMenus.filter((m) => auth.hasMenu(m.key)),
+  allMenus.filter((m) => m.loginVisible || auth.hasMenu(m.key)),
 )
 
 function isActive(key: string) {
