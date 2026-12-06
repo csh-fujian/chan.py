@@ -1452,3 +1452,124 @@ export interface PortfolioImportResult {
   imported: number
   dry_run: boolean
 }
+
+// ---------------------------------------------------------------------------
+// 大盘复盘（GET /api/review/latest、GET /api/review、POST /api/review/generate，
+// Phase 3）
+// ---------------------------------------------------------------------------
+
+/** 指数快照（payload.indices 项） */
+export interface ReviewIndex {
+  name: string
+  price: number | null
+  /** 涨跌幅（百分点，如 1.23 表示 +1.23%） */
+  change_pct: number | null
+}
+
+/** 市场广度（payload.breadth；缺失字段一律按「无数据」处理） */
+export interface ReviewBreadth {
+  up?: number | null
+  down?: number | null
+  flat?: number | null
+  limit_up?: number | null
+  limit_down?: number | null
+  total?: number | null
+  /** 上涨占比（0–1，如 0.62 表示 62%） */
+  up_ratio?: number | null
+  /** 涨跌幅中位数（百分点） */
+  median_change_pct?: number | null
+  /** 成交额合计（元） */
+  total_amount?: number | null
+}
+
+/** 涨停池项（payload.limit_pool，最多 10 条） */
+export interface ReviewLimitItem {
+  code: string
+  name: string
+  price: number | null
+  change_pct: number | null
+  /** 封单额（元；未知为 null） */
+  seal_amount: number | null
+  /** 连板数（未知为 null） */
+  streak: number | null
+  industry?: string
+}
+
+/** 板块排名项（payload.sectors.top/bottom） */
+export interface ReviewSector {
+  code?: string
+  name: string
+  change_pct: number | null
+  /** 领涨股（可能为空） */
+  leader?: string
+}
+
+/** 板块涨幅前 5 / 后 5 */
+export interface ReviewSectors {
+  top?: ReviewSector[]
+  bottom?: ReviewSector[]
+}
+
+/** 复盘关联新闻（payload.news，最多 10 条） */
+export interface ReviewNews {
+  title: string
+  url: string
+  /** 发布时间（ms 时间戳；未知为 null） */
+  published_at: number | null
+  source?: string
+  code?: string
+}
+
+/** 复盘 payload（后端 service.generate 组装） */
+export interface ReviewPayload {
+  trade_date?: string
+  market?: string
+  indices?: ReviewIndex[]
+  breadth?: ReviewBreadth
+  limit_pool?: ReviewLimitItem[]
+  sectors?: ReviewSectors
+  /** 兼容扁平字段（旧契约按 sectors_top/sectors_bottom 描述） */
+  sectors_top?: ReviewSector[]
+  sectors_bottom?: ReviewSector[]
+  news?: ReviewNews[]
+}
+
+/** 复盘行（GET /api/review/latest 与 GET /api/review 列表项） */
+export interface MarketReview {
+  id: number
+  trade_date: string
+  market: string
+  payload: ReviewPayload
+  markdown: string
+  llm_used: boolean
+  /** 生成时间（ms 时间戳） */
+  created_at: number | null
+}
+
+/** 复盘历史查询参数（GET /api/review） */
+export interface ReviewListQuery {
+  from?: string
+  to?: string
+  market?: string
+  limit?: number
+}
+
+/** POST /api/review/generate 请求体 */
+export interface ReviewGenerateBody {
+  /** 交易日 YYYY-MM-DD；省略表示最新交易日 */
+  date?: string
+  /** 是否尝试大模型解读；省略由后端默认策略决定 */
+  use_llm?: boolean
+}
+
+/** POST /api/review/generate 响应（不含 payload，需刷新列表获取正文） */
+export interface ReviewGenerateResult {
+  trade_date: string
+  market: string
+  markdown: string
+  llm_used: boolean
+  /** 至少一个通知渠道投递成功 */
+  pushed: boolean
+  /** 投递尝试次数 */
+  attempted: number
+}
