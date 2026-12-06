@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import requests
 
 from WebAPI import llm_client, llm_usage_store
 
@@ -244,7 +245,9 @@ def _fail_post(monkeypatch):
     return posts
 
 
-def test_budget_exceeded_blocks_complete_before_request(monkeypatch):
+def test_budget_exceeded_blocks_complete_but_records_blocked_attempt(
+    monkeypatch, recorded
+):
     monkeypatch.setattr(llm_usage_store, "budget_exceeded", lambda: True)
     posts = _fail_post(monkeypatch)
 
@@ -252,9 +255,16 @@ def test_budget_exceeded_blocks_complete_before_request(monkeypatch):
         llm_client.complete("", "p", 5, config=CFG)
 
     assert posts == []
+    # 被预算拦截也是一次调用：记一条 tokens/cost=None、latency=0 的记录。
+    assert len(recorded) == 1
+    assert recorded[0]["scene"] is None
+    assert recorded[0]["prompt_tokens"] is None
+    assert recorded[0]["completion_tokens"] is None
+    assert recorded[0]["cost"] is None
+    assert recorded[0]["latency_ms"] == 0
 
 
-def test_budget_exceeded_blocks_chat_before_request(monkeypatch):
+def test_budget_exceeded_blocks_chat_but_records(monkeypatch, recorded):
     monkeypatch.setattr(llm_usage_store, "budget_exceeded", lambda: True)
     posts = _fail_post(monkeypatch)
 
@@ -262,9 +272,11 @@ def test_budget_exceeded_blocks_chat_before_request(monkeypatch):
         llm_client.chat([{"role": "user", "content": "hi"}], timeout=5, config=CFG)
 
     assert posts == []
+    assert len(recorded) == 1
+    assert recorded[0]["latency_ms"] == 0
 
 
-def test_budget_exceeded_blocks_streams_before_request(monkeypatch):
+def test_budget_exceeded_blocks_streams_but_records_once(monkeypatch, recorded):
     monkeypatch.setattr(llm_usage_store, "budget_exceeded", lambda: True)
     posts = _fail_post(monkeypatch)
 
@@ -274,6 +286,27 @@ def test_budget_exceeded_blocks_streams_before_request(monkeypatch):
         list(llm_client.chat_stream([{"role": "user", "content": "hi"}], timeout=5, config=CFG))
 
     assert posts == []
+    assert len(recorded) == 2  # 两个流各一条
+    assert all(record["latency_ms"] == 0 for record in recorded)
+    assert all(record["cost"] is None for record in recorded)
+
+
+def test_test_scene_bypasses_budget_gate(monkeypatch, recorded):
+    """系统「测试连接」（scene=test）在预算用尽时仍应发请求，便于排障。"""
+    monkeypatch.setattr(llm_usage_store, "budget_exceeded", lambda: True)
+    response = FakeResponse(
+        {
+            "choices": [{"message": {"content": "pong"}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+        }
+    )
+    posts = _install_post(monkeypatch, response)
+
+    assert llm_client.complete("", "ping", 5, config=CFG, scene="test") == "pong"
+
+    assert len(posts) == 1
+    assert recorded[0]["scene"] == "test"
+    assert recorded[0]["prompt_tokens"] == 2
 
 
 def test_budget_exceeded_never_raises_when_store_is_down(monkeypatch, recorded):
@@ -287,3 +320,125 @@ def test_budget_exceeded_never_raises_when_store_is_down(monkeypatch, recorded):
     _install_post(monkeypatch, response)
 
     assert llm_client.complete("", "p", 5, config=CFG) == "ok"
+
+
+# ---------------------------------------------------------------- usage 归一与成本容错
+
+
+def test_usage_values_are_coerced_to_int(monkeypatch, recorded):
+    response = FakeResponse(
+        {
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": "100", "completion_tokens": 50.9},
+        }
+    )
+    _install_post(monkeypatch, response)
+
+    llm_client.complete("", "p", 5, config=CFG)
+
+    assert recorded[0]["prompt_tokens"] == 100
+    assert recorded[0]["completion_tokens"] == 50
+    assert recorded[0]["cost"] == pytest.approx(0.4)
+
+
+def test_cost_failure_still_records_with_none_tokens_and_cost(monkeypatch, recorded):
+    response = FakeResponse(
+        {
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }
+    )
+    _install_post(monkeypatch, response)
+
+    def boom(usage):
+        raise RuntimeError("bad price config")
+
+    monkeypatch.setattr(llm_client, "_cost_from_usage", boom)
+
+    assert llm_client.complete("", "p", 5, config=CFG) == "ok"
+    assert len(recorded) == 1
+    assert recorded[0]["prompt_tokens"] is None
+    assert recorded[0]["completion_tokens"] is None
+    assert recorded[0]["cost"] is None
+
+
+# ---------------------------------------------------------------- 流中断与 payload 稳定性
+
+
+class BrokenResponse(FakeResponse):
+    """首块正常、随后读流抛连接异常。"""
+
+    def iter_lines(self, chunk_size=1, decode_unicode=False):
+        yield 'data: {"choices": [{"delta": {"content": "a"}}]}'
+        raise requests.RequestException("connection reset")
+
+
+def test_stream_interruption_records_exactly_once(monkeypatch, recorded):
+    response = BrokenResponse()
+    _install_post(monkeypatch, response)
+
+    with pytest.raises(llm_client.LLMError, match="流式中断"):
+        list(llm_client.complete_stream("sys", "p", 5, config=CFG, scene="qa"))
+
+    assert len(recorded) == 1
+    assert recorded[0]["scene"] == "qa"
+    assert recorded[0]["prompt_tokens"] is None
+    assert recorded[0]["cost"] is None
+    assert response.closed is True
+
+
+def test_chat_stream_payload_stays_minimal(monkeypatch, recorded):
+    response = FakeResponse(
+        lines=_sse({"choices": [{"delta": {"content": "x"}}]})
+    )
+    posts = _install_post(monkeypatch, response)
+    tools = [{"type": "function", "function": {"name": "route", "parameters": {}}}]
+    choice = {"type": "function", "function": {"name": "route"}}
+
+    list(
+        llm_client.chat_stream(
+            [{"role": "user", "content": "hi"}],
+            tools=tools,
+            timeout=5,
+            config=CFG,
+            tool_choice=choice,
+        )
+    )
+
+    payload = posts[0]["json"]
+    assert payload == {
+        "model": "m-1",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": True,
+        "tools": tools,
+        "tool_choice": choice,
+    }
+
+
+def test_agent_router_wires_scene(monkeypatch):
+    """Agent 路由的两条 chat() 路径都必须带 scene="agent"。"""
+    from WebAPI.agents import router as agent_router
+
+    scenes: list[str | None] = []
+
+    def fake_chat(messages, **kwargs):
+        scenes.append(kwargs.get("scene"))
+        if kwargs.get("tools"):
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "1",
+                        "name": "route",
+                        "arguments": json.dumps({"tool": "help"}),
+                    }
+                ],
+            }
+        return {"content": json.dumps({"tool": "help"})}
+
+    monkeypatch.setattr(agent_router.llm_client, "chat", fake_chat)
+
+    agent_router._route_tools("测试问题", [])
+    agent_router._route_json("测试问题", [])
+
+    assert scenes == ["agent", "agent"]

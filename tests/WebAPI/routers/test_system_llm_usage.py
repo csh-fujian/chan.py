@@ -1,4 +1,4 @@
-"""系统 LLM 用量接口：manage 权限、月份校验与参数透传（离线）。"""
+"""系统 LLM 用量接口：manage 权限、月份校验/回显与参数透传（离线）。"""
 
 from __future__ import annotations
 
@@ -64,30 +64,47 @@ async def test_usage_endpoints_require_manage(client, viewer_header):
         assert resp.status_code == 403, path
 
 
-async def test_usage_list_passes_filters(client, user_header, fake_usage):
+async def test_usage_endpoints_require_token(client):
+    for path in (
+        "/api/system/llm/usage",
+        "/api/system/llm/usage/summary",
+        "/api/system/llm/budget",
+    ):
+        resp = await client.get(path)
+        assert resp.status_code == 401, path
+
+
+async def test_usage_list_passes_filters_and_echoes_month(
+    client, user_header, fake_usage
+):
     resp = await client.get(
         "/api/system/llm/usage?month=2026-11&scene=qa&limit=25",
         headers=user_header,
     )
 
     assert resp.status_code == 200
-    assert resp.json() == {"items": [ITEM], "summary": SUMMARY}
+    assert resp.json() == {"month": "2026-11", "items": [ITEM], "summary": SUMMARY}
     assert fake_usage["list"] == {"month": "2026-11", "scene": "qa", "limit": 25}
     assert fake_usage["summary"] == "2026-11"
 
 
-async def test_usage_list_defaults(client, user_header, fake_usage):
+async def test_usage_list_defaults_to_current_month(client, user_header, fake_usage):
+    current = datetime.now().strftime("%Y-%m")
+
     resp = await client.get("/api/system/llm/usage", headers=user_header)
 
     assert resp.status_code == 200
-    assert fake_usage["list"] == {"month": "", "scene": "", "limit": 100}
-    # 空月份交给 store 回退当前本地月。
-    assert fake_usage["summary"] == ""
+    assert resp.json() == {"month": current, "items": [ITEM], "summary": SUMMARY}
+    assert fake_usage["list"] == {"month": current, "scene": "", "limit": 100}
+    assert fake_usage["summary"] == current
 
 
-async def test_usage_invalid_month_returns_422(client, user_header, fake_usage):
+@pytest.mark.parametrize("month", ["2026-13", "2026-1", "26-01", "2026/01", "2026-01-01"])
+async def test_usage_invalid_month_returns_422(
+    client, user_header, fake_usage, month
+):
     resp = await client.get(
-        "/api/system/llm/usage?month=2026-13", headers=user_header
+        f"/api/system/llm/usage?month={month}", headers=user_header
     )
 
     assert resp.status_code == 422
@@ -100,8 +117,18 @@ async def test_usage_summary_endpoint(client, user_header, fake_usage):
     )
 
     assert resp.status_code == 200
-    assert resp.json() == SUMMARY
+    assert resp.json() == {"month": "2026-11", **SUMMARY}
     assert fake_usage["summary"] == "2026-11"
+
+
+async def test_usage_summary_defaults_to_current_month(client, user_header, fake_usage):
+    current = datetime.now().strftime("%Y-%m")
+
+    resp = await client.get("/api/system/llm/usage/summary", headers=user_header)
+
+    assert resp.status_code == 200
+    assert resp.json()["month"] == current
+    assert fake_usage["summary"] == current
 
 
 async def test_budget_endpoint_reports_current_month(
@@ -119,3 +146,32 @@ async def test_budget_endpoint_reports_current_month(
         "budget": 1.0,
         "exceeded": False,
     }
+    assert fake_usage["cost"] == datetime.now().strftime("%Y-%m")
+
+
+async def test_llm_test_uses_test_scene(client, user_header, monkeypatch):
+    """系统「测试连接」以 scene="test" 调 LLM（预算闸门豁免在客户端实现）。"""
+    seen: dict = {}
+
+    def fake_complete(system, prompt, timeout, config=None, scene=None):
+        seen.update(scene=scene, config=config)
+        return "pong"
+
+    monkeypatch.setattr(system_router, "complete", fake_complete)
+    monkeypatch.setattr(
+        system_router,
+        "resolve_llm_config",
+        lambda: {"base_url": "http://base", "api_key": "k", "model": "base-m"},
+    )
+
+    resp = await client.post(
+        "/api/system/llm/test",
+        json={"base_url": "http://custom", "model": "custom-m"},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "detail": "连接成功"}
+    assert seen["scene"] == "test"
+    assert seen["config"]["base_url"] == "http://custom"
+    assert seen["config"]["model"] == "custom-m"

@@ -6,8 +6,9 @@ PG 用例需要 ``TEST_PG_DSN``；每个用例在随机 schema 中建 ``llm_usag
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
+import psycopg2
 import pytest
 
 from tests.conftest import use_pg
@@ -40,6 +41,19 @@ def test_config_float_parsers_default_to_zero_when_unset(monkeypatch):
         "LLM_PRICE_OUTPUT_PER_1K",
     ):
         monkeypatch.delenv(name, raising=False)
+
+    assert config.get_llm_usage_config() == {
+        "monthly_budget": 0.0,
+        "price_input_per_1k": 0.0,
+        "price_output_per_1k": 0.0,
+    }
+
+
+@pytest.mark.parametrize("raw", ["nan", "NaN", "inf", "-inf", "Infinity"])
+def test_config_rejects_non_finite_values(monkeypatch, raw):
+    monkeypatch.setenv("LLM_MONTHLY_BUDGET", raw)
+    monkeypatch.setenv("LLM_PRICE_INPUT_PER_1K", raw)
+    monkeypatch.setenv("LLM_PRICE_OUTPUT_PER_1K", raw)
 
     assert config.get_llm_usage_config() == {
         "monthly_budget": 0.0,
@@ -100,17 +114,37 @@ def test_store_is_silent_without_pg(monkeypatch):
     assert llm_usage_store.is_available() is False
 
 
+def test_malformed_dsn_is_silent(monkeypatch):
+    """DSN 非法（psycopg2.ProgrammingError，非 OperationalError）也不得抛到路由。"""
+    monkeypatch.setattr(llm_usage_store, "PG_DSN", "not-a-valid-dsn")
+    monkeypatch.setattr(llm_usage_store, "_pg_down", False)
+
+    assert llm_usage_store.is_available() is False
+    assert llm_usage_store.record("qa", "p", "m", 1, 2, 3, 0.1) is None
+    assert llm_usage_store.list_usage("2026-01") == []
+    assert llm_usage_store.month_summary("2026-01") == {
+        "total_cost": 0.0,
+        "total_calls": 0,
+        "by_scene": [],
+        "by_model": [],
+    }
+    assert llm_usage_store.month_cost("2026-01") == 0.0
+
+
 def test_current_month_and_bounds_are_deterministic(monkeypatch):
-    assert llm_usage_store._month_bounds("2026-12") == (
-        "2026-12",
-        "2026-12-01",
-        "2027-01-01",
-    )
-    assert llm_usage_store._month_bounds("2026-01") == (
-        "2026-01",
-        "2026-01-01",
-        "2026-02-01",
-    )
+    key, start, end = llm_usage_store._month_bounds("2026-12")
+    assert key == "2026-12"
+    # 起止为应用本地时区的 aware datetime（不是裸日期字符串）。
+    assert start.tzinfo is not None and end.tzinfo is not None
+    assert (start.year, start.month, start.day) == (2026, 12, 1)
+    assert (end.year, end.month, end.day) == (2027, 1, 1)
+    assert end - start == timedelta(days=31)
+
+    key, start, end = llm_usage_store._month_bounds("2026-01")
+    assert key == "2026-01"
+    assert (start.year, start.month, start.day) == (2026, 1, 1)
+    assert (end.year, end.month, end.day) == (2026, 2, 1)
+
     # 非法/空月份回退当前本地月。
     assert llm_usage_store._month_bounds("nope")[0] == datetime.now().strftime("%Y-%m")
 
@@ -138,6 +172,56 @@ def _insert(conn, scene, provider, model, prompt, completion, cost, created_at):
             """,
             (scene, provider, model, prompt, completion, 10, cost, created_at),
         )
+
+
+@pg_only
+def test_month_boundary_uses_local_aware_bounds_with_utc_session(pg_conn, monkeypatch):
+    """会话时区为 UTC、应用本地时区非 UTC 时，边界仍按本地月份切分。"""
+    local_tz = datetime.now().astimezone().tzinfo
+    start = datetime(2026, 2, 1, tzinfo=local_tz)
+    if start.utcoffset() == timedelta(0):
+        pytest.skip("本地时区为 UTC，无法构造会话时区与本地不同的边界用例")
+
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT current_schema()")
+        schema = cur.fetchone()[0]
+
+    def factory():
+        return psycopg2.connect(
+            TEST_PG_DSN,
+            options=f"-c search_path={schema} -c TimeZone=UTC",
+        )
+
+    monkeypatch.setattr(llm_usage_store, "_get_pg_conn", factory)
+    monkeypatch.setattr(llm_usage_store, "_pg_down", False)
+    llm_usage_store.ensure_tables()
+
+    before = start - timedelta(minutes=1)  # 本地 1 月末
+    after = start + timedelta(minutes=1)  # 本地 2 月初
+    conn = factory()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET TIME ZONE 'UTC'")
+            for amount, created_at in ((1.0, before), (2.0, after)):
+                cur.execute(
+                    """
+                    INSERT INTO llm_usage (scene, provider, model, cost, created_at)
+                    VALUES ('qa', 'p', 'm', %s, %s)
+                    """,
+                    (amount, created_at),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert llm_usage_store.month_cost("2026-01") == pytest.approx(1.0)
+    assert llm_usage_store.month_cost("2026-02") == pytest.approx(2.0)
+    assert [
+        item["scene"] for item in llm_usage_store.list_usage(month="2026-02")
+    ] == ["qa"]
+    summary = llm_usage_store.month_summary("2026-02")
+    assert summary["total_calls"] == 1
+    assert summary["total_cost"] == pytest.approx(2.0)
 
 
 @pg_only

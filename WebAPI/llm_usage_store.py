@@ -56,15 +56,17 @@ _DDL = (
 
 
 def _get_pg_conn():
-    """获取 PG 连接；未配置/不可达返回 ``None``（静默降级，仅首次告警）。"""
+    """获取 PG 连接；未配置/不可达/DSN 非法返回 ``None``（静默降级，仅首次告警）。"""
     global _pg_down
     if not PG_DSN:
         return None
     try:
         conn = psycopg2.connect(PG_DSN, connect_timeout=2)
-    except psycopg2.OperationalError as e:
+    except psycopg2.Error as e:
+        # 包含 OperationalError（不可达）与 ProgrammingError（DSN 非法）等，
+        # 一律静默降级，避免用量读接口因配置错误 500。
         if not _pg_down:
-            log.warning("PG 不可达，LLM 用量记录降级: %s", e)
+            log.warning("PG 不可达/配置非法，LLM 用量记录降级: %s", e)
             _pg_down = True
         return None
     if _pg_down:
@@ -122,8 +124,12 @@ def current_month() -> str:
     return datetime.now().strftime("%Y-%m")
 
 
-def _month_bounds(month: str = "") -> tuple[str, str, str]:
-    """归一化月份并返回 ``(YYYY-MM, 月初, 次月初)``；非法/空回退当前月。"""
+def _month_bounds(month: str = "") -> tuple[str, datetime, datetime]:
+    """归一化月份并返回 ``(YYYY-MM, 月初, 次月初)``；非法/空回退当前月。
+
+    起止为**应用本地时区**的 aware datetime，直接作为 timestamptz 参数传入 SQL，
+    避免把裸日期字符串交给 PG 按会话时区解释导致的预算窗口偏移。
+    """
     text = str(month or "").strip()
     try:
         parsed = datetime.strptime(text, "%Y-%m") if text else None
@@ -135,11 +141,12 @@ def _month_bounds(month: str = "") -> tuple[str, str, str]:
     else:
         year, mon = parsed.year, parsed.month
     key = f"{year:04d}-{mon:02d}"
-    start = f"{key}-01"
+    tz = datetime.now().astimezone().tzinfo
+    start = datetime(year, mon, 1, tzinfo=tz)
     if mon == 12:
-        end = f"{year + 1:04d}-01-01"
+        end = datetime(year + 1, 1, 1, tzinfo=tz)
     else:
-        end = f"{year:04d}-{mon + 1:02d}-01"
+        end = datetime(year, mon + 1, 1, tzinfo=tz)
     return key, start, end
 
 
@@ -235,8 +242,8 @@ def list_usage(
     sql = f"""
         SELECT {_COLUMNS}
         FROM llm_usage
-        WHERE created_at >= %s::timestamptz
-          AND created_at <  %s::timestamptz
+        WHERE created_at >= %s
+          AND created_at <  %s
     """
     params: list[Any] = [start, end]
     scene_text = str(scene or "").strip()
@@ -292,8 +299,8 @@ def month_summary(month: str = "") -> dict[str, Any]:
                 SELECT scene, provider, model,
                        prompt_tokens, completion_tokens, cost
                 FROM llm_usage
-                WHERE created_at >= %s::timestamptz
-                  AND created_at <  %s::timestamptz
+                WHERE created_at >= %s
+                  AND created_at <  %s
                 """,
                 (start, end),
             )
@@ -346,8 +353,8 @@ def month_cost(month: str = "") -> float:
                 """
                 SELECT COALESCE(SUM(cost), 0)
                 FROM llm_usage
-                WHERE created_at >= %s::timestamptz
-                  AND created_at <  %s::timestamptz
+                WHERE created_at >= %s
+                  AND created_at <  %s
                 """,
                 (start, end),
             )

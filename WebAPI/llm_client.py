@@ -87,13 +87,21 @@ def _post(cfg: dict[str, Any], payload: dict[str, Any], timeout: float, stream: 
     return resp
 
 
+def _as_int(value: Any) -> Optional[int]:
+    """尽量把 usage 数值转 int；不可转（含 NaN/inf）返回 None。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _usage_dict(raw: Any) -> dict[str, Optional[int]]:
-    """归一化 usage：仅保留 prompt/completion_tokens，缺失记为 None。"""
+    """归一化 usage：仅保留 prompt/completion_tokens（尽量转 int），缺失 None。"""
     if not isinstance(raw, dict):
         return {"prompt_tokens": None, "completion_tokens": None}
     return {
-        "prompt_tokens": raw.get("prompt_tokens"),
-        "completion_tokens": raw.get("completion_tokens"),
+        "prompt_tokens": _as_int(raw.get("prompt_tokens")),
+        "completion_tokens": _as_int(raw.get("completion_tokens")),
     }
 
 
@@ -119,15 +127,16 @@ def _cost_from_usage(usage: dict[str, Optional[int]]) -> Optional[float]:
     )
 
 
-def _ensure_budget() -> None:
-    """预算闸门：已用尽则拒绝发请求（探测失败时放行）。"""
+def _budget_blocked() -> bool:
+    """预算是否已用尽；探测失败放行（计量不影响可用性）。
+
+    测试连接（``scene="test"``）不设闸门：预算用尽时管理员仍需能验证供应商。
+    """
     try:
-        exceeded = llm_usage_store.budget_exceeded()
+        return llm_usage_store.budget_exceeded()
     except Exception as e:  # noqa: BLE001 - 计量不影响可用性
         log.warning("LLM 预算探测异常（放行）: %s", e)
-        exceeded = False
-    if exceeded:
-        raise LLMError("LLM 月度预算已用尽")
+        return False
 
 
 def _record_usage(
@@ -135,10 +144,17 @@ def _record_usage(
     cfg: dict[str, Any],
     usage: dict[str, Optional[int]],
     started: float,
+    blocked: bool = False,
 ) -> None:
-    """在调用结束（含失败）时落一条用量；任何异常都不得影响主流程。"""
+    """在调用结束（含失败/预算拦截）时落一条用量；任何异常都不得影响主流程。"""
     try:
-        latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        latency_ms = 0 if blocked else max(0, int((time.monotonic() - started) * 1000))
+        try:
+            cost = _cost_from_usage(usage)
+        except Exception as e:  # noqa: BLE001 - 成本算不出时整条按未知记录
+            log.warning("LLM 成本计算失败（按未知记录）: %s", e)
+            usage = _empty_usage()
+            cost = None
         llm_usage_store.record(
             scene=scene,
             provider=_provider_name(cfg),
@@ -146,7 +162,7 @@ def _record_usage(
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
             latency_ms=latency_ms,
-            cost=_cost_from_usage(usage),
+            cost=cost,
         )
     except Exception as e:  # noqa: BLE001 - 计量失败静默
         log.warning("LLM 用量记录失败（忽略）: %s", e)
@@ -184,7 +200,6 @@ def chat(
     ``scene`` 仅用于用量归因（默认 None，保持旧调用兼容）。
     """
     cfg = _require_config(config)
-    _ensure_budget()
     payload: dict[str, Any] = {
         "model": cfg["model"],
         "messages": messages,
@@ -196,7 +211,10 @@ def chat(
         payload["tool_choice"] = tool_choice
     started = time.monotonic()
     usage = _empty_usage()
+    blocked = scene != "test" and _budget_blocked()
     try:
+        if blocked:
+            raise LLMError("LLM 月度预算已用尽")
         resp = _post(cfg, payload, timeout, stream=False)
         try:
             data = resp.json()
@@ -214,7 +232,7 @@ def chat(
         finally:
             resp.close()
     finally:
-        _record_usage(scene, cfg, usage, started)
+        _record_usage(scene, cfg, usage, started, blocked=blocked)
 
 
 def chat_stream(
@@ -236,7 +254,6 @@ def chat_stream(
     缺失时 {"prompt_tokens": None, "completion_tokens": None}。
     """
     cfg = _require_config(config)
-    _ensure_budget()
     payload: dict[str, Any] = {
         "model": cfg["model"],
         "messages": messages,
@@ -248,10 +265,13 @@ def chat_stream(
         payload["tool_choice"] = tool_choice
 
     started = time.monotonic()
+    blocked = scene != "test" and _budget_blocked()
     tool_calls: dict[int, dict[str, str]] = {}
     finish_reason = ""
     usage_raw: Any = None
     try:
+        if blocked:
+            raise LLMError("LLM 月度预算已用尽")
         resp = _post(cfg, payload, timeout, stream=True)
         try:
             for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
@@ -306,7 +326,7 @@ def chat_stream(
             "usage": _usage_dict(usage_raw),
         }
     finally:
-        _record_usage(scene, cfg, _usage_dict(usage_raw), started)
+        _record_usage(scene, cfg, _usage_dict(usage_raw), started, blocked=blocked)
 
 
 def complete(
@@ -318,7 +338,6 @@ def complete(
 ) -> str:
     """非流式补全，返回完整回答文本。``scene`` 仅用于用量归因。"""
     cfg = _require_config(config)
-    _ensure_budget()
     payload = {
         "model": cfg["model"],
         "messages": _messages(system, prompt),
@@ -326,7 +345,10 @@ def complete(
     }
     started = time.monotonic()
     usage = _empty_usage()
+    blocked = scene != "test" and _budget_blocked()
     try:
+        if blocked:
+            raise LLMError("LLM 月度预算已用尽")
         resp = _post(cfg, payload, timeout, stream=False)
         try:
             data = resp.json()
@@ -337,7 +359,7 @@ def complete(
         finally:
             resp.close()
     finally:
-        _record_usage(scene, cfg, usage, started)
+        _record_usage(scene, cfg, usage, started, blocked=blocked)
 
 
 def complete_stream(
@@ -353,15 +375,17 @@ def complete_stream(
     否则记为 tokens=None。
     """
     cfg = _require_config(config)
-    _ensure_budget()
     payload = {
         "model": cfg["model"],
         "messages": _messages(system, prompt),
         "stream": True,
     }
     started = time.monotonic()
+    blocked = scene != "test" and _budget_blocked()
     usage_raw: Any = None
     try:
+        if blocked:
+            raise LLMError("LLM 月度预算已用尽")
         resp = _post(cfg, payload, timeout, stream=True)
         try:
             # chunk_size=1：小增量不被 512 默认缓冲卡住（close-delimited 响应下 read(amt)
@@ -392,4 +416,4 @@ def complete_stream(
         finally:
             resp.close()
     finally:
-        _record_usage(scene, cfg, _usage_dict(usage_raw), started)
+        _record_usage(scene, cfg, _usage_dict(usage_raw), started, blocked=blocked)

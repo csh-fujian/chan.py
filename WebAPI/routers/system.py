@@ -6,6 +6,8 @@ System 路由 — 权限管理 API（用户/角色/权限，design D2）+ LLM �
 数据源为 B 套 RBAC（system_store）；LLM 供应商接口保持现状（require_manage）。
 """
 
+import asyncio
+import re
 from datetime import datetime
 from typing import Literal, Optional
 
@@ -42,6 +44,9 @@ from ..system_store import (
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
+# 月份参数必须严格为 YYYY-MM（拒绝 2026-1 这类宽松写法；再校验月份取值）。
+_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
+
 
 def _check_date_param(value: str, name: str) -> str:
     """日期查询参数校验（YYYY-MM-DD），非法 → 422。"""
@@ -55,9 +60,11 @@ def _check_date_param(value: str, name: str) -> str:
 
 
 def _check_month_param(value: str) -> str:
-    """月份查询参数校验（YYYY-MM），空串表示当前月；非法 → 422。"""
+    """月份查询参数校验（严格 YYYY-MM），空串表示当前月；非法 → 422。"""
     if not value:
         return value
+    if not _MONTH_PATTERN.match(value):
+        raise HTTPException(status_code=422, detail="month 需为 YYYY-MM 格式")
     try:
         datetime.strptime(value, "%Y-%m")
     except ValueError:
@@ -148,11 +155,12 @@ async def llm_usage(
     current_user: dict = Depends(require_manage),
 ):
     """LLM 用量明细 + 月度汇总（month 缺省当前本地月，scene 可选过滤）。"""
-    month = _check_month_param(month)
-    return {
-        "items": list_usage(month=month, scene=scene, limit=limit),
-        "summary": month_summary(month),
-    }
+    month = _check_month_param(month) or current_month()
+    items, summary = await asyncio.gather(
+        asyncio.to_thread(list_usage, month=month, scene=scene, limit=limit),
+        asyncio.to_thread(month_summary, month),
+    )
+    return {"month": month, "items": items, "summary": summary}
 
 
 @router.get("/llm/usage/summary")
@@ -160,14 +168,16 @@ async def llm_usage_summary(
     month: str = Query(""), current_user: dict = Depends(require_manage)
 ):
     """LLM 月度汇总：总成本/总次数 + 按场景、按模型分组。"""
-    return month_summary(_check_month_param(month))
+    month = _check_month_param(month) or current_month()
+    summary = await asyncio.to_thread(month_summary, month)
+    return {"month": month, **summary}
 
 
 @router.get("/llm/budget")
 async def llm_budget(current_user: dict = Depends(require_manage)):
     """当月成本与预算（budget<=0 表示未配置/不限，exceeded 恒为 False）。"""
     month = current_month()
-    cost = month_cost(month)
+    cost = await asyncio.to_thread(month_cost, month)
     budget = get_llm_usage_config()["monthly_budget"]
     return {
         "month": month,
