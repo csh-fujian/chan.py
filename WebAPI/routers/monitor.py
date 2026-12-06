@@ -3,6 +3,7 @@
 Monitor 路由 — 交易监控 API。
 """
 
+import asyncio
 import re
 from datetime import datetime
 
@@ -11,6 +12,8 @@ from fastapi import APIRouter, HTTPException, Query
 from ..llm_client import LLMError, complete
 from ..llm_prompts import ATTRIBUTION_SYSTEM_PROMPT, build_attribution_prompt
 from ..llm_store import resolve_llm_config
+from ..news import news_store
+from ..news.context import normalize_code
 from ..monitor_store import (
     create_group,
     create_monitor,
@@ -273,7 +276,20 @@ async def monitor_analyze(monitor_id: int):
     if llm_cfg is None:
         raise HTTPException(status_code=400, detail="LLM 未配置")
 
-    prompt = build_attribution_prompt(monitor)
+    # 近期新闻仅作归因解释证据；读取失败静默降级为空（不影响归因主流程）。
+    news: list[dict] = []
+    code = normalize_code(monitor.get("code") or "")
+    if code:
+        try:
+            grouped = await asyncio.to_thread(
+                news_store.latest_for_codes, [code], 5
+            )
+            if isinstance(grouped, dict):
+                news = list(grouped.get(code) or [])
+        except Exception:
+            news = []
+
+    prompt = build_attribution_prompt(monitor, news=news)
     try:
         text = complete(
             ATTRIBUTION_SYSTEM_PROMPT,

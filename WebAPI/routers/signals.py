@@ -19,6 +19,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..auth import require_perm
 from ..config import PG_DSN
+from ..news import news_store
+from ..news.context import normalize_code
 from ..signals import signal_store
 
 router = APIRouter(prefix="/api/signals", tags=["signals"])
@@ -48,6 +50,20 @@ async def _with_outcomes(events: list[dict]) -> list[dict]:
         {**event, "outcomes": list(grouped.get(event["id"]) or [])}
         for event in events
     ]
+
+
+def _news_for_event(event: dict) -> list[dict]:
+    """事件代码最近的新闻（最多 5 条）；代码非法/存储失败返回空列表。"""
+    code = normalize_code(event.get("code") or "")
+    if not code:
+        return []
+    try:
+        grouped = news_store.latest_for_codes([code], 5)
+    except Exception:
+        return []
+    if not isinstance(grouped, dict):
+        return []
+    return list(grouped.get(code) or [])[:5]
 
 
 @router.get("")
@@ -110,6 +126,7 @@ async def get_signal(event_id: int, user: dict = Depends(_READ)):
     event["outcomes"] = await asyncio.to_thread(
         signal_store.list_outcomes, event_id
     )
+    event["news"] = await asyncio.to_thread(_news_for_event, event)
     return event
 
 

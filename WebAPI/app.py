@@ -21,6 +21,7 @@ from .routers import (
     chan_config,
     data,
     monitor,
+    news,
     notify,
     pattern,
     performance,
@@ -377,6 +378,7 @@ app.include_router(watchlist.router)
 app.include_router(data.router)
 app.include_router(bsp.router)
 app.include_router(monitor.router)
+app.include_router(news.router)
 app.include_router(strategy.router)
 app.include_router(performance.router)
 app.include_router(screener.router)

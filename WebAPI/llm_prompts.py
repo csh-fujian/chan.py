@@ -8,6 +8,8 @@ LLM 系统提示词常量 — design.md D8.3 默认系统提示词（v1 定稿 2
 build_attribution_prompt，供 POST /monitor/{id}/analyze 组装归因 prompt。
 """
 
+from datetime import datetime
+
 DEFAULT_SYSTEM_PROMPT = """# Role: 缠论量化拓扑专家与资深全栈算法架构师
 
 ## 1. 核心定位与能力边界
@@ -97,8 +99,44 @@ ATTRIBUTION_SYSTEM_PROMPT = """# Role: 缠论交易归因分析专家
 """
 
 
-def build_attribution_prompt(monitor: dict) -> str:
-    """组装归因 prompt：标的信息 + 交易结果（monitor 为 monitor_store.get_monitor 结果）。"""
+def _format_news_day(value) -> str:
+    """新闻发布时间（毫秒 epoch / datetime / ISO）→ ``YYYY-MM-DD``。"""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(float(value) / 1000.0).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            return ""
+    text = str(value or "").strip()
+    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+        return text[:10]
+    return ""
+
+
+def _news_lines(news) -> list[str]:
+    """把新闻项渲染为 ``- YYYY-MM-DD 标题（来源）`` 行（最多 5 条）。"""
+    lines: list[str] = []
+    for item in (news or [])[:5]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        day = _format_news_day(item.get("published_at"))
+        source = str(item.get("source") or "").strip()
+        prefix = f"{day} " if day else ""
+        suffix = f"（{source}）" if source else ""
+        lines.append(f"- {prefix}{title}{suffix}")
+    return lines
+
+
+def build_attribution_prompt(monitor: dict, news=None) -> str:
+    """组装归因 prompt：标的信息 + 交易结果（monitor 为 monitor_store.get_monitor 结果）。
+
+    ``news`` 非空时在末尾追加「近期公告与新闻」，明确标注仅作解释证据、不改变
+    结构判断；不传/空列表时输出与旧版逐字一致。
+    """
     lines = [
         "请对以下监控完成的交易标的做归因分析：",
         f"- 标的代码：{monitor.get('code', '')}",
@@ -112,4 +150,11 @@ def build_attribution_prompt(monitor: dict) -> str:
         "",
         "注意：最终盈利低于 5%，请按输出协议给出归因结论。",
     ]
+    evidence = _news_lines(news)
+    if evidence:
+        lines += [
+            "",
+            "近期公告与新闻（仅作解释证据，不改变结构判断）：",
+            *evidence,
+        ]
     return "\n".join(lines)

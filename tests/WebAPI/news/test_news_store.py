@@ -69,7 +69,8 @@ def test_upsert_sanitizes_nan_in_raw(pg_conn, monkeypatch):
     assert row["summary"] is None
 
 
-def test_upsert_skips_rows_without_code_or_title(pg_conn, monkeypatch):
+def test_upsert_skips_rows_without_title_but_keeps_global(pg_conn, monkeypatch):
+    """全局来源（RSS）允许 code 为空；无标题行始终跳过。"""
     use_pg(monkeypatch, news_store, pg_conn)
 
     assert (
@@ -80,9 +81,9 @@ def test_upsert_skips_rows_without_code_or_title(pg_conn, monkeypatch):
                 _item(code="sz.000003"),
             ]
         )
-        == 1
+        == 2
     )
-    assert [r["code"] for r in news_store.list_news()] == ["sz.000003"]
+    assert sorted(r["code"] for r in news_store.list_news()) == ["", "sz.000003"]
 
 
 def test_upsert_dedups_within_batch(pg_conn, monkeypatch):

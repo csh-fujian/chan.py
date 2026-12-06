@@ -198,7 +198,11 @@ def _row_to_item(row) -> dict:
 
 
 def upsert_items(items: list[dict]) -> int:
-    """批量写入新闻；``content_hash`` 冲突时跳过，返回实际插入条数。"""
+    """批量写入新闻；``content_hash`` 冲突时跳过，返回实际插入条数。
+
+    只要求 ``title`` 非空：RSS 等全局来源没有股票代码，``code`` 允许为空串
+    （不会出现在按代码查询的 ``latest_for_codes`` 结果中）。
+    """
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -212,7 +216,7 @@ def upsert_items(items: list[dict]) -> int:
         code = _text(item.get("code"))
         title = _text(item.get("title"))
         url = _text(item.get("url"))
-        if not code or not title:
+        if not title:
             continue
         hash_value = _text(item.get("content_hash")) or content_hash(
             source, code, title, url
