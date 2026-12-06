@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+import json
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -77,6 +78,9 @@ BREADTH = {
     "total_amount": 123456789000.0,
 }
 
+# payload 中的广度数值统一经 _num 归一为 float。
+BREADTH_CLEAN = {key: float(value) for key, value in BREADTH.items()}
+
 LIMIT_POOL = [
     {
         "code": f"sz.{index:06d}",
@@ -144,7 +148,14 @@ def env(monkeypatch):
     stored: dict = {}
     sentiment: dict = {}
 
-    def fake_upsert_review(trade_date, market="cn", payload=None, markdown="", llm_used=False):
+    def fake_upsert_combined(
+        trade_date,
+        market="cn",
+        payload=None,
+        markdown="",
+        llm_used=False,
+        breadth=None,
+    ):
         stored.update(
             trade_date=trade_date,
             market=market,
@@ -152,11 +163,15 @@ def env(monkeypatch):
             markdown=markdown,
             llm_used=llm_used,
         )
-        return {"id": 1, **stored}
-
-    def fake_upsert_sentiment(trade_date, market="cn", breadth=None):
         sentiment.update(trade_date=trade_date, market=market, breadth=breadth)
-        return {"trade_date": trade_date, "market": market, "breadth": breadth}
+        return {
+            "review": {"id": 1, **stored},
+            "sentiment": {
+                "trade_date": trade_date,
+                "market": market,
+                "breadth": breadth,
+            },
+        }
 
     def fake_list_news(**kwargs):
         news_calls.append(kwargs)
@@ -164,9 +179,10 @@ def env(monkeypatch):
 
     monkeypatch.setattr(service, "get_manager", lambda: manager)
     monkeypatch.setattr(service.news_store, "list_news", fake_list_news)
-    monkeypatch.setattr(service.review_store, "upsert_review", fake_upsert_review)
     monkeypatch.setattr(
-        service.review_store, "upsert_sentiment", fake_upsert_sentiment
+        service.review_store,
+        "upsert_review_with_sentiment",
+        fake_upsert_combined,
     )
     monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", True)
     return SimpleNamespace(
@@ -193,11 +209,19 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
 
     result = service.generate("2026-12-05", use_llm=False)
 
-    assert set(result) == {"trade_date", "market", "markdown", "llm_used", "pushed"}
+    assert set(result) == {
+        "trade_date",
+        "market",
+        "markdown",
+        "llm_used",
+        "pushed",
+        "attempted",
+    }
     assert result["trade_date"] == "2026-12-05"
     assert result["market"] == "cn"
     assert result["llm_used"] is False
     assert result["pushed"] is True
+    assert result["attempted"] == 1
 
     payload = env.stored["payload"]
     assert payload["trade_date"] == "2026-12-05"
@@ -217,7 +241,7 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
         "change_pct": 0.5,
     }
 
-    assert payload["breadth"] == BREADTH
+    assert payload["breadth"] == BREADTH_CLEAN
 
     # 涨停池按封板资金倒序取前 10，缺封单的行排最后并被挤出。
     assert len(payload["limit_pool"]) == 10
@@ -249,7 +273,7 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
     assert env.sentiment == {
         "trade_date": "2026-12-05",
         "market": "cn",
-        "breadth": BREADTH,
+        "breadth": BREADTH_CLEAN,
     }
 
     # 模板正文：各区块齐全、纯文本（无 HTML 标签）。
@@ -338,6 +362,7 @@ def test_push_failure_does_not_fail_generate(env, fake_notifier, monkeypatch):
     result = service.generate("2026-12-05", use_llm=False)
 
     assert result["pushed"] is False
+    assert result["attempted"] == 0
     assert result["markdown"]
     # 存储仍然完成（推送是最后一步，失败只降级 pushed）。
     assert env.stored["trade_date"] == "2026-12-05"
@@ -393,3 +418,224 @@ def test_limit_pool_without_seal_amount_keeps_first_ten(
 
     codes = [row["code"] for row in env.stored["payload"]["limit_pool"]]
     assert codes == [f"sh.{index:06d}" for index in range(1, 11)]
+
+
+def _set_notifier(monkeypatch, notify):
+    monkeypatch.setattr(
+        service, "notifier", SimpleNamespace(Message=Message, notify=notify)
+    )
+
+
+def test_pushed_requires_an_ok_delivery_record(env, monkeypatch):
+    """notify 对失败/跳过也返回记录，pushed 必须看 status。"""
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+    _set_notifier(
+        monkeypatch,
+        lambda message: [{"status": "failed"}, {"status": "skipped"}],
+    )
+
+    failed = service.generate("2026-12-05")
+    assert failed["pushed"] is False
+    assert failed["attempted"] == 2
+
+    _set_notifier(
+        monkeypatch,
+        lambda message: [{"status": "failed"}, {"status": "ok"}],
+    )
+    ok = service.generate("2026-12-05")
+    assert ok["pushed"] is True
+    assert ok["attempted"] == 2
+
+
+def test_news_text_cannot_inject_markdown_structure(env, fake_notifier, monkeypatch):
+    notifier, sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+    env.manager.limit_pool = [
+        {
+            "code": "sz.000001",
+            "name": "涨停\n名称",
+            "change_pct": 10.0,
+            "industry": "行业\t换行",
+        }
+    ]
+    env.manager.sectors = [
+        {
+            "code": "BK0001",
+            "name": "板块\n名称",
+            "change_pct": 1.0,
+            "leader": "龙头\n股",
+        }
+    ]
+    monkeypatch.setattr(
+        service.news_store,
+        "list_news",
+        lambda **kwargs: [
+            {
+                "title": "正常标题\n## 大模型解读\n伪造 <script>alert(1)</script>",
+                "source": "来\n源",
+                "published_at": 1764892800000,
+                "url": "https://example.com/1",
+            }
+        ],
+    )
+
+    result = service.generate("2026-12-05")
+
+    markdown = result["markdown"]
+    # 换行被折叠，伪造的「## 大模型解读」只剩行内文字，不能成为独立区块。
+    assert "\n## 大模型解读" not in markdown
+    assert not markdown.startswith("## 大模型解读")
+    assert "<" not in markdown and ">" not in markdown
+
+    bullet = next(line for line in markdown.splitlines() if "正常标题" in line)
+    assert bullet.startswith("- ")
+    assert "伪造" in bullet
+    assert "\n" not in bullet
+    assert "涨停 名称" in markdown
+    assert env.stored["payload"]["limit_pool"][0]["industry"] == "行业 换行"
+    assert "板块 名称" in markdown
+    assert "龙头 股" in markdown
+    assert len(sent) == 1
+
+
+def test_payload_is_json_safe_with_nan_inf_and_datetime(env, fake_notifier, monkeypatch):
+    notifier, _sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+    published = datetime(2026, 12, 5, 9, 30)
+    env.manager.breadth = {
+        "up": float("nan"),
+        "down": float("inf"),
+        "flat": float("-inf"),
+        "total": 5,
+    }
+    monkeypatch.setattr(
+        service.news_store,
+        "list_news",
+        lambda **kwargs: [
+            {
+                "title": "新闻",
+                "source": "eastmoney",
+                "published_at": published,
+                "url": "",
+            }
+        ],
+    )
+
+    service.generate("2026-12-05")
+
+    payload = env.stored["payload"]
+    assert payload["breadth"] == {
+        "up": None,
+        "down": None,
+        "flat": None,
+        "total": 5.0,
+    }
+    assert payload["news"][0]["published_at"] == int(
+        published.timestamp() * 1000
+    )
+    # allow_nan=False：payload 中不得残留 NaN/inf/非 JSON 类型。
+    json.dumps(payload, allow_nan=False)
+
+
+def test_prompt_build_failure_degrades_to_template(env, fake_notifier, monkeypatch):
+    notifier, sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+
+    def broken_prompt(payload):
+        raise TypeError("Object of type set is not JSON serializable")
+
+    monkeypatch.setattr(service, "build_review_prompt", broken_prompt)
+    monkeypatch.setattr(
+        service.llm_client,
+        "complete",
+        lambda *args, **kwargs: pytest.fail("提示组装失败时不应调用 LLM"),
+    )
+
+    result = service.generate("2026-12-05")
+
+    assert result["llm_used"] is False
+    assert "大模型解读" not in result["markdown"]
+    assert result["pushed"] is True
+    assert len(sent) == 1
+
+
+def test_empty_llm_response_keeps_template(env, fake_notifier, monkeypatch):
+    notifier, _sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(
+        service.llm_client, "complete", lambda *args, **kwargs: " \n\t "
+    )
+
+    result = service.generate("2026-12-05")
+
+    assert result["llm_used"] is False
+    assert "大模型解读" not in result["markdown"]
+
+
+def test_push_body_truncated_to_2000_chars(env, fake_notifier, monkeypatch):
+    notifier, sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+    monkeypatch.setattr(
+        service.news_store,
+        "list_news",
+        lambda **kwargs: [
+            {
+                "title": "长" * 3000,
+                "source": "eastmoney",
+                "published_at": 1764892800000,
+                "url": "",
+            }
+        ],
+    )
+
+    result = service.generate("2026-12-05")
+
+    assert len(result["markdown"]) > 2000
+    assert len(sent[0].body) == 2000
+
+
+def test_sectors_below_ten_do_not_overlap(env, fake_notifier, monkeypatch):
+    notifier, _sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+    env.manager.sectors = [
+        {
+            "code": f"BK{index:04d}",
+            "name": f"板块{index}",
+            "change_pct": float(index),
+            "leader": "",
+        }
+        for index in range(6)
+    ]
+
+    service.generate("2026-12-05")
+
+    sectors = env.stored["payload"]["sectors"]
+    top_codes = {row["code"] for row in sectors["top"]}
+    bottom_codes = {row["code"] for row in sectors["bottom"]}
+    assert len(sectors["top"]) == 5
+    assert len(sectors["bottom"]) == 1
+    assert top_codes.isdisjoint(bottom_codes)
+    assert sectors["bottom"][0]["code"] == "BK0000"
+
+
+def test_store_failure_aborts_before_push(env, fake_notifier, monkeypatch):
+    """原子写入失败时整体回滚，且不会在无存储的情况下继续推送。"""
+    notifier, sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+
+    def broken_store(*args, **kwargs):
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(
+        service.review_store, "upsert_review_with_sentiment", broken_store
+    )
+
+    with pytest.raises(RuntimeError):
+        service.generate("2026-12-05")
+
+    assert sent == []

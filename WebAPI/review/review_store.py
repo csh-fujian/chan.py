@@ -165,6 +165,55 @@ def _row_to_sentiment(row) -> dict:
 
 # ---- 复盘 ----
 
+def _upsert_review_row(
+    cur,
+    day: str,
+    market: str,
+    payload: Any,
+    markdown: str,
+    llm_used: bool,
+):
+    """在给定游标上写（或覆盖）复盘行，返回 RETURNING 行。"""
+    cur.execute(
+        f"""
+        INSERT INTO market_review
+            (trade_date, market, payload, markdown, llm_used)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (trade_date, market) DO UPDATE
+           SET payload    = EXCLUDED.payload,
+               markdown   = EXCLUDED.markdown,
+               llm_used   = EXCLUDED.llm_used,
+               created_at = NOW()
+        RETURNING {_REVIEW_COLS}
+        """,
+        (
+            day,
+            market,
+            Json(_json_value(payload, {})),
+            str(markdown or ""),
+            bool(llm_used),
+        ),
+    )
+    return cur.fetchone()
+
+
+def _upsert_sentiment_row(cur, day: str, market: str, breadth: Any):
+    """在给定游标上写（或覆盖）情绪快照行，返回 RETURNING 行。"""
+    cur.execute(
+        f"""
+        INSERT INTO market_sentiment_snapshot
+            (trade_date, market, breadth)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (trade_date, market) DO UPDATE
+           SET breadth    = EXCLUDED.breadth,
+               updated_at = NOW()
+        RETURNING {_SENTIMENT_COLS}
+        """,
+        (day, market, Json(_json_value(breadth, {}))),
+    )
+    return cur.fetchone()
+
+
 def upsert_review(
     trade_date,
     market: str = "cn",
@@ -184,27 +233,9 @@ def upsert_review(
 
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                INSERT INTO market_review
-                    (trade_date, market, payload, markdown, llm_used)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (trade_date, market) DO UPDATE
-                   SET payload    = EXCLUDED.payload,
-                       markdown   = EXCLUDED.markdown,
-                       llm_used   = EXCLUDED.llm_used,
-                       created_at = NOW()
-                RETURNING {_REVIEW_COLS}
-                """,
-                (
-                    day,
-                    str(market or "cn"),
-                    Json(_json_value(payload, {})),
-                    str(markdown or ""),
-                    bool(llm_used),
-                ),
+            row = _upsert_review_row(
+                cur, day, str(market or "cn"), payload, markdown, llm_used
             )
-            row = cur.fetchone()
         conn.commit()
         return _row_to_review(row)
     except Exception:
@@ -212,6 +243,49 @@ def upsert_review(
         raise
     finally:
         conn.close()
+
+
+def upsert_review_with_sentiment(
+    trade_date,
+    market: str = "cn",
+    payload: Any = None,
+    markdown: str = "",
+    llm_used: bool = False,
+    breadth: Any = None,
+) -> dict:
+    """同一事务写入复盘与情绪快照（全成/全败）。
+
+    返回 ``{"review": ..., "sentiment": ...}``；PG 不可用抛
+    ``StoreUnavailable``。中途任一写入失败整体回滚，避免只落复盘没有广度
+    （或反之）的半写状态。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("复盘存储不可用")
+
+    day = _date_text(trade_date)
+    if not day:
+        raise ValueError("trade_date 不能为空")
+    market = str(market or "cn")
+
+    try:
+        with conn.cursor() as cur:
+            review_row = _upsert_review_row(
+                cur, day, market, payload, markdown, llm_used
+            )
+            sentiment_row = _upsert_sentiment_row(cur, day, market, breadth)
+        conn.commit()
+        return {
+            "review": _row_to_review(review_row),
+            "sentiment": _row_to_sentiment(sentiment_row),
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
 
 
 def get_review(trade_date, market: str = "cn") -> dict | None:
@@ -309,19 +383,9 @@ def upsert_sentiment(
 
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                INSERT INTO market_sentiment_snapshot
-                    (trade_date, market, breadth)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (trade_date, market) DO UPDATE
-                   SET breadth    = EXCLUDED.breadth,
-                       updated_at = NOW()
-                RETURNING {_SENTIMENT_COLS}
-                """,
-                (day, str(market or "cn"), Json(_json_value(breadth, {}))),
+            row = _upsert_sentiment_row(
+                cur, day, str(market or "cn"), breadth
             )
-            row = cur.fetchone()
         conn.commit()
         return _row_to_sentiment(row)
     except Exception:
@@ -364,5 +428,6 @@ __all__ = [
     "is_available",
     "list_reviews",
     "upsert_review",
+    "upsert_review_with_sentiment",
     "upsert_sentiment",
 ]

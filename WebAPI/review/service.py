@@ -7,7 +7,7 @@
 2. 组装 ``payload``，先渲染纯文本模板 ``markdown``（不含 HTML）；
 3. ``REVIEW_LLM_ENABLED`` 且 ``use_llm is not False`` 时调用 LLM 追加摘要；
    LLM 未配置/失败/预算不足一律保留模板并 ``llm_used=False``；
-4. ``upsert_review`` + ``upsert_sentiment`` 落库；
+4. ``upsert_review_with_sentiment`` 在**同一事务**写复盘与广度快照；
 5. 推送 ``review.daily``（正文截断 2000 字符），推送失败只降级 ``pushed``。
 
 复盘仅解释数据，不回写结构/信号/形态；数据源门面契约是不抛异常，这里仍逐项
@@ -66,6 +66,37 @@ def _num(value) -> float | None:
     return number
 
 
+def _text(value) -> str:
+    """外部文本归一：折叠所有空白（含换行），避免注入 markdown 结构。"""
+    return " ".join(str(value or "").split())
+
+
+def _ms(value) -> int | None:
+    """发布时间归一为毫秒 epoch（datetime/date/数字），其它返回 ``None``。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, datetime):
+        return int(value.timestamp() * 1000)
+    if isinstance(value, date):
+        return int(
+            datetime(value.year, value.month, value.day).timestamp() * 1000
+        )
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clean_breadth(value) -> dict:
+    """广度指标只保留数值（NaN/inf→None），保证 payload 可 JSON 序列化。"""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(key): _num(item)
+        for key, item in value.items()
+    }
+
+
 def _safe(fn, default, label: str):
     """门面调用兜底：异常只记日志并返回默认值。"""
     try:
@@ -84,7 +115,7 @@ def _pick_indices(rows) -> list[dict]:
         for index, row in enumerate(valid):
             if index in used:
                 continue
-            name = str(row.get("name") or "").strip()
+            name = _text(row.get("name"))
             if keyword in name:
                 picked.append(
                     {
@@ -112,13 +143,13 @@ def _pick_limit_pool(rows) -> list[dict]:
         )
     return [
         {
-            "code": str(row.get("code") or ""),
-            "name": str(row.get("name") or ""),
+            "code": _text(row.get("code")),
+            "name": _text(row.get("name")),
             "price": _num(row.get("price")),
             "change_pct": _num(row.get("change_pct")),
             "seal_amount": _num(row.get("seal_amount")),
             "streak": _num(row.get("streak")),
-            "industry": str(row.get("industry") or ""),
+            "industry": _text(row.get("industry")),
         }
         for row in valid[:LIMIT_POOL_SIZE]
     ]
@@ -126,15 +157,15 @@ def _pick_limit_pool(rows) -> list[dict]:
 
 def _sector_row(row: dict) -> dict:
     return {
-        "code": str(row.get("code") or ""),
-        "name": str(row.get("name") or ""),
+        "code": _text(row.get("code")),
+        "name": _text(row.get("name")),
         "change_pct": _num(row.get("change_pct")),
-        "leader": str(row.get("leader") or ""),
+        "leader": _text(row.get("leader")),
     }
 
 
 def _pick_sectors(rows) -> dict:
-    """板块涨幅前 5 / 后 5（忽略无涨跌幅的行）。"""
+    """板块涨幅前 5 / 后 5（忽略无涨跌幅的行；不足 10 个时两侧不重复）。"""
     valid = [
         row
         for row in (rows or [])
@@ -143,11 +174,17 @@ def _pick_sectors(rows) -> dict:
     ordered = sorted(
         valid, key=lambda row: _num(row.get("change_pct")) or 0.0, reverse=True
     )
-    bottom = sorted(valid, key=lambda row: _num(row.get("change_pct")) or 0.0)
-    return {
-        "top": [_sector_row(row) for row in ordered[:SECTOR_SIDE_SIZE]],
-        "bottom": [_sector_row(row) for row in bottom[:SECTOR_SIDE_SIZE]],
-    }
+    top = [_sector_row(row) for row in ordered[:SECTOR_SIDE_SIZE]]
+    top_codes = {row["code"] for row in top if row["code"]}
+    bottom: list[dict] = []
+    for row in sorted(valid, key=lambda row: _num(row.get("change_pct")) or 0.0):
+        picked = _sector_row(row)
+        if picked["code"] and picked["code"] in top_codes:
+            continue
+        bottom.append(picked)
+        if len(bottom) >= SECTOR_SIDE_SIZE:
+            break
+    return {"top": top, "bottom": bottom}
 
 
 def _pick_news(rows) -> list[dict]:
@@ -158,10 +195,10 @@ def _pick_news(rows) -> list[dict]:
             continue
         picked.append(
             {
-                "title": str(row.get("title") or ""),
-                "source": str(row.get("source") or ""),
-                "published_at": row.get("published_at"),
-                "url": str(row.get("url") or ""),
+                "title": _text(row.get("title")),
+                "source": _text(row.get("source")),
+                "published_at": _ms(row.get("published_at")),
+                "url": _text(row.get("url")),
             }
         )
     return picked
@@ -181,6 +218,16 @@ def _fmt_pct(value) -> str:
         return "—"
     sign = "+" if number > 0 else ""
     return f"{sign}{number:.2f}%"
+
+
+def _fmt_count(value) -> str:
+    """家数/数量：整数值去小数，其余按通用格式。"""
+    number = _num(value)
+    if number is None:
+        return "—"
+    if number.is_integer():
+        return str(int(number))
+    return f"{number:g}"
 
 
 def _fmt_yi(value) -> str:
@@ -209,15 +256,15 @@ def _breadth_lines(breadth: dict) -> list[str]:
     return [
         "- 上涨 %s / 下跌 %s / 平盘 %s（上涨占比 %s）"
         % (
-            breadth.get("up", 0),
-            breadth.get("down", 0),
-            breadth.get("flat", 0),
+            _fmt_count(breadth.get("up")),
+            _fmt_count(breadth.get("down")),
+            _fmt_count(breadth.get("flat")),
             _fmt_ratio(breadth.get("up_ratio")),
         ),
         "- 涨停 %s / 跌停 %s，中位涨幅 %s，成交额 %s"
         % (
-            breadth.get("limit_up", 0),
-            breadth.get("limit_down", 0),
+            _fmt_count(breadth.get("limit_up")),
+            _fmt_count(breadth.get("limit_down")),
             _fmt_pct(breadth.get("median_change_pct")),
             _fmt_yi(breadth.get("total_amount")),
         ),
@@ -304,9 +351,9 @@ def _plain_text(value) -> str:
 
 
 def _llm_summary(payload: dict) -> str:
-    """调用 LLM 生成摘要；任何失败返回空串（调用方保留模板）。"""
-    system, prompt = build_review_prompt(payload)
+    """调用 LLM 生成摘要；提示组装或调用失败都返回空串（保留模板）。"""
     try:
+        system, prompt = build_review_prompt(payload)
         text = llm_client.complete(
             system, prompt, timeout=REVIEW_LLM_TIMEOUT_SECONDS
         )
@@ -316,8 +363,12 @@ def _llm_summary(payload: dict) -> str:
     return _plain_text(text)
 
 
-def _push(day: str, market: str, markdown: str) -> bool:
-    """推送 ``review.daily``；失败只记日志并返回 False。"""
+def _push(day: str, market: str, markdown: str) -> tuple[bool, int]:
+    """推送 ``review.daily``，返回 ``(至少一个渠道成功, 投递记录数)``。
+
+    失败只记日志；``notify`` 对失败/跳过也会返回记录，故成功判定必须看
+    记录里的 ``status``，不能只看列表是否为空。
+    """
     try:
         records = notifier.notify(
             notifier.Message(
@@ -329,8 +380,13 @@ def _push(day: str, market: str, markdown: str) -> bool:
         )
     except Exception as e:  # noqa: BLE001 - 推送失败不影响复盘返回
         log.warning("复盘推送失败（忽略）: %s", e)
-        return False
-    return bool(records)
+        return False, 0
+    records = list(records or [])
+    pushed = any(
+        isinstance(record, dict) and record.get("status") == "ok"
+        for record in records
+    )
+    return pushed, len(records)
 
 
 # ---------------------------------------------------------------- 主流程
@@ -356,17 +412,17 @@ def _normalize_date(value) -> str:
 def generate(trade_date=None, market: str = "cn", use_llm=None) -> dict:
     """生成某交易日复盘（模板优先 + 可选 LLM 摘要），落库并推送。
 
-    返回 ``{trade_date, market, markdown, llm_used, pushed}``；推送失败只让
-    ``pushed=False``，不影响其余结果。PG 写入失败会向上抛出（写接口 503）。
+    返回 ``{trade_date, market, markdown, llm_used, pushed, attempted}``；
+    ``pushed`` 表示至少一个通知渠道投递成功（``status == "ok"``），
+    ``attempted`` 为投递记录数。推送失败只影响这两个字段，不影响其余结果。
+    PG 写入失败会向上抛出（写接口 503）。
     """
     day = _normalize_date(trade_date)
     market = str(market or "cn").strip() or "cn"
     manager = get_manager()
 
     indices = _pick_indices(_safe(manager.get_index_quotes, [], "指数行情"))
-    breadth = _safe(manager.get_breadth, {}, "市场广度")
-    if not isinstance(breadth, dict):
-        breadth = {}
+    breadth = _clean_breadth(_safe(manager.get_breadth, {}, "市场广度"))
     limit_pool = _pick_limit_pool(
         _safe(lambda: manager.get_limit_pool(day), [], "涨停池")
     )
@@ -399,16 +455,23 @@ def generate(trade_date=None, market: str = "cn", use_llm=None) -> dict:
             markdown = f"{markdown.rstrip()}\n\n## 大模型解读\n{summary}\n"
             llm_used = True
 
-    review_store.upsert_review(day, market, payload, markdown, llm_used)
-    review_store.upsert_sentiment(day, market, breadth)
+    review_store.upsert_review_with_sentiment(
+        day,
+        market,
+        payload,
+        markdown,
+        llm_used,
+        breadth,
+    )
 
-    pushed = _push(day, market, markdown)
+    pushed, attempted = _push(day, market, markdown)
     return {
         "trade_date": day,
         "market": market,
         "markdown": markdown,
         "llm_used": llm_used,
         "pushed": pushed,
+        "attempted": attempted,
     }
 
 

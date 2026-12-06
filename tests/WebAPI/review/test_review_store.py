@@ -139,3 +139,21 @@ def test_is_available_probes_and_closes(monkeypatch):
 
     assert review_store.is_available() is True
     assert conn.closed is True
+
+
+def test_upsert_review_with_sentiment_writes_both_in_one_transaction(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, review_store, pg_conn)
+
+    result = review_store.upsert_review_with_sentiment(
+        "2026-12-03", "cn", _PAYLOAD, "合并写", True, {"up": 1}
+    )
+
+    assert result["review"]["trade_date"] == "2026-12-03"
+    assert result["review"]["payload"] == _PAYLOAD
+    assert result["review"]["markdown"] == "合并写"
+    assert result["review"]["llm_used"] is True
+    assert result["sentiment"]["breadth"] == {"up": 1}
+    assert review_store.get_review("2026-12-03", "cn") == result["review"]
+    assert review_store.get_sentiment("2026-12-03", "cn") == result["sentiment"]

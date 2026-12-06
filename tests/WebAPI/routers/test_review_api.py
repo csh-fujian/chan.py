@@ -177,3 +177,28 @@ async def test_review_generate_requires_menu_review(client, viewer_header):
     )
 
     assert resp.status_code == 403
+
+
+async def test_review_generate_store_unavailable_returns_503(
+    client, user_header, monkeypatch
+):
+    monkeypatch.setattr(
+        review_router.review_store, "is_available", lambda: True
+    )
+
+    def fake_generate(trade_date=None, market="cn", use_llm=None):
+        raise review_router.review_store.StoreUnavailable("复盘存储不可用")
+
+    monkeypatch.setattr(review_router.service, "generate", fake_generate)
+    monkeypatch.setattr(
+        review_router.task_manager,
+        "record",
+        lambda kind, fn, params=None: fn(0),
+    )
+
+    resp = await client.post(
+        "/api/review/generate", json={"date": "2026-12-05"}, headers=user_header
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库不可用"
