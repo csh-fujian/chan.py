@@ -140,7 +140,11 @@ async def qa_ask(
         try:
             # 4. 边生成边发 delta
             for text in complete_stream(
-                system_prompt, prompt, STREAM_BLOCK_TIMEOUT, config=llm_cfg
+                system_prompt,
+                prompt,
+                STREAM_BLOCK_TIMEOUT,
+                config=llm_cfg,
+                scene="qa",
             ):
                 if aborted.is_set():
                     return  # 客户端已断开：不落库、不发 done

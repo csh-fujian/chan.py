@@ -174,6 +174,7 @@ import { ref, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { closeSignal, getSignal } from '@/api/modules/signals'
+import { safeNewsUrl } from '@/utils/url'
 import type { SignalEvent } from '@/api/types'
 
 const props = defineProps<{
@@ -207,12 +208,6 @@ const outcomes = computed(() =>
 
 /** 详情附带的新闻；旧后端无 news 字段时为空数组（抽屉照常展示） */
 const newsItems = computed(() => detail.value?.news || [])
-
-/** 只把 http/https 链接渲染成可点击链接，避免 javascript:/data: 等协议。 */
-function safeNewsUrl(url?: string | null): string {
-  const text = (url || '').trim()
-  return /^https?:\/\//i.test(text) ? text : ''
-}
 
 async function loadDetail(id: number) {
   const seq = ++loadSeq

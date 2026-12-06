@@ -280,6 +280,10 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+        <!-- LLM 用量与预算（Phase 3 Task 8）：manage 权限可见 -->
+        <el-tab-pane v-if="canManage" lazy label="LLM 用量" name="llm-usage">
+          <LlmUsagePanel />
+        </el-tab-pane>
         <!-- 企业微信（design §11.2）：manage 权限可见与操作 -->
         <el-tab-pane v-if="canManage" lazy label="企业微信" name="wecom">
           <WecomPanel />
@@ -388,13 +392,14 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import UserDialog from './UserDialog.vue'
 import RoleDialog from './RoleDialog.vue'
 import LlmProviderDialog from './LlmProviderDialog.vue'
+import LlmUsagePanel from './LlmUsagePanel.vue'
 import WecomPanel from './WecomPanel.vue'
 import NotifyRoutesPanel from './NotifyRoutesPanel.vue'
 import * as systemApi from '@/api/modules/system'
 import { useAuthStore } from '@/stores/auth'
 import type { User, Role, Permission, LlmProvider, LlmTestResult } from '@/api/types'
 
-const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'wecom' | 'notify'>('users')
+const activeTab = ref<'users' | 'roles' | 'perm' | 'llm' | 'llm-usage' | 'wecom' | 'notify'>('users')
 
 // manage 权限：LLM 供应商入口仅管理员可见（design D8.1 / 6.5）
 const auth = useAuthStore()

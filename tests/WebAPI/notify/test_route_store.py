@@ -131,3 +131,31 @@ def test_no_pg_degrades_to_memory_results(monkeypatch):
     assert route_store.list_routes() == []
     assert route_store.list_deliveries() == []
     assert route_store.get_route("task.failed")["channels"] == ["in_app"]
+
+
+def test_has_ok_delivery_only_today(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+    key = "review.daily:cn:2026-12-06"
+
+    assert route_store.has_ok_delivery(key) is False
+
+    route_store.record_delivery(
+        event_type="review.daily", event_key=key, channel="in_app", status="failed"
+    )
+    assert route_store.has_ok_delivery(key) is False
+
+    route_store.record_delivery(
+        event_type="review.daily", event_key=key, channel="in_app", status="ok"
+    )
+    assert route_store.has_ok_delivery(key) is True
+    assert route_store.has_ok_delivery("review.daily:cn:other") is False
+
+    # 昨天的成功记录不算今天；today_only=False 时可见。
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE notify_delivery SET created_at = NOW() - INTERVAL '2 days' "
+            "WHERE event_key = %s",
+            (key,),
+        )
+    assert route_store.has_ok_delivery(key) is False
+    assert route_store.has_ok_delivery(key, today_only=False) is True

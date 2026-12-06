@@ -707,3 +707,101 @@ CREATE INDEX IF NOT EXISTS idx_news_item_code_published
 
 CREATE INDEX IF NOT EXISTS idx_news_item_published
     ON news_item (published_at DESC);
+
+-- 2026-12-06 Phase 3 Task 1：组合账户 / 现金 / 成交 / 持仓。
+-- 持仓 portfolio_position 由成交流水推导（移动加权平均），replace_positions
+-- 同事务先删后插；账户删除级联清理现金/成交/持仓。时间对外统一为毫秒 epoch。
+-- 实际建表由 portfolio_store._ensure_tables 惰性 DDL 完成，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS portfolio_account (
+    id            SERIAL PRIMARY KEY,
+    name          VARCHAR UNIQUE NOT NULL,
+    market        VARCHAR DEFAULT 'cn',
+    base_currency VARCHAR DEFAULT 'CNY',
+    initial_cash  DOUBLE PRECISION DEFAULT 0,
+    created_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_cash (
+    id          SERIAL PRIMARY KEY,
+    account_id  INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    amount      DOUBLE PRECISION NOT NULL,
+    occurred_at DATE NOT NULL,
+    note        TEXT DEFAULT '',
+    created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_trade (
+    id              SERIAL PRIMARY KEY,
+    account_id      INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    code            VARCHAR NOT NULL,
+    side            VARCHAR NOT NULL CHECK (side IN ('buy', 'sell')),
+    qty             DOUBLE PRECISION NOT NULL,
+    price           DOUBLE PRECISION NOT NULL,
+    fee             DOUBLE PRECISION DEFAULT 0,
+    traded_at       DATE NOT NULL,
+    signal_event_id INT,
+    note            TEXT DEFAULT '',
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_position (
+    id           SERIAL PRIMARY KEY,
+    account_id   INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    code         VARCHAR NOT NULL,
+    qty          DOUBLE PRECISION NOT NULL,
+    avg_cost     DOUBLE PRECISION NOT NULL,
+    realized_pnl DOUBLE PRECISION DEFAULT 0,
+    updated_at   TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (account_id, code)
+);
+
+-- 2026-12-06 复盘：每日大盘复盘与情绪快照
+CREATE TABLE IF NOT EXISTS market_review (
+    id         SERIAL PRIMARY KEY,
+    trade_date DATE NOT NULL,
+    market     VARCHAR DEFAULT 'cn',
+    payload    JSONB,
+    markdown   TEXT,
+    llm_used   BOOL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (trade_date, market)
+);
+
+CREATE TABLE IF NOT EXISTS market_sentiment_snapshot (
+    trade_date DATE NOT NULL,
+    market     VARCHAR DEFAULT 'cn',
+    breadth    JSONB,
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (trade_date, market)
+);
+
+-- 2026-12-06 LLM 用量：场景/供应商/模型/tokens/延迟/成本（月度预算依据）
+-- 实际建表由 llm_usage_store._DDL 惰性完成，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id                BIGSERIAL PRIMARY KEY,
+    scene             VARCHAR,
+    provider          VARCHAR,
+    model             VARCHAR,
+    prompt_tokens     INT,
+    completion_tokens INT,
+    latency_ms        INT,
+    cost              DOUBLE PRECISION,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_usage_created_at
+    ON llm_usage (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_scene_created_at
+    ON llm_usage (scene, created_at DESC);
+
+-- 2026-12-06 Phase 3 最终修复：CSV 导入幂等（同 account_id + import_id 只写一次）
+-- 同 id 不同 payload_hash 由应用层映射 409；旧账本无自动现金行，不做回填。
+CREATE TABLE IF NOT EXISTS portfolio_import (
+    id           SERIAL PRIMARY KEY,
+    account_id   INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    import_id    VARCHAR NOT NULL,
+    payload_hash VARCHAR NOT NULL,
+    imported     INT DEFAULT 0,
+    created_at   TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (account_id, import_id)
+);

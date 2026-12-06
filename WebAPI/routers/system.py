@@ -6,6 +6,8 @@ System 路由 — 权限管理 API（用户/角色/权限，design D2）+ LLM �
 数据源为 B 套 RBAC（system_store）；LLM 供应商接口保持现状（require_manage）。
 """
 
+import asyncio
+import re
 from datetime import datetime
 from typing import Literal, Optional
 
@@ -23,7 +25,8 @@ from ..llm_store import (
     resolve_llm_config,
     update_provider,
 )
-from ..config import get_llm_env
+from ..config import get_llm_env, get_llm_usage_config
+from ..llm_usage_store import current_month, list_usage, month_cost, month_summary
 from ..system_store import (
     bind_role_users,
     create_role,
@@ -41,6 +44,9 @@ from ..system_store import (
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
+# 月份参数必须严格为 YYYY-MM（拒绝 2026-1 这类宽松写法；再校验月份取值）。
+_MONTH_PATTERN = re.compile(r"^\d{4}-\d{2}$")
+
 
 def _check_date_param(value: str, name: str) -> str:
     """日期查询参数校验（YYYY-MM-DD），非法 → 422。"""
@@ -50,6 +56,22 @@ def _check_date_param(value: str, name: str) -> str:
         datetime.strptime(value, "%Y-%m-%d")
     except ValueError:
         raise HTTPException(status_code=422, detail=f"{name} 需为 YYYY-MM-DD 日期")
+    return value
+
+
+def _check_month_param(value: str) -> str:
+    """月份查询参数校验（严格 YYYY-MM，年份 ≤ 9998），空串表示当前月；非法 → 422。"""
+    if not value:
+        return value
+    if not _MONTH_PATTERN.match(value):
+        raise HTTPException(status_code=422, detail="month 需为 YYYY-MM 格式")
+    try:
+        datetime.strptime(value, "%Y-%m")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="month 需为 YYYY-MM 格式")
+    if int(value[:4]) > 9998:
+        # 9999-12 的次月初为 10000 年，超出 datetime 支持范围。
+        raise HTTPException(status_code=422, detail="month 年份需不超过 9998")
     return value
 
 
@@ -102,6 +124,7 @@ async def llm_test(body: LlmTestBody, current_user: dict = Depends(require_manag
             "base_url": prov["base_url"],
             "api_key": prov["api_key"],
             "model": prov["model"],
+            "provider": prov["name"],
         }
     elif body.base_url or body.api_key or body.model:
         base = resolve_llm_config() or {"base_url": "", "api_key": "", "model": ""}
@@ -109,6 +132,7 @@ async def llm_test(body: LlmTestBody, current_user: dict = Depends(require_manag
             "base_url": body.base_url or base["base_url"],
             "api_key": body.api_key if body.api_key is not None else base["api_key"],
             "model": body.model or base["model"],
+            "provider": base.get("provider", ""),
         }
     else:
         resolved = resolve_llm_config()
@@ -120,10 +144,50 @@ async def llm_test(body: LlmTestBody, current_user: dict = Depends(require_manag
         return {"ok": False, "detail": "LLM 未配置"}
 
     try:
-        complete("", "ping", get_llm_env()["timeout"], config=cfg)
+        complete("", "ping", get_llm_env()["timeout"], config=cfg, scene="test")
         return {"ok": True, "detail": "连接成功"}
     except LLMError as e:
         return {"ok": False, "detail": str(e)}
+
+
+@router.get("/llm/usage")
+async def llm_usage(
+    month: str = Query(""),
+    scene: str = Query(""),
+    limit: int = Query(100, ge=1, le=1000),
+    current_user: dict = Depends(require_manage),
+):
+    """LLM 用量明细 + 月度汇总（month 缺省当前本地月，scene 可选过滤）。"""
+    month = _check_month_param(month) or current_month()
+    items, summary = await asyncio.gather(
+        asyncio.to_thread(list_usage, month=month, scene=scene, limit=limit),
+        asyncio.to_thread(month_summary, month),
+    )
+    return {"month": month, "items": items, "summary": summary}
+
+
+@router.get("/llm/usage/summary")
+async def llm_usage_summary(
+    month: str = Query(""), current_user: dict = Depends(require_manage)
+):
+    """LLM 月度汇总：总成本/总次数 + 按场景、按模型分组。"""
+    month = _check_month_param(month) or current_month()
+    summary = await asyncio.to_thread(month_summary, month)
+    return {"month": month, **summary}
+
+
+@router.get("/llm/budget")
+async def llm_budget(current_user: dict = Depends(require_manage)):
+    """当月成本与预算（budget<=0 表示未配置/不限，exceeded 恒为 False）。"""
+    month = current_month()
+    cost = await asyncio.to_thread(month_cost, month)
+    budget = get_llm_usage_config()["monthly_budget"]
+    return {
+        "month": month,
+        "cost": cost,
+        "budget": budget,
+        "exceeded": budget > 0 and cost >= budget,
+    }
 
 
 @router.put("/llm/{provider_id}")

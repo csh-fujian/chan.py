@@ -55,7 +55,10 @@ async def test_qa_ask_composes_news_between_context_and_question(
         lambda: {"model": "m", "base_url": "http://x", "api_key": "k", "timeout": 1.0},
     )
 
-    def fake_stream(system, prompt, timeout, config=None):
+    scenes: list[str | None] = []
+
+    def fake_stream(system, prompt, timeout, config=None, scene=None):
+        scenes.append(scene)
         prompts.append(prompt)
         yield "回答"
 
@@ -93,6 +96,7 @@ async def test_qa_ask_composes_news_between_context_and_question(
         "【用户问题】\n分析平安银行"
     ]
     assert "回答" in resp.text
+    assert scenes == ["qa"]
 
 
 # ---- 归因 prompt ----
@@ -144,7 +148,10 @@ async def test_monitor_analyze_passes_news_into_attribution_prompt(client, monke
         lambda: {"model": "m", "base_url": "http://x", "api_key": "k", "timeout": 1.0},
     )
 
-    def fake_complete(system, prompt, timeout, config=None):
+    scenes: list[str | None] = []
+
+    def fake_complete(system, prompt, timeout, config=None, scene=None):
+        scenes.append(scene)
         prompts.append(prompt)
         return "【归因类别】缠论失效"
 
@@ -171,6 +178,7 @@ async def test_monitor_analyze_passes_news_into_attribution_prompt(client, monke
     assert prompts
     assert "近期公告与新闻（仅作解释证据，不改变结构判断）" in prompts[0]
     assert "- 2026-12-05 2026年年度报告（eastmoney）" in prompts[0]
+    assert scenes == ["attribution"]
 
 
 # ---- 信号详情 ----

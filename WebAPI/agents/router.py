@@ -321,6 +321,7 @@ def _route_tools(question: str, history: list[dict]) -> dict:
         tools=[_ROUTE_TOOL],
         timeout=30,
         tool_choice={"type": "function", "function": {"name": "route"}},
+        scene="agent",
     )
     if not isinstance(response, dict):
         raise ValueError("LLM 响应不是对象")
@@ -342,6 +343,7 @@ def _route_json(question: str, history: list[dict]) -> dict:
     response = llm_client.chat(
         _build_messages(question, history, json_mode=True),
         timeout=30,
+        scene="agent",
     )
     if not isinstance(response, dict):
         raise ValueError("LLM 响应不是对象")

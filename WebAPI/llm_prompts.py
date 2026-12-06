@@ -8,6 +8,8 @@ LLM 系统提示词常量 — design.md D8.3 默认系统提示词（v1 定稿 2
 build_attribution_prompt，供 POST /monitor/{id}/analyze 组装归因 prompt。
 """
 
+import json
+
 from .news.context import format_day
 
 DEFAULT_SYSTEM_PROMPT = """# Role: 缠论量化拓扑专家与资深全栈算法架构师
@@ -114,6 +116,46 @@ def _news_lines(news) -> list[str]:
         suffix = f"（{source}）" if source else ""
         lines.append(f"- {prefix}{title}{suffix}")
     return lines
+
+
+# ---------------------------------------------------------------------------
+# 每日大盘复盘摘要（Phase 3 Task 5）
+# LLM 只对已生成的结构化 payload 做文字解释，不参与信号/结构计算。
+# ---------------------------------------------------------------------------
+
+REVIEW_SYSTEM_PROMPT = """# Role: A股每日复盘数据解读助手
+
+## 任务
+你只解释用户提供的当日行情数据（指数、涨跌广度、涨停池、板块与新闻），
+用客观、简洁的中文概括市场特征。
+
+## 边界
+1. 只解释数据、不提供买卖建议：不得给出买入/卖出/加仓/减仓/目标价/仓位等建议。
+2. 不虚构数据：只使用 JSON 中出现的字段；缺失的数据直接说明“暂无数据”。
+3. 不做预测性承诺：可以描述情绪强弱，但不得断言明日涨跌。
+
+## 输出
+- 200 字以内，一段或两段短文字，不使用标题、列表或代码块。
+"""
+
+
+def build_review_prompt(payload: dict) -> tuple[str, str]:
+    """组装复盘摘要提示：``(system, prompt)``，prompt 内嵌紧凑 JSON。
+
+    只解释数据、不给买卖建议；要求 200 字以内。``payload`` 为
+    ``service.generate`` 采集的复盘结构（指数/广度/涨停池/板块/新闻）。
+    """
+    compact = json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":"))
+    prompt = "\n".join(
+        [
+            "以下是某交易日的大盘复盘数据（JSON）：",
+            compact,
+            "",
+            "请用不超过 200 字概括当日市场特征（指数表现、涨跌广度、涨停与",
+            "板块、消息面），只解释数据、不提供买卖建议。",
+        ]
+    )
+    return REVIEW_SYSTEM_PROMPT, prompt
 
 
 def build_attribution_prompt(monitor: dict, news=None) -> str:

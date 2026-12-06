@@ -367,3 +367,34 @@ def list_deliveries(
     finally:
         conn.close()
     return [_row_to_delivery(row) for row in rows]
+
+
+def has_ok_delivery(event_key: str, today_only: bool = True) -> bool:
+    """该 ``event_key`` 是否已有成功投递（默认只看今天）。
+
+    用于复盘等「同一事件重复生成」的推送去重：有成功记录即跳过本次投递。
+    PG 不可用/查询失败返回 ``False``（不阻断正常推送）。
+    """
+    key = str(event_key or "").strip()
+    if not key:
+        return False
+    ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    sql = (
+        "SELECT 1 FROM notify_delivery "
+        "WHERE event_key = %s AND status = 'ok'"
+    )
+    if today_only:
+        sql += " AND created_at >= date_trunc('day', NOW())"
+    sql += " LIMIT 1"
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, (key,))
+            return cur.fetchone() is not None
+    except Exception as e:  # 去重查询失败不应阻断推送
+        log.warning("查询通知去重记录失败（继续推送）: %s", e)
+        return False
+    finally:
+        conn.close()

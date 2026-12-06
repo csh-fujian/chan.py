@@ -60,6 +60,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: '绩效', perm: 'menu:performance', navKey: 'performance' },
       },
       {
+        path: 'portfolio',
+        name: 'portfolio',
+        component: () => import('@/views/portfolio/PortfolioView.vue'),
+        meta: { title: '持仓', perm: 'menu:portfolio', navKey: 'portfolio' },
+      },
+      {
         path: 'screener',
         name: 'screener',
         component: () => import('@/views/screener/ScreenerView.vue'),
@@ -76,6 +82,12 @@ export const routes: RouteRecordRaw[] = [
         name: 'data',
         component: () => import('@/views/data/DataCenterView.vue'),
         meta: { title: '数据中心', perm: 'menu:data', navKey: 'data' },
+      },
+      {
+        path: 'review',
+        name: 'review',
+        component: () => import('@/views/review/ReviewView.vue'),
+        meta: { title: '大盘复盘', perm: 'menu:review', navKey: 'review' },
       },
       {
         path: 'alerts',

@@ -296,6 +296,7 @@ async def monitor_analyze(monitor_id: int):
             prompt,
             llm_cfg.get("timeout", 60.0),
             config=llm_cfg,
+            scene="attribution",
         )
     except LLMError as e:
         # 调用失败：不写任何占位归因记录

@@ -18,10 +18,16 @@ from datetime import date as date_cls
 from datetime import datetime
 
 from ..base import Provider, ProviderError
+from ...review import breadth
 
 log = logging.getLogger("data.akshare")
 
 _VOLUME_SCALE = 100
+
+# 全市场快照列名（AkShare 偶有改名的防御性别名）。
+_PRICE_COLUMNS = ("最新价", "现价", "price")
+_CHANGE_PCT_COLUMNS = ("涨跌幅", "涨跌幅度", "change_pct")
+_AMOUNT_COLUMNS = ("成交额", "成交金额", "amount")
 
 
 def _ak():
@@ -93,6 +99,15 @@ def _frame_records(
 
 def _as_of() -> int:
     return int(time.time() * 1000)
+
+
+def _pick_column(columns, aliases: tuple[str, ...]) -> str | None:
+    """按别名顺序返回第一个存在的列名；都不存在返回 None。"""
+    available = set(columns or ())
+    for name in aliases:
+        if name in available:
+            return name
+    return None
 
 
 def _limit(limit) -> int:
@@ -277,6 +292,46 @@ class AkshareProvider(Provider):
                 }
             )
         return rows
+
+    # ---- 市场广度 ----
+
+    def get_breadth(self) -> dict:
+        """取全市场快照并计算广度；上游异常/缺列抛 ``ProviderError``。"""
+        try:
+            frame = _ak().stock_zh_a_spot_em()
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"akshare spot failed: {e}") from e
+
+        records = _frame_records(frame, (), "spot")
+        columns = getattr(frame, "columns", ())
+        change_col = _pick_column(columns, _CHANGE_PCT_COLUMNS)
+        if change_col is None:
+            raise ProviderError("akshare spot missing columns: ['涨跌幅']")
+        if not records:
+            return breadth.compute([])
+
+        price_col = _pick_column(columns, _PRICE_COLUMNS)
+        amount_col = _pick_column(columns, _AMOUNT_COLUMNS)
+        rows: list[dict] = []
+        for record in records:
+            if price_col is not None:
+                price = _to_float(record.get(price_col))
+                # 停牌/未开盘的 0 价与缺失现价不是有效样本。
+                if price is None or price <= 0:
+                    continue
+            rows.append(
+                {
+                    "change_pct": _to_float(record.get(change_col)),
+                    "amount": (
+                        _to_float(record.get(amount_col))
+                        if amount_col is not None
+                        else None
+                    ),
+                }
+            )
+        return breadth.compute(rows)
 
 
 def _quote_from_record(record: dict, code: str, as_of: int) -> dict | None:

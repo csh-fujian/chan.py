@@ -86,6 +86,10 @@ class Provider:
         """返回涨停池；``date`` 为空表示当天；不支持时抛 ``ProviderError``。"""
         raise ProviderError("unsupported")
 
+    def get_breadth(self) -> dict:
+        """返回全市场广度指标；不支持时抛 ``ProviderError``。"""
+        raise ProviderError("unsupported")
+
 
 __all__ = [
     "QUOTE_TIMEOUT_SECONDS",

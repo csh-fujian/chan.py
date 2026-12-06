@@ -1,5 +1,16 @@
 import client from '../client'
-import type { User, Role, Permission, LlmProvider, LlmProviderInput, LlmProviderUpdateInput, LlmTestResult } from '@/api/types'
+import type {
+  User,
+  Role,
+  Permission,
+  LlmProvider,
+  LlmProviderInput,
+  LlmProviderUpdateInput,
+  LlmTestResult,
+  LlmUsageResponse,
+  LlmUsageSummaryResponse,
+  LlmBudget,
+} from '@/api/types'
 
 // --- 用户 ---
 /** 用户四条件查询参数（AND 组合，均可选；日期为 YYYY-MM-DD，含端点，design D2） */
@@ -103,4 +114,20 @@ export function testLlmProvider(payload: {
   model?: string
 }) {
   return client.post<unknown, LlmTestResult>('/system/llm/test', payload)
+}
+
+// --- LLM 用量与预算（Phase 3 Task 8，manage 权限） ---
+/** 用量明细 + 月度汇总（month 缺省当前月，scene 精确过滤，limit 默认 100） */
+export function getLlmUsage(params?: { month?: string; scene?: string; limit?: number }) {
+  return client.get<unknown, LlmUsageResponse>('/system/llm/usage', { params })
+}
+
+/** 月度汇总（总成本/总次数 + 按场景、按模型分组） */
+export function getLlmUsageSummary(params?: { month?: string }) {
+  return client.get<unknown, LlmUsageSummaryResponse>('/system/llm/usage/summary', { params })
+}
+
+/** 当月成本与预算（budget<=0 表示未配置/不限） */
+export function getLlmBudget() {
+  return client.get<unknown, LlmBudget>('/system/llm/budget')
 }

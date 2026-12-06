@@ -1201,6 +1201,70 @@ export interface LlmTestResult {
 }
 
 // ---------------------------------------------------------------------------
+// LLM 用量与预算（Phase 3 Task 8：manage 权限查看）
+// ---------------------------------------------------------------------------
+/** 用量明细项；tokens/耗时/费用可能为 null（供应商未返回或未配置单价） */
+export interface LlmUsageItem {
+  id: number
+  scene: string
+  provider: string
+  model: string
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  latency_ms: number | null
+  cost: number | null
+  /** 毫秒时间戳 */
+  created_at: number | null
+}
+
+/** 按场景聚合 */
+export interface LlmUsageSceneBucket {
+  scene: string
+  calls: number
+  cost: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
+/** 按（供应商, 模型）聚合 */
+export interface LlmUsageModelBucket {
+  provider: string
+  model: string
+  calls: number
+  cost: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
+/** 月度汇总（total_* 为数值，by_* 已按成本倒序） */
+export interface LlmUsageSummary {
+  total_cost: number
+  total_calls: number
+  by_scene: LlmUsageSceneBucket[]
+  by_model: LlmUsageModelBucket[]
+}
+
+/** GET /system/llm/usage 响应 */
+export interface LlmUsageResponse {
+  month: string
+  items: LlmUsageItem[]
+  summary: LlmUsageSummary
+}
+
+/** GET /system/llm/usage/summary 响应 */
+export interface LlmUsageSummaryResponse extends LlmUsageSummary {
+  month: string
+}
+
+/** GET /system/llm/budget 响应（budget<=0 表示未配置/不限，exceeded 恒为 false） */
+export interface LlmBudget {
+  month: string
+  cost: number
+  budget: number
+  exceeded: boolean
+}
+
+// ---------------------------------------------------------------------------
 // 缠论参数配置（chan-config-panel）
 // ---------------------------------------------------------------------------
 /** 参数控件类型 */
@@ -1344,4 +1408,254 @@ export interface ChanSyncStatus {
   job: ChanSyncJob | null
   /** 任务启动后配置又变了 → 结果不代表当前口径 */
   stale: boolean
+}
+
+// ---------------------------------------------------------------------------
+// 组合（portfolio）
+// ---------------------------------------------------------------------------
+
+/** 组合账户 */
+export interface PortfolioAccount {
+  id: number
+  name: string
+  market: string
+  base_currency: string
+  initial_cash: number
+  /** 创建时间（毫秒 epoch） */
+  created_at: number | null
+}
+
+export type PortfolioSide = 'buy' | 'sell'
+
+/** 成交流水 */
+export interface PortfolioTrade {
+  id: number
+  account_id: number
+  code: string
+  side: PortfolioSide
+  qty: number
+  price: number
+  fee: number
+  /** 成交日 YYYY-MM-DD */
+  traded_at: string
+  signal_event_id: number | null
+  note: string
+  created_at: number | null
+}
+
+/** 新增成交请求体 */
+export interface PortfolioTradeInput {
+  code: string
+  side: PortfolioSide
+  qty: number
+  price: number
+  fee?: number
+  traded_at: string
+  note?: string
+  /** 可选：关联信号事件，用于逐信号盈亏统计 */
+  signal_event_id?: number | null
+}
+
+/** 资金流水（正入负出） */
+export interface PortfolioCashEntry {
+  id: number
+  account_id: number
+  amount: number
+  occurred_at: string
+  note: string
+  created_at: number | null
+}
+
+/** 持仓估值行（无有效价格时 price/market_value/unrealized_pnl/pnl_pct 为 null） */
+export interface PortfolioPosition {
+  code: string
+  name: string
+  qty: number
+  avg_cost: number
+  price: number | null
+  cost_value: number
+  market_value: number | null
+  unrealized_pnl: number | null
+  /** 浮盈百分比（已是百分数单位，如 10 = 10%） */
+  pnl_pct: number | null
+  day_change_pct: number | null
+  /** 持仓权重：market_value / Σ已定价持仓市值 × 100；无有效价格时为 null */
+  weight: number | null
+  /** 占总资产（含现金）百分比；total_assets 为 0 时可能为 null */
+  asset_weight?: number | null
+  price_source: 'quote' | 'close' | null
+}
+
+/** 账户汇总（金额元；百分比已是百分数单位） */
+export interface PortfolioSummary {
+  cash: number
+  market_value: number
+  total_assets: number
+  total_pnl: number
+  realized_pnl_total: number
+  unrealized_pnl: number
+  position_count: number
+}
+
+/** `GET /api/portfolio/accounts/{id}/positions` 响应 */
+export interface PortfolioValuation {
+  positions: PortfolioPosition[]
+  summary: PortfolioSummary
+}
+
+/** CSV 导入错误（line 为物理行号，含表头） */
+export interface PortfolioImportError {
+  line: number
+  message: string
+}
+
+/** `POST /api/portfolio/accounts/{id}/import` 响应 */
+export interface PortfolioImportResult {
+  /** 通过校验的行数 */
+  valid: number
+  errors: PortfolioImportError[]
+  /** 实际写入行数（dry_run 或任一行失败时为 0） */
+  imported: number
+  dry_run: boolean
+  /** true 表示同一 import_id 的重复请求，未写库 */
+  duplicate?: boolean
+}
+
+/** 逐信号盈亏（GET /api/portfolio/accounts/{id}/signals） */
+export interface PortfolioSignalPnl {
+  signal_event_id: number
+  codes: string[]
+  buy_qty: number
+  /** 买入成交额（qty*price，不含费） */
+  buy_amount: number
+  sell_qty: number
+  /** 卖出成交额（qty*price，不含费） */
+  sell_amount: number
+  avg_buy_price: number | null
+  net_qty: number
+  realized_pnl: number | null
+  unrealized_pnl: number | null
+  market_value: number | null
+  price: number | null
+}
+
+// ---------------------------------------------------------------------------
+// 大盘复盘（GET /api/review/latest、GET /api/review、POST /api/review/generate，
+// Phase 3）
+// ---------------------------------------------------------------------------
+
+/** 指数快照（payload.indices 项） */
+export interface ReviewIndex {
+  name: string
+  price: number | null
+  /** 涨跌幅（百分点，如 1.23 表示 +1.23%） */
+  change_pct: number | null
+}
+
+/** 市场广度（payload.breadth；缺失字段一律按「无数据」处理） */
+export interface ReviewBreadth {
+  up?: number | null
+  down?: number | null
+  flat?: number | null
+  limit_up?: number | null
+  limit_down?: number | null
+  total?: number | null
+  /** 上涨占比（0–1，如 0.62 表示 62%） */
+  up_ratio?: number | null
+  /** 涨跌幅中位数（百分点） */
+  median_change_pct?: number | null
+  /** 成交额合计（元） */
+  total_amount?: number | null
+}
+
+/** 涨停池项（payload.limit_pool，最多 10 条） */
+export interface ReviewLimitItem {
+  code: string
+  name: string
+  price: number | null
+  change_pct: number | null
+  /** 封单额（元；未知为 null） */
+  seal_amount: number | null
+  /** 连板数（未知为 null） */
+  streak: number | null
+  industry?: string
+}
+
+/** 板块排名项（payload.sectors.top/bottom） */
+export interface ReviewSector {
+  code?: string
+  name: string
+  change_pct: number | null
+  /** 领涨股（可能为空） */
+  leader?: string
+}
+
+/** 板块涨幅前 5 / 后 5 */
+export interface ReviewSectors {
+  top?: ReviewSector[]
+  bottom?: ReviewSector[]
+}
+
+/** 复盘关联新闻（payload.news，最多 10 条） */
+export interface ReviewNews {
+  title: string
+  url: string
+  /** 发布时间（ms 时间戳；未知为 null） */
+  published_at: number | null
+  source?: string
+  code?: string
+}
+
+/** 复盘 payload（后端 service.generate 组装） */
+export interface ReviewPayload {
+  trade_date?: string
+  market?: string
+  indices?: ReviewIndex[]
+  breadth?: ReviewBreadth
+  limit_pool?: ReviewLimitItem[]
+  sectors?: ReviewSectors
+  /** 兼容扁平字段（旧契约按 sectors_top/sectors_bottom 描述） */
+  sectors_top?: ReviewSector[]
+  sectors_bottom?: ReviewSector[]
+  news?: ReviewNews[]
+}
+
+/** 复盘行（GET /api/review/latest 与 GET /api/review 列表项） */
+export interface MarketReview {
+  id: number
+  trade_date: string
+  market: string
+  payload: ReviewPayload
+  markdown: string
+  llm_used: boolean
+  /** 生成时间（ms 时间戳） */
+  created_at: number | null
+}
+
+/** 复盘历史查询参数（GET /api/review） */
+export interface ReviewListQuery {
+  from?: string
+  to?: string
+  market?: string
+  limit?: number
+}
+
+/** POST /api/review/generate 请求体 */
+export interface ReviewGenerateBody {
+  /** 只能省略或传今日；历史/未来日期后端返回 422 */
+  date?: string
+  /** 是否尝试大模型解读；省略由后端默认策略决定 */
+  use_llm?: boolean
+}
+
+/** POST /api/review/generate 响应（不含 payload，需刷新列表获取正文） */
+export interface ReviewGenerateResult {
+  trade_date: string
+  market: string
+  markdown: string
+  llm_used: boolean
+  /** 至少一个通知渠道投递成功 */
+  pushed: boolean
+  /** 投递尝试次数 */
+  attempted: number
 }

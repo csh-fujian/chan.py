@@ -1,6 +1,6 @@
 # 组合持仓、大盘复盘与 LLM 用量（Phase 3）实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 在 Phase 2 之上交付手工组合账本与实时估值、每日大盘复盘（含情绪广度与推送）、LLM 用量/成本/预算可视化。
 
@@ -18,7 +18,7 @@
 - 时间戳对外毫秒整数；股票代码 `sz.000001`；金额单位元，数量股，成本移动加权平均。
 - 新闻/LLM 只作解释证据；复盘不得回写结构/信号/形态表。
 - 开发与验收使用 8–10 只股票样本，不跑全库。
-- 新环境变量：`LLM_MONTHLY_BUDGET=0`（0=不限）、`LLM_PRICE_INPUT_PER_1K=0`、`LLM_PRICE_OUTPUT_PER_1K=0`、`REVIEW_LLM_ENABLED=1`、`REVIEW_AT`（可选，默认沿用 EOD 链）。
+- 新环境变量：`LLM_MONTHLY_BUDGET=0`（0=不限）、`LLM_PRICE_INPUT_PER_1K=0`、`LLM_PRICE_OUTPUT_PER_1K=0`、`LLM_STREAM_INCLUDE_USAGE=1`、`REVIEW_LLM_ENABLED=1`、`REVIEW_AT`（可选，默认沿用 EOD 链）。
 - 权限：读 `menu:portfolio` / `menu:review`；写 `portfolio:manage`；LLM 用量 `/system/llm/usage` 需 `manage`。
 - Phase 3 在 worktree `E:/CodingWork/01csh/chan.py-phase3`（分支 `feat/phase3-portfolio-review`）进行，从 `e9063e4` 起；不推送。
 - 测试 `TEST_PG_DSN=postgresql://postgres:postgres@127.0.0.1:5432/chan`，解释器 `./.venv/Scripts/python.exe`；提交信息中文 `主题：描述`。
@@ -27,9 +27,9 @@
 
 1. 卖出数量超过持仓：必须 422 且不写入任何成交/持仓（Task 2 测试 `test_sell_exceeding_position_rejected`）。
 2. 成本计算：多次买入后卖出，剩余成本与已实现盈亏必须与手算一致（Task 2 测试 `test_weighted_average_and_realized_pnl`）。
-3. CSV 导入部分失败：合法行入库、非法行逐行报告，不整批回滚（Task 3 测试 `test_import_partial_rows`）。
+3. CSV 导入全有或全无：任一行非法则整批不写，逐行报告错误（Task 3 测试 `test_import_is_all_or_nothing_when_any_row_invalid`）。
 4. 复盘无 LLM/无网络：仍生成模板复盘并推送失败可降级，不得抛 500（Task 6 测试 `test_review_without_llm_still_generates`）。
-5. LLM 预算用尽：调用被拒绝且不产生费用记录；QA 返回友好错误（Task 8 测试 `test_budget_blocks_call`）。
+5. LLM 预算用尽：调用被拒绝、不产生供应商请求，并记录一条 blocked 用量（tokens/cost=None、latency=0），供预算看板审计（Task 7 测试 `test_budget_exceeded_blocks_complete_but_records_blocked_attempt`）。
 
 ---
 
@@ -49,11 +49,11 @@
 - `positions.rebuild(account_id, trades: list[dict]) -> list[dict]`：按 `(traded_at, id)` 升序；买入 `avg=(avg*qty+price*q+fee)/(qty+q)`；卖出 `realized+=(price-avg)*q-fee`，`qty-=q`；任一卖出 `q>qty` 抛 `ValueError("卖出数量超过持仓")`；结果行 `{code, qty, avg_cost, realized_pnl}`，qty≤1e-9 的代码删除。
 - 精度：数量/价格保留 4 位，金额 2 位；比较用 `1e-9` 容差。
 
-- [ ] **Step 1: 写失败测试**：手工序列（买 100@10 费 5，买 100@12 费 5 → avg 11.05；卖 150@13 费 5 → realized≈287.5，剩 50@11.05）；卖出超量抛错；空仓清理。
-- [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 实现** store + positions；`is_available` 与 Phase 2 同形。
-- [ ] **Step 4: 运行确认通过** + 全量门禁。
-- [ ] **Step 5: 追加 SQL 并提交**：`git commit -m "组合：账户、成交与持仓推导"`。
+- [x] **Step 1: 写失败测试**：手工序列（买 100@10 费 5，买 100@12 费 5 → avg 11.05；卖 150@13 费 5 → realized≈287.5，剩 50@11.05）；卖出超量抛错；空仓清理。
+- [x] **Step 2: 运行确认失败**。
+- [x] **Step 3: 实现** store + positions；`is_available` 与 Phase 2 同形。
+- [x] **Step 4: 运行确认通过** + 全量门禁。
+- [x] **Step 5: 追加 SQL 并提交**：`git commit -m "组合：账户、成交与持仓推导"`。
 
 ### Task 2: 组合服务与接口
 
@@ -73,11 +73,11 @@
   - 所有 store/行情调用 `asyncio.to_thread`；无 PG 读空、写 503。
 - 成交创建校验：`side∈{buy,sell}`、`qty>0`、`price>0`、`fee>=0`、`traded_at` 合法、`code` 归一（`data.providers._batch` 或本地映射）；卖出超量 → 422 且无写入（先模拟再插入）。
 
-- [ ] **Step 1: 写失败测试**：卖出超量 422 且 trade 未插入；估值在位（fake manager）与回退（无行情）两种；summary 汇总正确；无 PG 写 503。
-- [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 实现** service + router + app 注册。
-- [ ] **Step 4: 运行确认通过** + 门禁。
-- [ ] **Step 5: 提交**：`git commit -m "组合：估值、接口与校验"`。
+- [x] **Step 1: 写失败测试**：卖出超量 422 且 trade 未插入；估值在位（fake manager）与回退（无行情）两种；summary 汇总正确；无 PG 写 503。
+- [x] **Step 2: 运行确认失败**。
+- [x] **Step 3: 实现** service + router + app 注册。
+- [x] **Step 4: 运行确认通过** + 门禁。
+- [x] **Step 5: 提交**：`git commit -m "组合：估值、接口与校验"`。
 
 ### Task 3: 组合 CSV 导入与前端页
 
@@ -88,14 +88,14 @@
 
 **Interfaces:**
 - `import_csv.parse(text: str) -> {rows: list[dict], errors: list[{line, message}]}`：支持逗号/制表符；表头 `date,code,side,qty,price,fee,note`（顺序固定，大小写不敏感）；日期 `YYYY-MM-DD`/`YYYY/MM/DD`；side 中文“买/卖”或 buy/sell；跳过空行；编码由调用方处理。
-- `POST /api/portfolio/accounts/{id}/import` body `{csv: str, dry_run?: bool}` → `{valid, errors, imported, dry_run}`；`dry_run` 只校验；导入按行顺序逐条插入，任一卖出超量 → 该行错误并停止后续（保持账本一致），返回已导入数。
+- `POST /api/portfolio/accounts/{id}/import` body `{csv: str, dry_run?: bool, import_id?: str}` → `{valid, errors, imported, dry_run}`；`dry_run` 只校验；任一行非法（含卖出超量）则整批不写（全有或全无），逐行报告错误；单次上限 1000 行；`import_id` 幂等（同 id 同内容重放返回 `duplicate`，不同内容 409）。
 - 前端：账户选择/新建；summary 卡片（总资产/市值/现金/总盈亏）；持仓表（代码/名称/数量/成本/现价/市值/浮盈/权重）；成交表 + 新增成交对话框；导入对话框（粘贴 CSV 或选择文件读文本，预校验展示错误，再导入）；现金存取对话框。
 - 路由 `/portfolio`（`menu:portfolio`, navKey `portfolio`）+ 菜单。
 
-- [ ] **Step 1: 写失败测试**：合法/非法行、中文 side、部分失败、dry_run 不写。
-- [ ] **Step 2: 实现 import + 端点**；前端 API/类型/页面/路由。
-- [ ] **Step 3: `cd Front && npm run build` 通过**；后端聚焦 + 门禁。
-- [ ] **Step 4: 提交**：`git commit -m "组合：CSV 导入与持仓页面"`。
+- [x] **Step 1: 写失败测试**：合法/非法行、中文 side、部分失败、dry_run 不写。
+- [x] **Step 2: 实现 import + 端点**；前端 API/类型/页面/路由。
+- [x] **Step 3: `cd Front && npm run build` 通过**；后端聚焦 + 门禁。
+- [x] **Step 4: 提交**：`git commit -m "组合：CSV 导入与持仓页面"`。
 
 ### Task 4: 复盘存储与市场广度
 
@@ -112,9 +112,9 @@
 - `DataSourceManager.get_breadth() -> dict`：仅 AkShare 支持（`ak.stock_zh_a_spot_em()` 全市场），其它 unsupported；失败返回 `{}`，不抛；结果可缓存 60s。
 - `AkshareProvider.get_breadth()`：取全市场快照，挑 `最新价/涨跌幅/成交额` 列，过滤无效行，调用 `breadth.compute`。
 
-- [ ] **Step 1: 写失败测试**：广度计算固定样本（含涨停跌停/空表）；store upsert 覆盖与查询；manager 不支持/失败降级。
-- [ ] **Step 2: 实现**；SQL 两处。
-- [ ] **Step 3: 聚焦 + 门禁**；提交 `复盘：存储与市场广度`。
+- [x] **Step 1: 写失败测试**：广度计算固定样本（含涨停跌停/空表）；store upsert 覆盖与查询；manager 不支持/失败降级。
+- [x] **Step 2: 实现**；SQL 两处。
+- [x] **Step 3: 聚焦 + 门禁**；提交 `复盘：存储与市场广度`。
 
 ### Task 5: 复盘生成、LLM 摘要与推送
 
@@ -135,9 +135,9 @@
 - 路由（`/api/review`，读 `menu:review`，生成 `menu:review`）：`GET /latest?market=cn`、`GET /?from=&to=&market=&limit=`、`POST /generate {date?, use_llm?}`（同步 `task_manager.record("market_review", ...)`）。
 - LLM 提示：`build_review_prompt(payload) -> (system, prompt)`，要求“只解释数据、不给买卖建议、200 字以内”。
 
-- [ ] **Step 1: 写失败测试**：无 LLM 仍生成/推送（fake notifier）；LLM 失败降级；payload 字段齐全；EOD 步骤调用一次；API 404/200。
-- [ ] **Step 2: 实现** service/router/EOD 追加/提示。
-- [ ] **Step 3: 聚焦 + 门禁**；提交 `复盘：生成、LLM 摘要与每日推送`。
+- [x] **Step 1: 写失败测试**：无 LLM 仍生成/推送（fake notifier）；LLM 失败降级；payload 字段齐全；EOD 步骤调用一次；API 404/200。
+- [x] **Step 2: 实现** service/router/EOD 追加/提示。
+- [x] **Step 3: 聚焦 + 门禁**；提交 `复盘：生成、LLM 摘要与每日推送`。
 
 ### Task 6: 前端复盘页
 
@@ -151,7 +151,7 @@
 - 页面：日期选择（默认最新）；指数卡片；广度条（涨/跌/平、涨停/跌停、成交额）；涨停池表（代码/名称/涨幅/封单/连板）；板块前 5/后 5；新闻列表；复盘正文（`white-space: pre-wrap`，不渲染 HTML）；“生成复盘”按钮（确认后调用并刷新）；历史日期下拉。
 - 路由 `/review`（`menu:review`, navKey `review`）+ 菜单。
 
-- [ ] **Step 1: 类型/API**；`Step 2: 页面/路由`；`Step 3: 构建`；`Step 4: 提交` `前端：大盘复盘页`。
+- [x] **Step 1: 类型/API**；`Step 2: 页面/路由`；`Step 3: 构建`；`Step 4: 提交` `前端：大盘复盘页`。
 
 ### Task 7: LLM 用量存储与客户端计量
 
@@ -163,13 +163,13 @@
 **Interfaces:**
 - 表 `llm_usage(id BIGSERIAL PK, scene VARCHAR, provider VARCHAR, model VARCHAR, prompt_tokens INT, completion_tokens INT, latency_ms INT, cost DOUBLE, created_at TIMESTAMPTZ DEFAULT NOW())`；索引 `(created_at DESC)`、`(scene, created_at DESC)`。
 - `llm_usage_store.record(scene, provider, model, prompt_tokens, completion_tokens, latency_ms, cost) -> dict`（PG 不可用静默）；`month_summary(month: str) -> {total_cost, total_calls, by_scene: [...], by_model: [...]}`；`list_usage(month="", scene="", limit=200)`；`month_cost(month) -> float`；`budget_exceeded() -> bool`（`LLM_MONTHLY_BUDGET<=0` → False）。
-- `llm_client.complete(..., scene: str | None = None)` 与 `complete_stream(..., scene=None)`：请求前检查预算（超限抛 `LLMError("LLM 月度预算已用尽")`）；响应 `usage` 存在时计算 cost（按 `LLM_PRICE_*`），`finally` 记录 latency；stream 的 usage 若在末块可得则记，否则 tokens 为 None。`llm_client.chat/chat_stream` 同样透传 scene（agent 路径 scene="agent"）。
+- `llm_client.complete(..., scene: str | None = None)` 与 `complete_stream(..., scene=None)`：请求前检查预算（超限抛 `LLMError("LLM 月度预算已用尽")` 并记录 blocked 用量）；响应 `usage` 存在时计算 cost（按 `LLM_PRICE_*`），`finally` 记录 latency；流式默认带 `stream_options={"include_usage": true}`（`LLM_STREAM_INCLUDE_USAGE=0` 关闭，供应商 400 不支持时自动去掉重试一次），无 usage 时按 4 字符≈1 token 估算，保证流式成本可计入预算。`llm_client.chat/chat_stream` 同样透传 scene（agent 路径 scene="agent"）。
 - 调用点补 scene：`qa`、`attribution`、`review`、`test`（system 测试记为 `test`）、`agent`。
 - 配置：`config.py` 增加 `LLM_MONTHLY_BUDGET`、`LLM_PRICE_INPUT_PER_1K`、`LLM_PRICE_OUTPUT_PER_1K` 的容错读取。
 
-- [ ] **Step 1: 写失败测试**：预算超限不发请求；usage 缺失也记一条（tokens None）；cost 计算；月汇总按 scene/model。
-- [ ] **Step 2: 实现**；SQL 两处。
-- [ ] **Step 3: 聚焦 + 门禁**；提交 `LLM：用量记录、成本与预算闸门`。
+- [x] **Step 1: 写失败测试**：预算超限不发请求；usage 缺失也记一条（tokens None）；cost 计算；月汇总按 scene/model。
+- [x] **Step 2: 实现**；SQL 两处。
+- [x] **Step 3: 聚焦 + 门禁**；提交 `LLM：用量记录、成本与预算闸门`。
 
 ### Task 8: 系统页 LLM 用量与预算展示
 
@@ -178,23 +178,25 @@
 - Test: `tests/WebAPI/routers/test_llm_usage_api.py`
 
 **Interfaces:**
-- `GET /api/system/llm/usage?month=YYYY-MM&scene=&limit=100`（`manage`）→ `{items, summary}`；`GET /api/system/llm/usage/summary?month=` → `{total_cost,total_calls,by_scene,by_model}`；`GET /api/system/llm/budget` → `{month, cost, budget, exceeded}`。
+- `GET /api/system/llm/usage?month=YYYY-MM&scene=&limit=100`（`manage`）→ `{month, items, summary}`；`GET /api/system/llm/usage/summary?month=` → `{month, total_cost,total_calls,by_scene,by_model}`；`GET /api/system/llm/budget` → `{month, cost, budget, exceeded}`。
 - 前端：系统页新增「LLM 用量」标签（`manage`）：卡片（本月费用/调用数/预算/是否超限）、按场景与按模型表、最近调用表（时间/场景/模型/tokens/耗时/费用）。
 
-- [ ] **Step 1: 路由 + 测试**；`Step 2: 前端面板/类型/构建`；`Step 3: 提交` `前端：LLM 用量与预算`。
+- [x] **Step 1: 路由 + 测试**；`Step 2: 前端面板/类型/构建`；`Step 3: 提交` `前端：LLM 用量与预算`。
 
 ### Task 9: 验收与收尾
 
 **Files:**
 - Modify: `CLAUDE.md`（Phase 3 验收、环境变量表）、`docs/superpowers/plans/2026-12-06-phase3-portfolio-review-llm.md`（如接受偏差）
 
-- [ ] **Step 1: 全量门禁 + 前端构建**。
-- [ ] **Step 2: 10 只样本验收**：
+- [x] **Step 1: 全量门禁 + 前端构建**。
+- [x] **Step 2: 10 只样本验收**：
   - 创建临时账户（初始资金 100000），导入 3–5 条成交（含一次卖出），查持仓/估值/汇总，删除成交后重算，最后删除账户；
   - `POST /api/review/generate` 生成当日复盘（行情/新闻网络可能失败，记录实际），查 `GET /latest`；
   - 触发一次 LLM 调用（QA 或复盘），查用量记录与月度汇总；设 `LLM_MONTHLY_BUDGET=0.0001` 验证预算拦截（在独立进程/临时环境中，避免污染真实配置）；
   - 记录所有输出，不虚构。
-- [ ] **Step 3: 写 `CLAUDE.md` 验收记录，提交 `文档：Phase 3 验收记录`**。
+- [x] **Step 3: 写 `CLAUDE.md` 验收记录，提交 `文档：Phase 3 验收记录`**。
+
+**Task 9 执行偏差（已接受）**：按用户约束「避免真实 LLM 费用」，Step 2 的「触发一次真实 LLM 调用」与「临时 `LLM_MONTHLY_BUDGET=0.0001` 验证拦截」未执行；复盘以 `use_llm=false` 生成，预算拦截改由已通过的 `tests/WebAPI/test_llm_usage.py::test_budget_exceeded_blocks_complete_but_records_blocked_attempt` / `test_llm_budget.py` 覆盖。复盘指数/广度/涨停/板块/新闻按要求以空返回占位（不联网、不跑新闻抓取），真实网络数据留待手工验收。
 
 ## Self-Review
 

@@ -426,3 +426,77 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `ALERT_QUOTE_ENABLED` | `1` | 盘中行情规则调度开关 |
 | `ALERT_QUOTE_SECONDS` | `300` | 行情规则评估间隔（秒） |
 | `OUTCOME_EVAL_BUDGET_SECONDS` | `900` | T+N 结果评估单轮时间预算（秒） |
+
+## Phase 3 验收记录（2026-12-06）
+
+验收对象：worktree `feat/phase3-portfolio-review` @ `fd6ce36`；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为仓库根 `kl_store.duckdb`（仅 3 个代码，最新 `2026-09-18`）。本次**不启动 uvicorn、不启动任何后台调度**（未触发 ingest/EOD/信号同步/新闻采集/企微），所有接口以进程内 `httpx.ASGITransport` + 覆盖 `auth.get_current_user` 为 admin 调用；未走真实登录/JWT。为遵守「不联网、不跑新闻抓取」，验收进程把组合估值行情、复盘指数/广度/涨停/板块与本轮新闻源替换为**空返回占位**（占位不虚构数据，只验证链路与空数据降级）。
+
+**样本口径（用户要求）**：不做全市场。组合只用 1 个代码 `sz.000001`（3 条成交 / 2 条 CSV 行）；信号详情 1 条（`id=31159`）；复盘与 LLM 用量不涉及股票池。结论只代表该样本。
+
+| 检查项 | 命令 / 请求 | 实际结果 |
+|--------|-------------|----------|
+| 全量门禁 | `TEST_PG_DSN=… bash Script/ci_gate.sh` | 通过：compileall 无错误；ruff `All checks passed!`；pytest `715 passed in 181.74s`（0 skipped，PG 用例全部执行） |
+| 前端构建 | `cd Front && npm run build` | 成功：`✓ built in 15.77s`；仅既有 chunk >500 kB 警告 |
+| 账户与成交 | `POST /api/portfolio/accounts` `{"name":"验收临时账户-…","initial_cash":100000}`；再 `POST /accounts/1/trades` buy 100@10 fee5 / buy 100@12 fee5 / sell 150@13 fee5 | 建户 200 `id=1`；三条成交均 200（`id=1/2/3`） |
+| 持仓与汇总 | `GET /api/portfolio/accounts/1/positions` | 200；`qty=50`、`avg_cost=11.05`；`summary={cash:100000.0, market_value:611.0, total_assets:100611.0, total_pnl:346.0, realized_pnl_total:287.5, unrealized_pnl:58.5, position_count:1}`；`price=12.22` 来自 `price_source="close"`（DuckDB 回退） |
+| 删除成交重算 | `DELETE /api/portfolio/trades/3` → `GET positions` | 删除 200；持仓重算为 `qty=200`、`avg_cost=11.05`，`realized_pnl_total=0.0`、`total_pnl=234.0` |
+| 账户级联删除 | `DELETE /api/portfolio/accounts/1` | 200 `{"success":true}`；`portfolio_trade`/`portfolio_cash`/`portfolio_position` 按 `account_id=1` 计数均为 `0` |
+| CSV 预检（含非法行） | `POST /accounts/2/import` `{"csv": 3 行（1 合法 + 1 非法 price=abc）, "dry_run": true}` | 200 `{valid:1, errors:[{line:3, message:"price 必须是数字"}], imported:0, dry_run:true}`；库内该账户成交 `0` 条（无写入） |
+| CSV 正式导入 | `POST /accounts/2/import` `{"csv": 2 行合法}` | 200 `{valid:2, errors:[], imported:2, dry_run:false}`；持仓 `qty=200`、`avg_cost=11.05`；随后删户，三表计数 `0/0/0` |
+| 复盘生成（无 LLM） | `POST /api/review/generate` `{"use_llm": false}` | 200；`trade_date=2026-12-06`、`market=cn`、`llm_used=false`、`markdown` 115 字符、`pushed=true`、`attempted=4`；落库 `payload` 键 `[breadth, indices, limit_pool, market, news, sectors, trade_date]`，各段为空（`sectors` 为 `{top:[],bottom:[]}`） |
+| 复盘最新 | `GET /api/review/latest` | 200；同一 `trade_date`、`llm_used=false`、`markdown_len=115`；响应键 `[created_at, id, llm_used, markdown, market, payload, trade_date]` |
+| LLM 用量 | `GET /api/system/llm/usage` / `/usage/summary` / `/budget` | 均 200；`month=2026-12`，`items=[]`，`summary={total_cost:0.0,total_calls:0,by_scene:[],by_model:[]}`；`budget={cost:0.0,budget:0.0,exceeded:false}`；验收前后 `llm_usage` 行数均 `0`（未发生真实 LLM 调用） |
+| 信号详情回归 | `GET /api/signals/31159` | 200；含 `news` 键（list，`len=0`）与 `outcomes`；键含 `payload/grade_score/dedup_key` 等，结构未回退 |
+| 推送副作用 | 复盘生成触发的 `review.daily` 投递 | 新增 `notification` 3 行（user 1/2/3）+ `notify_delivery` 4 行（`in_app` 3 条 `ok`、`wecom_webhook` 1 条 `skipped: not configured`）；验收脚本按基线 id 清理后 `notification=0`、`notify_delivery=0` |
+
+补充事实与关注点：
+- 估值/复盘的数据源按「不联网」要求以空占位执行：组合价格回退 DuckDB 最新收盘（`sz.000001` 12.22，日期 `2026-09-18`，数据陈旧）；复盘指数/广度/涨停/板块/新闻均为空，模板正常渲染「暂无数据」，`llm_used=false` 不触发 LLM 分支。
+- 复盘落库行与情绪快照在验收后按 `trade_date` 删除，复查 `market_review=0`、`market_sentiment_snapshot=0`，不留测试数据。
+- `attempted=4` 但站内通知 3 行：`list_user_ids_with_min_role("viewer")` 返回 user 1/2/3，未含 `id=295` 的企微映射账号；属既有账号/角色数据现状，本次未深究。
+- 预算拦截未发真实请求：`tests/WebAPI/test_llm_usage.py::test_budget_exceeded_blocks_complete_but_records_blocked_attempt`（及 `test_llm_budget.py` 的 `budget_exceeded` 用例）已在本次门禁中通过，覆盖「超预算抛 `LLM 月度预算已用尽` 且仍记录 blocked 用量」。
+- 计划 Task 9 中「触发一次真实 LLM 调用 / 临时设置 `LLM_MONTHLY_BUDGET=0.0001` 验证拦截」按用户约束（避免真实 LLM 费用、预算行为由测试覆盖）未执行，属已接受的执行偏差（已在计划 Task 9 追加说明）。
+
+**待手工验收（以下未作“通过”结论）：**
+1. 真实 LLM 调用与成本入账：本次 `use_llm=false`，未产生任何真实请求/费用。
+2. 真实网络复盘数据：指数、市场广度、涨停池、板块排行、新闻抓取均为空占位，需在可访问环境复核真实返回。
+3. 前端 UI 点击穿透：组合、复盘、LLM 用量与预算页的真实登录与交互。
+4. 真实登录/JWT 鉴权链路：本次用依赖覆盖模拟 admin，未验证登录接口与权限种子。
+5. 实时行情估值：本次走 DuckDB 收盘回退，且本地 DuckDB 仅 3 个代码、最新 `2026-09-18`。
+
+### Phase 3 最终修复口径（2026-12-06）
+
+- **复盘只生成当日**：`POST /api/review/generate` 显式传历史/未来日期返回 422
+  `仅支持生成当日复盘`；日期下拉仅用于查看历史。`review_store` 的 upsert 也
+  拒绝未来 `trade_date`，避免把实时数据写成未来日。
+- **现金闭环**：成交在同一事务内自动写配对现金流水（买入 `-(qty*price+fee)`、
+  卖出 `+(qty*price-fee)`），删除成交写反向流水冲销；手工现金仅用于存取。
+  **在无外部现金流（无手工存入/取出）且全部持仓都有有效价格时**，正常账本满足
+  `total_assets == initial_cash + total_pnl`；有手工存取时现金会增减而盈亏不变，
+  有持仓缺价时市值/浮盈按缺失处理，这两种情况下恒等式不成立。
+  **迁移注意**：本规则上线前创建的旧账本没有自动现金行，**不做回填**；旧账本
+  的 `total_assets` 与 `total_pnl` 可能不满足上述恒等式，如需修正请人工核对后
+  用「现金存取」补录，不要跑批量回填脚本。特别提醒：删除旧账本成交会按当前
+  规则写一条反向现金流水，而该成交原本没有对应现金行，等于凭空加减一笔现金；
+  删除旧账本成交前必须人工确认，或先补齐其现金流水。
+- **逐信号盈亏** `GET /api/portfolio/accounts/{id}/signals?from=&to=`（仅统计
+  `signal_event_id` 非空的成交）：`avg_buy_price = buy_amount / buy_qty`；
+  `realized_pnl = sell_amount - sell_qty * avg_buy_price`；剩余成本
+  `net_qty * avg_buy_price`；`unrealized_pnl = net_qty * price - 剩余成本`
+  （`price` 取实时行情，缺失回退最新收盘，仍缺失则为 `null`）。金额按
+  `qty*price` 计（不含费）。
+- **CSV 导入幂等**：请求可带 `import_id`；同账户同 id 同内容重放返回
+  `{duplicate: true, valid: 0, errors: [], imported: 0}` 且不写库，同 id 不同
+  内容返回 409。`dry_run` 不认领 id。
+- **PG 故障快速降级**：组合/复盘/LLM 用量三个 store 连接失败后 30 秒内直接
+  返回降级值（不再尝试连接）；组合读接口 `positions/trades/cash/signals` 先做
+  一次 `is_available()` 探针，不可用直接返回空集合。
+
+### Phase 3 环境变量（补充）
+
+| 变量 | 默认 | 作用 |
+|------|------|------|
+| `LLM_MONTHLY_BUDGET` | `0` | LLM 月度预算；`<=0` 表示不限，见 `/api/system/llm/budget` |
+| `LLM_PRICE_INPUT_PER_1K` | `0` | 输入 token 单价（每千 token）；`0` 表示不计成本 |
+| `LLM_PRICE_OUTPUT_PER_1K` | `0` | 输出 token 单价（每千 token）；`0` 表示不计成本 |
+| `LLM_STREAM_INCLUDE_USAGE` | `1` | 流式请求是否带 `stream_options.include_usage`；`0` 关闭（无 usage 时按 4 字符≈1 token 估算计量） |
+| `REVIEW_LLM_ENABLED` | `1` | 复盘 LLM 摘要总开关；`0` 时只出模板、不调用 LLM |

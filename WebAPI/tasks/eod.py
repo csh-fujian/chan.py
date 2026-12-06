@@ -8,7 +8,8 @@
    时以该文件覆盖自动生成逻辑（直接作为 ``--config``）。
 2. ``EOD_POST_AT``（默认 17:00）：先看日线水位，当日无日线则建一条 ``eod_post``
    run 并置 ``skipped``，不跑后续；否则顺序执行 ``signal_sync`` → ``outcome_eval``
-   → ``alert_eod``。任一步失败只记日志 + 发 ``task.failed`` 通知，不中断后续。
+   → ``alert_eod`` → ``market_review``。任一步失败只记日志 + 发 ``task.failed``
+   通知，不中断后续。
 
 灌数脚本是独立子进程（BaoStock 会话/限频在脚本内），同步步骤用
 ``task_manager.record`` 落 ``task_run`` 台账；整段在 ``asyncio.to_thread`` 中执行，
@@ -29,6 +30,7 @@ from pathlib import Path
 
 from ..alerts import alert_engine
 from ..notify import notifier
+from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
 
@@ -72,6 +74,8 @@ POST_STEPS = (
     ("signal_sync", lambda today: _run_signal_sync()),
     ("outcome_eval", lambda today: outcome.evaluate_due(today)),
     ("alert_eod", lambda today: alert_engine.run_eod()),
+    # 大盘复盘（模板 + 可选 LLM 摘要 + 推送）；失败只记日志，不中断链路。
+    ("market_review", lambda today: review_service.generate(today)),
 )
 
 

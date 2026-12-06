@@ -229,7 +229,8 @@ def resolve_llm_config() -> Optional[dict[str, Any]]:
     解析当前 LLM 配置（每请求实时取、不缓存进程内）。
 
     PG active=true 预设 → env 兜底 → 均无返回 None。
-    返回 {base_url, api_key, model, timeout, source}。
+    返回 {base_url, api_key, model, timeout, provider, source}；
+    ``provider`` 为预设名（env 兜底为 "env"），供用量记录归因。
     """
     prov = get_active_provider()
     env = get_llm_env()
@@ -239,6 +240,7 @@ def resolve_llm_config() -> Optional[dict[str, Any]]:
             "api_key": prov["api_key"],
             "model": prov["model"],
             "timeout": env["timeout"],
+            "provider": prov["name"],
             "source": "pg",
         }
     if env["base_url"] and env["model"]:
@@ -247,6 +249,7 @@ def resolve_llm_config() -> Optional[dict[str, Any]]:
             "api_key": env["api_key"],
             "model": env["model"],
             "timeout": env["timeout"],
+            "provider": "env",
             "source": "env",
         }
     return None
