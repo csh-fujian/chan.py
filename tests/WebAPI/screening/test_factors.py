@@ -143,8 +143,60 @@ def test_load_bars_uses_a_single_parameterized_query(monkeypatch):
     assert params[:3] == ["a", "b", "c"]
     assert "kl_type = 'K_DAY'" in sql
     assert "autype = 'QFQ'" in sql
-    assert "time_key >=" in sql
+    assert "time_key >=" not in sql
+    assert "TRY_CAST(time_key AS TIMESTAMP) >=" in sql
     assert "ORDER BY code, time_key" in sql
+
+
+def test_load_bars_supports_varchar_time_key(tmp_path, monkeypatch):
+    """生产库 time_key 是 VARCHAR；临时库曾用 TIMESTAMP，两者都要能读。"""
+    duckdb = pytest.importorskip("duckdb")
+    db_path = tmp_path / "kl_varchar.duckdb"
+    conn = duckdb.connect(str(db_path))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE kline (
+                code VARCHAR, kl_type VARCHAR, autype VARCHAR, time_key VARCHAR,
+                open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE,
+                volume DOUBLE, turnover DOUBLE, turnover_rate DOUBLE
+            )
+            """
+        )
+        rows = [
+            (
+                "sz.000001",
+                f"2026-01-{day:02d} 00:00:00",
+                10.0,
+                10.3,
+                9.8,
+                10.0 + day,
+                100.0,
+                1_000_000.0,
+                1.0,
+            )
+            for day in (1, 2, 3)
+        ]
+        conn.executemany(
+            "INSERT INTO kline VALUES "
+            "(?, 'K_DAY', 'QFQ', ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    finally:
+        conn.close()
+
+    import WebAPI.config as config
+
+    monkeypatch.setattr(config, "DUCKDB_PATH", str(db_path))
+
+    bars = factors.load_bars(["sz.000001"], days=60)
+
+    assert [bar["date"] for bar in bars["sz.000001"]] == [
+        "2026-01-01",
+        "2026-01-02",
+        "2026-01-03",
+    ]
+    assert bars["sz.000001"][-1]["close"] == pytest.approx(13.0)
 
 
 def test_load_bars_returns_empty_dict_on_duckdb_error(monkeypatch, caplog):

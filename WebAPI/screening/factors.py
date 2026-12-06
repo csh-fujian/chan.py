@@ -47,8 +47,10 @@ def _clean_codes(codes) -> list[str]:
 def load_bars(codes: list[str], days: int = 60) -> dict[str, list[dict]]:
     """批量取日线（升序），返回 ``{code: [bar, ...]}``。
 
-    bar 键：``date/open/high/low/close/volume/turnover/turnover_rate``。
-    请求但无数据的代码不出现在结果中；任何异常返回 ``{}``。
+    ``time_key`` 兼容 VARCHAR（生产库）与 TIMESTAMP（部分测试库）：先
+    ``TRY_CAST`` 再比较锚点。bar 键：``date/open/high/low/close/volume/
+    turnover/turnover_rate``。请求但无数据的代码不出现在结果中；任何异常
+    返回 ``{}``。
     """
     requested = _clean_codes(codes)
     if not requested:
@@ -59,6 +61,9 @@ def load_bars(codes: list[str], days: int = 60) -> dict[str, list[dict]]:
         lookback_days = 60
 
     placeholders = ", ".join("?" for _ in requested)
+    # 生产库的 time_key 是 VARCHAR（'YYYY-MM-DD HH:MM:SS'），测试库历史上
+    # 用过 TIMESTAMP；统一 TRY_CAST 到 TIMESTAMP 后再比较锚点，两种 schema
+    # 都可用，坏值按 NULL 排除（不会让整次选股失败）。
     sql = f"""
         SELECT code, time_key, open, high, low, close, volume, turnover,
                turnover_rate
@@ -66,8 +71,8 @@ def load_bars(codes: list[str], days: int = 60) -> dict[str, list[dict]]:
          WHERE code IN ({placeholders})
            AND kl_type = 'K_DAY'
            AND autype = 'QFQ'
-           AND time_key >= (
-                 SELECT max(time_key)
+           AND TRY_CAST(time_key AS TIMESTAMP) >= (
+                 SELECT max(TRY_CAST(time_key AS TIMESTAMP))
                    FROM kline
                   WHERE kl_type = 'K_DAY' AND autype = 'QFQ'
                ) - INTERVAL '1 day' * ?
