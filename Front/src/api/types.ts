@@ -780,6 +780,8 @@ export interface SignalEvent {
   closed_at: number | null
   /** 列表接口随行返回；详情接口返回全部周期 */
   outcomes?: SignalOutcome[]
+  /** 详情接口附带的近期公告与新闻（旧后端可能缺省，读取时必须容错） */
+  news?: NewsItem[]
 }
 
 /** 信号统计行（GET /api/signals/stats，Task 13b 使用） */
@@ -827,6 +829,85 @@ export interface SignalStatsQuery {
   kind?: string
   date_from?: string
   date_to?: string
+}
+
+// ---------------------------------------------------------------------------
+// 数据中心 / 新闻（GET /api/data/sources/health、GET /api/data/quotes、
+// GET /api/news、POST /api/news/refresh，Phase 2）
+// ---------------------------------------------------------------------------
+
+/** 数据源健康行（GET /api/data/sources/health 列表项） */
+export interface DataSourceHealth {
+  provider: string
+  api_name: string
+  /** 最近成功时间（ms 时间戳；从未成功为 null） */
+  last_success_at: number | null
+  /** 最近失败时间（ms 时间戳；从未失败为 null） */
+  last_failure_at: number | null
+  consecutive_failures: number
+  /** 平均耗时（ms；无样本为 null） */
+  avg_latency_ms: number | null
+  /** 熔断截止时间（ms 时间戳；未熔断为 null） */
+  breaker_open_until: number | null
+  last_error: string | null
+}
+
+/** 实时行情快照（GET /api/data/quotes 按 code 索引的值） */
+export interface Quote {
+  code: string
+  name: string | null
+  price: number | null
+  pre_close: number | null
+  open: number | null
+  high: number | null
+  low: number | null
+  volume: number | null
+  amount: number | null
+  /** 涨跌幅（百分点，如 1.23 表示 +1.23%） */
+  change_pct: number | null
+  /** 命中数据的提供者 */
+  provider: string | null
+  /** 快照时间（ms 时间戳） */
+  as_of: number | null
+}
+
+/** 行情字典：code → 快照 */
+export type QuoteMap = Record<string, Quote>
+
+/** 公告 / 新闻条目（GET /api/news 列表项；信号详情 news 字段同形） */
+export interface NewsItem {
+  id: number
+  source: string
+  code: string
+  title: string
+  url: string
+  /** 发布时间（ms 时间戳；未知为 null） */
+  published_at: number | null
+  summary: string
+}
+
+/** 新闻查询参数（GET /api/news） */
+export interface NewsQuery {
+  code?: string
+  source?: string
+  date_from?: string
+  date_to?: string
+  limit?: number
+}
+
+/** 新闻采集请求体（POST /api/news/refresh；后端将 codes 截断到 10 个） */
+export interface NewsRefreshBody {
+  codes?: string[]
+  /** 回溯天数 1~7（后端默认口径） */
+  days?: number
+}
+
+/** 新闻采集结果（POST /api/news/refresh） */
+export interface NewsRefreshResult {
+  fetched: number
+  inserted: number
+  /** 采集失败的交易日（YYYY-MM-DD） */
+  failed_dates: string[]
 }
 
 // ---------------------------------------------------------------------------
