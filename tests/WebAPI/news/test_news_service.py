@@ -78,11 +78,22 @@ def test_refresh_sets_content_hash_formula(monkeypatch):
     assert inserted[0]["content_hash"] == expected
 
 
-def test_refresh_empty_codes_short_circuits(monkeypatch):
+def test_refresh_empty_codes_skips_announcements_but_runs_rss(monkeypatch):
     def fail(*args, **kwargs):  # pragma: no cover - 不应被调用
-        pytest.fail("空代码列表不应触网")
+        pytest.fail("空代码列表不应抓公告")
+
+    rss_calls: list[str] = []
 
     monkeypatch.setattr(news_service.eastmoney, "fetch_announcements", fail)
+    monkeypatch.setattr(news_service.search, "fetch", fail)
+    monkeypatch.setattr(
+        news_service.rss, "feeds", lambda: ["https://f.example/rss"]
+    )
+    monkeypatch.setattr(
+        news_service.rss,
+        "fetch",
+        lambda url, limit=20: (rss_calls.append(url), [])[1],
+    )
     monkeypatch.setattr(
         news_service.news_store, "upsert_items", lambda items: 0
     )
@@ -92,6 +103,7 @@ def test_refresh_empty_codes_short_circuits(monkeypatch):
         "inserted": 0,
         "failed_dates": [],
     }
+    assert rss_calls == ["https://f.example/rss"]
 
 
 def test_refresh_empty_results_do_not_raise(monkeypatch):
