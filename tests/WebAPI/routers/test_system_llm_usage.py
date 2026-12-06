@@ -99,7 +99,10 @@ async def test_usage_list_defaults_to_current_month(client, user_header, fake_us
     assert fake_usage["summary"] == current
 
 
-@pytest.mark.parametrize("month", ["2026-13", "2026-1", "26-01", "2026/01", "2026-01-01"])
+@pytest.mark.parametrize(
+    "month",
+    ["2026-13", "2026-1", "26-01", "2026/01", "2026-01-01", "9999-12"],
+)
 async def test_usage_invalid_month_returns_422(
     client, user_header, fake_usage, month
 ):
@@ -109,6 +112,27 @@ async def test_usage_invalid_month_returns_422(
 
     assert resp.status_code == 422
     assert "summary" not in fake_usage
+
+
+async def test_usage_summary_overflow_month_returns_422(
+    client, user_header, fake_usage
+):
+    resp = await client.get(
+        "/api/system/llm/usage/summary?month=9999-12", headers=user_header
+    )
+
+    assert resp.status_code == 422
+    assert "summary" not in fake_usage
+
+
+async def test_usage_accepts_max_supported_year(client, user_header, fake_usage):
+    resp = await client.get(
+        "/api/system/llm/usage?month=9998-12", headers=user_header
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["month"] == "9998-12"
+    assert fake_usage["list"]["month"] == "9998-12"
 
 
 async def test_usage_summary_endpoint(client, user_header, fake_usage):

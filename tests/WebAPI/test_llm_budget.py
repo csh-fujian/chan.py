@@ -131,6 +131,27 @@ def test_malformed_dsn_is_silent(monkeypatch):
     assert llm_usage_store.month_cost("2026-01") == 0.0
 
 
+def test_month_overflow_raises_domain_error_and_reads_degrade(monkeypatch):
+    """9999-12 的次月初溢出 10000 年：边界抛 ValueError，读取接口降级为空/0。"""
+    # 读取接口先算边界，越界时不触 PG 即返回空值，绝不把异常抛给路由。
+    monkeypatch.setattr(
+        llm_usage_store,
+        "_connect_with_tables",
+        lambda: pytest.fail("越界月份不应触 PG"),
+    )
+    with pytest.raises(ValueError, match="月份超出支持范围"):
+        llm_usage_store._month_bounds("9999-12")
+
+    assert llm_usage_store.list_usage("9999-12") == []
+    assert llm_usage_store.month_summary("9999-12") == {
+        "total_cost": 0.0,
+        "total_calls": 0,
+        "by_scene": [],
+        "by_model": [],
+    }
+    assert llm_usage_store.month_cost("9999-12") == 0.0
+
+
 def test_current_month_and_bounds_are_deterministic(monkeypatch):
     key, start, end = llm_usage_store._month_bounds("2026-12")
     assert key == "2026-12"

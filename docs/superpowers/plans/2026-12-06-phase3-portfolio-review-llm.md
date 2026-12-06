@@ -178,7 +178,7 @@
 - Test: `tests/WebAPI/routers/test_llm_usage_api.py`
 
 **Interfaces:**
-- `GET /api/system/llm/usage?month=YYYY-MM&scene=&limit=100`（`manage`）→ `{items, summary}`；`GET /api/system/llm/usage/summary?month=` → `{total_cost,total_calls,by_scene,by_model}`；`GET /api/system/llm/budget` → `{month, cost, budget, exceeded}`。
+- `GET /api/system/llm/usage?month=YYYY-MM&scene=&limit=100`（`manage`）→ `{month, items, summary}`；`GET /api/system/llm/usage/summary?month=` → `{month, total_cost,total_calls,by_scene,by_model}`；`GET /api/system/llm/budget` → `{month, cost, budget, exceeded}`。
 - 前端：系统页新增「LLM 用量」标签（`manage`）：卡片（本月费用/调用数/预算/是否超限）、按场景与按模型表、最近调用表（时间/场景/模型/tokens/耗时/费用）。
 
 - [ ] **Step 1: 路由 + 测试**；`Step 2: 前端面板/类型/构建`；`Step 3: 提交` `前端：LLM 用量与预算`。

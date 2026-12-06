@@ -25,6 +25,9 @@ log = logging.getLogger("llm.usage_store")
 
 _pg_down = False
 
+# 月份年份上限：保证「次月初」仍落在 datetime 支持的 1..9999 年。
+_MAX_MONTH_YEAR = 9998
+
 _COLUMNS = (
     "id, scene, provider, model, prompt_tokens, completion_tokens, "
     "latency_ms, cost, created_at"
@@ -129,6 +132,9 @@ def _month_bounds(month: str = "") -> tuple[str, datetime, datetime]:
 
     起止为**应用本地时区**的 aware datetime，直接作为 timestamptz 参数传入 SQL，
     避免把裸日期字符串交给 PG 按会话时区解释导致的预算窗口偏移。
+
+    年份上限 9998：``9999-12`` 的次月初为 10000 年，超出 ``datetime`` 支持范围，
+    这里统一抛 ``ValueError``（读取接口会兜住并降级为空值）。
     """
     text = str(month or "").strip()
     try:
@@ -141,12 +147,17 @@ def _month_bounds(month: str = "") -> tuple[str, datetime, datetime]:
     else:
         year, mon = parsed.year, parsed.month
     key = f"{year:04d}-{mon:02d}"
+    if year < 1 or year > _MAX_MONTH_YEAR:
+        raise ValueError(f"月份超出支持范围: {key}")
     tz = datetime.now().astimezone().tzinfo
-    start = datetime(year, mon, 1, tzinfo=tz)
-    if mon == 12:
-        end = datetime(year + 1, 1, 1, tzinfo=tz)
-    else:
-        end = datetime(year, mon + 1, 1, tzinfo=tz)
+    try:
+        start = datetime(year, mon, 1, tzinfo=tz)
+        if mon == 12:
+            end = datetime(year + 1, 1, 1, tzinfo=tz)
+        else:
+            end = datetime(year, mon + 1, 1, tzinfo=tz)
+    except (OverflowError, ValueError) as e:
+        raise ValueError(f"月份超出支持范围: {key}") from e
     return key, start, end
 
 
@@ -236,27 +247,31 @@ def record(
 def list_usage(
     month: str = "", scene: str = "", limit: int = 200
 ) -> list[dict[str, Any]]:
-    """按月（默认当前月）/场景列出用量，``created_at`` 倒序。"""
-    _, start, end = _month_bounds(month)
-    clamped = _clamp_limit(limit)
-    sql = f"""
-        SELECT {_COLUMNS}
-        FROM llm_usage
-        WHERE created_at >= %s
-          AND created_at <  %s
-    """
-    params: list[Any] = [start, end]
-    scene_text = str(scene or "").strip()
-    if scene_text:
-        sql += " AND scene = %s"
-        params.append(scene_text)
-    sql += " ORDER BY created_at DESC, id DESC LIMIT %s"
-    params.append(clamped)
+    """按月（默认当前月）/场景列出用量，``created_at`` 倒序。
 
-    conn = _connect_with_tables()
-    if conn is None:
-        return []
+    月份/边界等任何异常都降级为空列表（不向路由抛 500）。
+    """
+    clamped = _clamp_limit(limit)
+    conn = None
     try:
+        _, start, end = _month_bounds(month)
+        sql = f"""
+            SELECT {_COLUMNS}
+            FROM llm_usage
+            WHERE created_at >= %s
+              AND created_at <  %s
+        """
+        params: list[Any] = [start, end]
+        scene_text = str(scene or "").strip()
+        if scene_text:
+            sql += " AND scene = %s"
+            params.append(scene_text)
+        sql += " ORDER BY created_at DESC, id DESC LIMIT %s"
+        params.append(clamped)
+
+        conn = _connect_with_tables()
+        if conn is None:
+            return []
         with conn.cursor() as cur:
             cur.execute(sql, params)
             return [_row_to_usage(row) for row in cur.fetchall()]
@@ -264,7 +279,8 @@ def list_usage(
         log.warning("读取 LLM 用量失败（按空处理）: %s", e)
         return []
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _empty_bucket() -> dict[str, Any]:
@@ -288,11 +304,12 @@ def month_summary(month: str = "") -> dict[str, Any]:
     各项为 0 / 空列表。分组按成本倒序、再按名称升序。
     """
     empty = {"total_cost": 0.0, "total_calls": 0, "by_scene": [], "by_model": []}
-    _, start, end = _month_bounds(month)
-    conn = _connect_with_tables()
-    if conn is None:
-        return empty
+    conn = None
     try:
+        _, start, end = _month_bounds(month)
+        conn = _connect_with_tables()
+        if conn is None:
+            return empty
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -309,7 +326,8 @@ def month_summary(month: str = "") -> dict[str, Any]:
         log.warning("汇总 LLM 用量失败（按空处理）: %s", e)
         return empty
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
     by_scene: dict[str, dict[str, Any]] = {}
     by_model: dict[tuple[str, str], dict[str, Any]] = {}
@@ -342,12 +360,13 @@ def month_summary(month: str = "") -> dict[str, Any]:
 
 
 def month_cost(month: str = "") -> float:
-    """月度总成本；PG 不可用时返回 0.0。"""
-    _, start, end = _month_bounds(month)
-    conn = _connect_with_tables()
-    if conn is None:
-        return 0.0
+    """月度总成本；PG 不可用或月份越界等异常时返回 0.0。"""
+    conn = None
     try:
+        _, start, end = _month_bounds(month)
+        conn = _connect_with_tables()
+        if conn is None:
+            return 0.0
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -364,7 +383,8 @@ def month_cost(month: str = "") -> float:
         log.warning("读取 LLM 月度成本失败（按 0 处理）: %s", e)
         return 0.0
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def budget_exceeded() -> bool:

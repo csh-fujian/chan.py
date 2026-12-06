@@ -60,7 +60,7 @@ def _check_date_param(value: str, name: str) -> str:
 
 
 def _check_month_param(value: str) -> str:
-    """月份查询参数校验（严格 YYYY-MM），空串表示当前月；非法 → 422。"""
+    """月份查询参数校验（严格 YYYY-MM，年份 ≤ 9998），空串表示当前月；非法 → 422。"""
     if not value:
         return value
     if not _MONTH_PATTERN.match(value):
@@ -69,6 +69,9 @@ def _check_month_param(value: str) -> str:
         datetime.strptime(value, "%Y-%m")
     except ValueError:
         raise HTTPException(status_code=422, detail="month 需为 YYYY-MM 格式")
+    if int(value[:4]) > 9998:
+        # 9999-12 的次月初为 10000 年，超出 datetime 支持范围。
+        raise HTTPException(status_code=422, detail="month 年份需不超过 9998")
     return value
 
 
