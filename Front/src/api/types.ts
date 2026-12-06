@@ -1265,6 +1265,75 @@ export interface LlmBudget {
 }
 
 // ---------------------------------------------------------------------------
+// 系统诊断（Phase 4 Task 4，GET /system/doctor，manage 权限）
+// ---------------------------------------------------------------------------
+export interface DoctorPgStatus {
+  ok: boolean
+  detail: string
+}
+
+export interface DoctorDuckdbStatus {
+  ok: boolean
+  latest_bar: string | null
+  detail: string
+}
+
+export interface DoctorLlmStatus {
+  configured: boolean
+  provider: string
+  model: string
+  detail: string
+}
+
+export interface DoctorDataSource {
+  provider: string
+  api_name: string
+  consecutive_failures: number
+  breaker_open_until: number | null
+  last_error: string | null
+}
+
+export interface DoctorNotifyChannel {
+  name: string
+  configured: boolean
+}
+
+export interface DoctorNotifyStatus {
+  ok: boolean
+  detail?: string
+  channels: DoctorNotifyChannel[]
+  routes_enabled: number
+  recent_failed: number
+}
+
+export interface DoctorTasksStatus {
+  ok: boolean
+  detail?: string
+  running: number
+  recent_failed: number
+}
+
+export interface DoctorFeatures {
+  portfolio: boolean
+  review: boolean
+  news: boolean
+  screening: boolean
+  alerts: boolean
+}
+
+/** GET /system/doctor 响应（各段独立降级，接口本身始终 200） */
+export interface SystemDoctorReport {
+  checked_at: number
+  pg: DoctorPgStatus
+  duckdb: DoctorDuckdbStatus
+  llm: DoctorLlmStatus
+  data_sources: DoctorDataSource[]
+  notify: DoctorNotifyStatus
+  tasks: DoctorTasksStatus
+  features?: DoctorFeatures
+}
+
+// ---------------------------------------------------------------------------
 // 缠论参数配置（chan-config-panel）
 // ---------------------------------------------------------------------------
 /** 参数控件类型 */
