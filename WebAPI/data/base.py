@@ -5,7 +5,8 @@
 
 - ``price`` / ``pre_close`` / ``open`` / ``high`` / ``low``：元；
 - ``volume``：股（源为「手」时 ×100）；
-- ``amount``：元（源为「万元」时 ×10000）；
+- ``amount``：源币种金额（元/港元/美元，见 ``quote.currency``；源为万元时
+  ×10000）；
 - ``currency``：报价币种，A 股 ``CNY``、港股 ``HKD``、美股 ``USD``（市场识别
   与代码归一见 ``WebAPI.markets``）。
 
