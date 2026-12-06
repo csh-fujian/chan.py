@@ -188,13 +188,15 @@
 **Files:**
 - Modify: `CLAUDE.md`（Phase 3 验收、环境变量表）、`docs/superpowers/plans/2026-12-06-phase3-portfolio-review-llm.md`（如接受偏差）
 
-- [ ] **Step 1: 全量门禁 + 前端构建**。
-- [ ] **Step 2: 10 只样本验收**：
+- [x] **Step 1: 全量门禁 + 前端构建**。
+- [x] **Step 2: 10 只样本验收**：
   - 创建临时账户（初始资金 100000），导入 3–5 条成交（含一次卖出），查持仓/估值/汇总，删除成交后重算，最后删除账户；
   - `POST /api/review/generate` 生成当日复盘（行情/新闻网络可能失败，记录实际），查 `GET /latest`；
   - 触发一次 LLM 调用（QA 或复盘），查用量记录与月度汇总；设 `LLM_MONTHLY_BUDGET=0.0001` 验证预算拦截（在独立进程/临时环境中，避免污染真实配置）；
   - 记录所有输出，不虚构。
-- [ ] **Step 3: 写 `CLAUDE.md` 验收记录，提交 `文档：Phase 3 验收记录`**。
+- [x] **Step 3: 写 `CLAUDE.md` 验收记录，提交 `文档：Phase 3 验收记录`**。
+
+**Task 9 执行偏差（已接受）**：按用户约束「避免真实 LLM 费用」，Step 2 的「触发一次真实 LLM 调用」与「临时 `LLM_MONTHLY_BUDGET=0.0001` 验证拦截」未执行；复盘以 `use_llm=false` 生成，预算拦截改由已通过的 `tests/WebAPI/test_llm_usage.py::test_budget_exceeded_blocks_complete_but_records_blocked_attempt` / `test_llm_budget.py` 覆盖。复盘指数/广度/涨停/板块/新闻按要求以空返回占位（不联网、不跑新闻抓取），真实网络数据留待手工验收。
 
 ## Self-Review
 
