@@ -761,3 +761,58 @@ async def test_import_same_id_different_content_returns_409(
         headers=admin_header,
     )
     assert second.status_code == 409
+
+
+@requires_pg
+def test_import_claim_and_write_are_one_transaction(pg_conn, monkeypatch):
+    """认领后写入失败 → import 行与成交/现金一起回滚；同 id 可重试成功。"""
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    csv_text = HEADER + "2026-01-06,600000,buy,100,10,0,原子导入\n"
+
+    def _import_rows() -> int:
+        with pg_conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM portfolio_import WHERE account_id = %s",
+                (account["id"],),
+            )
+            return int(cur.fetchone()[0])
+
+    real_replace = portfolio_store._replace_positions_cur
+
+    def _boom(_cur, _account_id, _rows):
+        raise RuntimeError("模拟持仓覆盖失败")
+
+    monkeypatch.setattr(portfolio_store, "_replace_positions_cur", _boom)
+
+    with pytest.raises(RuntimeError, match="模拟持仓覆盖失败"):
+        service.import_csv_text(
+            account["id"], csv_text, import_id="atomic-1"
+        )
+
+    # 认领行随事务回滚，不会出现「已认领但没写入」的永久丢失。
+    assert _import_rows() == 0
+    assert portfolio_store.list_all_trades(account["id"]) == []
+    assert portfolio_store.list_cash(account["id"]) == []
+
+    monkeypatch.setattr(
+        portfolio_store, "_replace_positions_cur", real_replace
+    )
+    retried = service.import_csv_text(
+        account["id"], csv_text, import_id="atomic-1"
+    )
+
+    assert retried["imported"] == 1
+    assert _import_rows() == 1
+    assert len(portfolio_store.list_all_trades(account["id"])) == 1
+    assert len(portfolio_store.list_cash(account["id"])) == 1
+
+    replay = service.import_csv_text(
+        account["id"], csv_text, import_id="atomic-1"
+    )
+    assert replay == {
+        "duplicate": True,
+        "valid": 0,
+        "errors": [],
+        "imported": 0,
+    }

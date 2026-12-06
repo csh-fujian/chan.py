@@ -25,7 +25,7 @@ from ..data import get_manager
 from ..llm_prompts import build_review_prompt
 from ..news import news_store
 from ..news.context import format_day
-from ..notify import notifier
+from ..notify import notifier, route_store
 from . import review_store
 
 log = logging.getLogger("review.service")
@@ -388,11 +388,20 @@ def _llm_summary(payload: dict) -> str:
 
 
 def _push(day: str, market: str, markdown: str) -> tuple[bool, int]:
-    """推送 ``review.daily``，返回 ``(至少一个渠道成功, 投递记录数)``。
+    """推送 ``review.daily``，返回 ``(是否已投递, 本次投递记录数)``。
 
-    失败只记日志；``notify`` 对失败/跳过也会返回记录，故成功判定必须看
-    记录里的 ``status``，不能只看列表是否为空。
+    同一交易日重复生成复用 ``event_key``：若今天已有成功投递记录则跳过本次
+    推送，返回 ``(True, 0)``（事件已完成投递）。失败只记日志；``notify`` 对
+    失败/跳过也会返回记录，故成功判定必须看记录里的 ``status``。
     """
+    event_key = f"review.daily:{market}:{day}"
+    try:
+        if route_store.has_ok_delivery(event_key):
+            log.info("复盘 %s 今日已成功推送，跳过重复投递", event_key)
+            return True, 0
+    except Exception as e:  # noqa: BLE001 - 去重失败不影响正常推送
+        log.warning("复盘推送去重检查失败（继续推送）: %s", e)
+
     try:
         records = notifier.notify(
             notifier.Message(
@@ -402,8 +411,8 @@ def _push(day: str, market: str, markdown: str) -> tuple[bool, int]:
                 context={
                     "trade_date": day,
                     "market": market,
-                    # 同一交易日重复生成时复用同一事件键，避免重复投递累积。
-                    "event_key": f"review.daily:{market}:{day}",
+                    # 同日重复生成复用同一事件键：既做投递审计，也用于去重。
+                    "event_key": event_key,
                 },
             )
         )

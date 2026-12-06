@@ -470,10 +470,14 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
   拒绝未来 `trade_date`，避免把实时数据写成未来日。
 - **现金闭环**：成交在同一事务内自动写配对现金流水（买入 `-(qty*price+fee)`、
   卖出 `+(qty*price-fee)`），删除成交写反向流水冲销；手工现金仅用于存取。
-  因此正常账本满足 `total_assets == initial_cash + total_pnl`。
+  **在无外部现金流（无手工存入/取出）且全部持仓都有有效价格时**，正常账本满足
+  `total_assets == initial_cash + total_pnl`；有手工存取时现金会增减而盈亏不变，
+  有持仓缺价时市值/浮盈按缺失处理，这两种情况下恒等式不成立。
   **迁移注意**：本规则上线前创建的旧账本没有自动现金行，**不做回填**；旧账本
   的 `total_assets` 与 `total_pnl` 可能不满足上述恒等式，如需修正请人工核对后
-  用「现金存取」补录，不要跑批量回填脚本。
+  用「现金存取」补录，不要跑批量回填脚本。特别提醒：删除旧账本成交会按当前
+  规则写一条反向现金流水，而该成交原本没有对应现金行，等于凭空加减一笔现金；
+  删除旧账本成交前必须人工确认，或先补齐其现金流水。
 - **逐信号盈亏** `GET /api/portfolio/accounts/{id}/signals?from=&to=`（仅统计
   `signal_event_id` 非空的成交）：`avg_buy_price = buy_amount / buy_qty`；
   `realized_pnl = sell_amount - sell_qty * avg_buy_price`；剩余成本

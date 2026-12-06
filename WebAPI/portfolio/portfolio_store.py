@@ -611,6 +611,74 @@ def add_trade(
         conn.close()
 
 
+def _trade_insert_values(account_id: int, rows: list[dict]) -> list[tuple]:
+    """把已校验成交行转为 INSERT 参数（malformed 行在取连接前即抛 ValueError）。"""
+    return [
+        (
+            int(account_id),
+            str(row.get("code") or ""),
+            str(row.get("side") or "").strip().lower(),
+            float(row.get("qty") or 0),
+            float(row.get("price") or 0),
+            float(row.get("fee") or 0),
+            _date_text(row.get("traded_at")),
+            int(row["signal_event_id"])
+            if row.get("signal_event_id") is not None
+            else None,
+            str(row.get("note") or ""),
+        )
+        for row in rows
+    ]
+
+
+def _insert_trades_with_cash_cur(
+    cur, account_id: int, values: list[tuple], positions_builder=None
+) -> list[dict]:
+    """当前事务内插入成交 + 配对现金流水，并可选覆盖持仓；返回成交列表。"""
+    inserted = execute_values(
+        cur,
+        f"""
+        INSERT INTO portfolio_trade
+            (account_id, code, side, qty, price, fee, traded_at,
+             signal_event_id, note)
+        VALUES %s
+        RETURNING {_TRADE_COLS}
+        """,
+        values,
+        fetch=True,
+        page_size=max(1, len(values)),
+    )
+    saved = [_row_to_trade(row) for row in inserted]
+    if saved:
+        execute_values(
+            cur,
+            """
+            INSERT INTO portfolio_cash
+                (account_id, amount, occurred_at, note)
+            VALUES %s
+            """,
+            [
+                (
+                    int(account_id),
+                    _cash_amount(
+                        trade["side"],
+                        trade["qty"],
+                        trade["price"],
+                        trade["fee"],
+                    ),
+                    _date_text(trade["traded_at"]),
+                    _cash_note(trade),
+                )
+                for trade in saved
+            ],
+            page_size=max(1, len(saved)),
+        )
+    if positions_builder is not None:
+        rebuilt = positions_builder(saved)
+        _replace_positions_cur(cur, account_id, rebuilt)
+    return saved
+
+
 def add_trades_bulk(
     account_id: int,
     rows: list[dict],
@@ -629,22 +697,7 @@ def add_trades_bulk(
         return []
 
     # 先完成行转换再取连接：任何 malformed row 都不会占用/泄漏连接。
-    values = [
-        (
-            int(account_id),
-            str(row.get("code") or ""),
-            str(row.get("side") or "").strip().lower(),
-            float(row.get("qty") or 0),
-            float(row.get("price") or 0),
-            float(row.get("fee") or 0),
-            _date_text(row.get("traded_at")),
-            int(row["signal_event_id"])
-            if row.get("signal_event_id") is not None
-            else None,
-            str(row.get("note") or ""),
-        )
-        for row in rows
-    ]
+    values = _trade_insert_values(account_id, rows)
 
     _ensure_tables()
     conn = _get_pg_conn()
@@ -653,49 +706,98 @@ def add_trades_bulk(
 
     try:
         with conn.cursor() as cur:
-            inserted = execute_values(
-                cur,
-                f"""
-                INSERT INTO portfolio_trade
-                    (account_id, code, side, qty, price, fee, traded_at,
-                     signal_event_id, note)
-                VALUES %s
-                RETURNING {_TRADE_COLS}
-                """,
-                values,
-                fetch=True,
-                page_size=max(1, len(values)),
+            saved = _insert_trades_with_cash_cur(
+                cur, account_id, values, positions_builder
             )
-            saved = [_row_to_trade(row) for row in inserted]
-            if saved:
-                execute_values(
-                    cur,
-                    """
-                    INSERT INTO portfolio_cash
-                        (account_id, amount, occurred_at, note)
-                    VALUES %s
-                    """,
-                    [
-                        (
-                            int(account_id),
-                            _cash_amount(
-                                trade["side"],
-                                trade["qty"],
-                                trade["price"],
-                                trade["fee"],
-                            ),
-                            _date_text(trade["traded_at"]),
-                            _cash_note(trade),
-                        )
-                        for trade in saved
-                    ],
-                    page_size=max(1, len(saved)),
-                )
-            if positions_builder is not None:
-                rebuilt = positions_builder(saved)
-                _replace_positions_cur(cur, account_id, rebuilt)
         conn.commit()
         return saved
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def add_trades_bulk_idempotent(
+    account_id: int,
+    import_id: str,
+    payload_hash: str,
+    rows: list[dict],
+    positions_builder=None,
+) -> dict:
+    """单事务完成「认领 import_id + 插入成交/现金 + 覆盖持仓」的幂等批量导入。
+
+    与「先 ``claim_import`` 再 ``add_trades_bulk``」不同，认领与写入在同一
+    事务：批量写入/持仓覆盖任一步失败会连同 ``portfolio_import`` 行一起回滚，
+    同一 ``import_id`` 可安全重试，不会出现「已认领但数据未写入」的永久丢失。
+
+    返回 ``{"duplicate": bool, "imported": int, "trades": list}``：
+
+    - 首次：插入 import 行、成交、现金与持仓后提交，``duplicate=False``；
+    - 同 id 同 hash：不写任何数据，``{"duplicate": True, "imported": 0}``；
+    - 同 id 不同 hash：抛 :class:`ImportConflict`（路由 409）。
+
+    PG 不可用抛 ``StoreUnavailable``。
+    """
+    if not rows:
+        return {"duplicate": False, "imported": 0, "trades": []}
+
+    text_id = str(import_id or "").strip()
+    if not text_id:
+        raise ValueError("import_id 不能为空")
+    digest = str(payload_hash or "")
+    # 先完成行转换再取连接：malformed row 不会占用连接，也不会留下 import 行。
+    values = _trade_insert_values(account_id, rows)
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("组合存储不可用")
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO portfolio_import
+                    (account_id, import_id, payload_hash, imported)
+                VALUES (%s, %s, %s, 0)
+                ON CONFLICT (account_id, import_id) DO NOTHING
+                RETURNING id
+                """,
+                (int(account_id), text_id, digest),
+            )
+            claimed = cur.fetchone()
+            if claimed is None:
+                cur.execute(
+                    """
+                    SELECT payload_hash
+                      FROM portfolio_import
+                     WHERE account_id = %s AND import_id = %s
+                    """,
+                    (int(account_id), text_id),
+                )
+                existing = cur.fetchone()
+                if existing is not None and str(existing[0] or "") == digest:
+                    conn.rollback()
+                    return {"duplicate": True, "imported": 0, "trades": []}
+                raise ImportConflict("import_id 已存在且内容不一致")
+
+            saved = _insert_trades_with_cash_cur(
+                cur, account_id, values, positions_builder
+            )
+            cur.execute(
+                """
+                UPDATE portfolio_import
+                   SET imported = %s
+                 WHERE account_id = %s AND import_id = %s
+                """,
+                (len(saved), int(account_id), text_id),
+            )
+        conn.commit()
+        return {"duplicate": False, "imported": len(saved), "trades": saved}
+    except ImportConflict:
+        conn.rollback()
+        raise
     except Exception:
         conn.rollback()
         raise
@@ -912,7 +1014,12 @@ def delete_trade(trade_id: int) -> bool:
 # ---- CSV 导入幂等 ----
 
 def claim_import(account_id: int, import_id: str, payload_hash: str) -> bool:
-    """认领一次导入请求；返回 ``True`` 表示首次、``False`` 表示同内容重放。
+    """独立认领一次导入请求（兼容保留；新导入请用 ``add_trades_bulk_idempotent``）。
+
+    本函数会**先提交**认领行，若随后写入失败会留下「已认领未写入」的记录；
+    服务导入已改为在同事务内认领+写入，不再调用本函数。
+
+    返回 ``True`` 表示首次、``False`` 表示同内容重放。
 
     - 首次 ``(account_id, import_id)``：插入一行并返回 ``True``；
     - 同 ``import_id`` 且 ``payload_hash`` 相同：返回 ``False``（调用方不再写入）；

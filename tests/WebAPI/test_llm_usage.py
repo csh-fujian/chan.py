@@ -183,10 +183,9 @@ def test_complete_stream_without_usage_records_estimates(monkeypatch, recorded):
 
 
 def test_stream_retries_once_without_stream_options_on_400(monkeypatch, recorded):
-    """供应商 400 且提示不认识 stream_options 时，去掉参数重试一次。"""
-    first = FakeResponse(
-        {"error": "unknown field: stream_options"}, status_code=400
-    )
+    """供应商返回任意 HTTP 400 时，去掉 stream_options 重试一次。"""
+    # 任意 400 都应重试一次（兼容实现未必提 stream_options）。
+    first = FakeResponse({"error": "bad request"}, status_code=400)
     second = FakeResponse(lines=_sse({"choices": [{"delta": {"content": "a"}}]}))
     payloads: list[dict] = []
 

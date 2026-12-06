@@ -117,11 +117,12 @@ def _stream_include_usage() -> bool:
 
 
 def _stream_options_unsupported(exc: "LLMError") -> bool:
-    """供应商 400 且提示不认识 stream_options 时，降级重试一次。"""
-    text = str(exc or "").lower()
-    return "http 400" in text and (
-        "stream_options" in text or "unknown" in text
-    )
+    """流式请求是否应去掉 ``stream_options`` 重试。
+
+    只要供应商返回 HTTP 400 就重试一次（不同兼容实现报错文案各异，可能完全
+    不提 ``stream_options``）；仍然 400 则把第二次错误抛给上层。
+    """
+    return "http 400" in str(exc or "").lower()
 
 
 def _estimate_usage(

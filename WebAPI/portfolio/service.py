@@ -368,29 +368,35 @@ def import_trades(
     if errors or dry_run or not prepared:
         return result
 
+    def _positions_builder(saved_trades):
+        return positions.rebuild(account_id, [*existing, *saved_trades])
+
     text_id = str(import_id or "").strip()
     if text_id:
-        claimed = portfolio_store.claim_import(
-            account_id, text_id, payload_hash or _payload_hash(prepared)
+        # 认领 import_id 与写入同事务：写入失败时 import 行一并回滚，可安全重试。
+        outcome = portfolio_store.add_trades_bulk_idempotent(
+            account_id,
+            text_id,
+            payload_hash or _payload_hash(prepared),
+            prepared,
+            positions_builder=_positions_builder,
         )
-        if not claimed:
+        if outcome.get("duplicate"):
             return {
                 "duplicate": True,
                 "valid": 0,
                 "errors": [],
                 "imported": 0,
             }
+        result["imported"] = int(outcome.get("imported") or 0)
+        return result
 
     saved = portfolio_store.add_trades_bulk(
         account_id,
         prepared,
-        positions_builder=lambda saved_trades: positions.rebuild(
-            account_id, [*existing, *saved_trades]
-        ),
+        positions_builder=_positions_builder,
     )
     result["imported"] = len(saved)
-    if text_id:
-        portfolio_store.mark_imported(account_id, text_id, result["imported"])
     return result
 
 
@@ -619,24 +625,26 @@ def signals(account_id: int, from_: str = "", to: str = "") -> list[dict]:
         sell_amount = round(group["sell_amount"], 2)
         avg_buy = round(buy_amount / buy_qty, 4) if buy_qty > 0 else None
         net_qty = round(buy_qty - sell_qty, 4)
-        realized = (
-            round(sell_amount - sell_qty * avg_buy, 2)
-            if avg_buy is not None
-            else None
-        )
-        remaining_cost = (
-            round(net_qty * avg_buy, 2) if avg_buy is not None else 0.0
-        )
 
         codes = sorted(code for code in group["codes"] if code)
         # 逐信号行按单一价格口径展示：有多代码时取排序后的首个代码价格。
         price = prices.get(codes[0]) if codes else None
-        if price is not None:
-            market_value = round(net_qty * price, 2)
-            unrealized = round(market_value - remaining_cost, 2)
-        else:
+
+        if buy_qty <= 0 or avg_buy is None:
+            # 窗口内只有卖出（买入发生在窗口外）：没有可归属的买入成本，
+            # 不臆造负市值/负浮亏；数量仍按 buys-sells 给出。
+            realized = None
             market_value = None
             unrealized = None
+        else:
+            realized = round(sell_amount - sell_qty * avg_buy, 2)
+            remaining_cost = round(net_qty * avg_buy, 2)
+            if price is not None:
+                market_value = round(net_qty * price, 2)
+                unrealized = round(market_value - remaining_cost, 2)
+            else:
+                market_value = None
+                unrealized = None
 
         rows.append(
             {

@@ -511,3 +511,50 @@ def test_signals_filters_by_date_and_handles_missing_price(pg_conn, monkeypatch)
     assert rows[0]["market_value"] is None
     assert rows[0]["unrealized_pnl"] is None
     assert rows[0]["realized_pnl"] == pytest.approx(0)
+
+
+def test_signals_sell_only_window_returns_null_pnl(pg_conn, monkeypatch):
+    """窗口内只有卖出（买入在窗口外）时不臆造负市值/负浮亏。"""
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account("卖出窗口账户", initial_cash=100000)
+
+    service.add_trade(
+        account["id"],
+        {
+            "code": "sh.600000",
+            "side": "buy",
+            "qty": 100,
+            "price": 10,
+            "fee": 0,
+            "traded_at": "2026-01-05",
+            "signal_event_id": 11,
+        },
+    )
+    service.add_trade(
+        account["id"],
+        {
+            "code": "sh.600000",
+            "side": "sell",
+            "qty": 40,
+            "price": 12,
+            "fee": 0,
+            "traded_at": "2026-02-05",
+            "signal_event_id": 11,
+        },
+    )
+
+    manager = _FakeManager(
+        {"sh.600000": {"name": "浦发银行", "price": 12}}
+    )
+    monkeypatch.setattr(service, "get_manager", lambda: manager)
+
+    rows = service.signals(account["id"], from_="2026-02-01", to="2026-02-28")
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["buy_qty"] == pytest.approx(0)
+    assert row["avg_buy_price"] is None
+    assert row["net_qty"] == pytest.approx(-40)
+    assert row["realized_pnl"] is None
+    assert row["market_value"] is None
+    assert row["unrealized_pnl"] is None

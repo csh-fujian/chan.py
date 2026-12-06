@@ -675,3 +675,43 @@ def test_store_failure_aborts_before_push(env, fake_notifier, monkeypatch):
         service.generate(TODAY)
 
     assert sent == []
+
+
+def test_push_skips_when_today_already_delivered(env, monkeypatch):
+    """同一 event_key 今天已有成功投递时跳过 notify（不重复推送）。"""
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+    seen: list[str] = []
+    monkeypatch.setattr(
+        service.route_store,
+        "has_ok_delivery",
+        lambda event_key, today_only=True: seen.append(event_key) or True,
+    )
+    monkeypatch.setattr(
+        service.notifier,
+        "notify",
+        lambda message: pytest.fail("已投递的复盘不应再次 notify"),
+    )
+
+    result = service.generate(TODAY, use_llm=False)
+
+    assert seen == [f"review.daily:cn:{TODAY}"]
+    assert result["pushed"] is True
+    assert result["attempted"] == 0
+
+
+def test_push_proceeds_when_dedup_check_fails(env, fake_notifier, monkeypatch):
+    notifier, sent = fake_notifier()
+    monkeypatch.setattr(service, "notifier", notifier)
+    monkeypatch.setattr(service, "REVIEW_LLM_ENABLED", False)
+
+    def _boom(_event_key, today_only=True):
+        raise RuntimeError("route store down")
+
+    monkeypatch.setattr(service.route_store, "has_ok_delivery", _boom)
+
+    result = service.generate(TODAY, use_llm=False)
+
+    assert result["pushed"] is True
+    assert result["attempted"] == 1
+    assert len(sent) == 1
+    assert sent[0].context["event_key"] == f"review.daily:cn:{TODAY}"
