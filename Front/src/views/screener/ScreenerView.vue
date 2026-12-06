@@ -1,446 +1,620 @@
 <template>
   <div class="page-layout">
-    <!-- 左侧菜单栏 -->
+    <!-- 左侧：内置策略 + 运行历史 -->
     <aside class="panel sidebar reveal reveal--1">
       <div class="sidebar__head">
         选股
         <span class="spacer"></span>
+        <button class="btn btn--ghost btn--sm" title="刷新策略与历史" @click="refreshAll">
+          <el-icon><Refresh /></el-icon>
+        </button>
       </div>
       <div class="tree">
         <div class="sidebar__group">
-          <div class="sidebar__group-label">策略分类</div>
+          <div class="sidebar__group-label">内置策略</div>
           <div
+            v-for="s in strategies"
+            :key="s.key"
             class="tree__item"
-            :class="{ 'is-active': filter === 'all' }"
-            @click="filter = 'all'"
+            :class="{ 'is-active': selectedKey === s.key }"
+            :title="s.description"
+            @click="selectedKey = s.key"
           >
-            <el-icon class="tree__icon"><Operation /></el-icon>
-            <span>全部策略</span>
-            <span class="count">{{ strategies.length }}</span>
+            <span class="ellipsis">{{ s.name }}</span>
           </div>
-          <div
-            class="tree__item"
-            :class="{ 'is-active': filter === 'buy' }"
-            @click="filter = 'buy'"
-          >
-            <el-icon class="tree__icon"><Top /></el-icon>
-            <span>买点策略</span>
-            <span class="count">{{ buyCount }}</span>
-          </div>
-          <div
-            class="tree__item"
-            :class="{ 'is-active': filter === 'sell' }"
-            @click="filter = 'sell'"
-          >
-            <el-icon class="tree__icon"><Bottom /></el-icon>
-            <span>卖点策略</span>
-            <span class="count">{{ sellCount }}</span>
+          <div v-if="!strategies.length" class="sidebar-empty">
+            {{ loadingStrategies ? '加载中…' : '未加载到策略' }}
           </div>
         </div>
+
         <div class="sidebar__group">
-          <div class="sidebar__group-label">周期</div>
+          <div class="sidebar__group-label">运行历史</div>
           <div
-            v-for="kl in klOptions"
-            :key="kl.value"
-            class="tree__item"
-            :class="{ 'is-active': klFilter === kl.value }"
-            @click="klFilter = kl.value"
+            v-for="r in runs"
+            :key="r.id"
+            class="tree__item run-item"
+            :class="{ 'is-active': activeRun?.id === r.id }"
+            :title="runTitle(r)"
+            @click="openRun(r)"
           >
-            <el-icon class="tree__icon"><Calendar /></el-icon>
-            <span>{{ kl.label }}</span>
+            <div class="run-item__top">
+              <span class="run-item__name">{{ strategyName(r.strategy_key) }}</span>
+              <span class="run-item__count">{{ r.item_count }}</span>
+            </div>
+            <div class="run-item__bottom">
+              <span class="run-item__time">{{ r.as_of || fmtDateTime(r.created_at) }}</span>
+              <span class="run-status" :class="`run-status--${r.status}`">
+                {{ runStatusLabel(r.status) }}
+              </span>
+            </div>
+          </div>
+          <div v-if="!runs.length" class="sidebar-empty">
+            {{ loadingRuns ? '加载中…' : '暂无运行记录' }}
           </div>
         </div>
       </div>
     </aside>
 
-    <!-- 右侧主面板 -->
+    <!-- 右侧：策略选择 / 当前运行 / 结果表 -->
     <div class="main-panel">
-      <div class="screener-page">
-        <!-- 策略列表 -->
-        <div class="panel reveal reveal--1">
-          <div class="panel__head">
-            选股策略
-            <span class="spacer"></span>
-            <button class="btn btn--primary btn--sm" @click="openCreate">
-              <span class="icon-plus"></span> 新建策略
-            </button>
-          </div>
-          <div v-loading="loading">
-            <div
-              v-for="s in filteredStrategies"
-              :key="s.id"
-              class="strategy-item"
-            >
-              <div class="main" style="flex: 1">
-                <span class="t">{{ s.name }}</span>
-                <span class="s">{{ strategySummary(s) }}</span>
-              </div>
-              <span class="num text-disabled" style="font-size: 12px">
-                {{ s.last_run ? formatDateTime(s.last_run) : '未运行' }}
-              </span>
-              <span
-                v-if="s.result_count !== undefined"
-                class="badge badge--info"
-              >
-                结果 {{ s.result_count }}
-              </span>
-              <button
-                class="btn btn--default btn--sm"
-                :disabled="runningId === s.id"
-                @click="onRun(s)"
-              >
-                {{ runningId === s.id ? '执行中' : '执行' }}
-              </button>
-              <button class="btn btn--ghost btn--sm" @click="openEdit(s)">编辑</button>
-              <button
-                class="btn btn--ghost btn--sm"
-                style="color: var(--rise)"
-                @click="onDelete(s)"
-              >
-                删除
-              </button>
-            </div>
-            <EmptyState v-if="filteredStrategies.length === 0 && !loading" description="暂无策略，点击「新建策略」创建" />
-          </div>
-        </div>
+      <div class="toolbar reveal reveal--2">
+        <el-select
+          v-model="selectedKey"
+          placeholder="选择选股策略"
+          style="width: 220px"
+          :disabled="loadingStrategies"
+        >
+          <el-option v-for="s in strategies" :key="s.key" :label="s.name" :value="s.key" />
+        </el-select>
+        <span class="strategy-desc" :title="currentStrategy?.description">
+          {{ currentStrategy?.description || '请选择策略' }}
+        </span>
+        <span class="spacer"></span>
+        <button class="btn btn--default" :disabled="loadingRuns" @click="loadRuns">
+          <el-icon><Refresh /></el-icon> 刷新历史
+        </button>
+        <button
+          class="btn btn--primary"
+          :disabled="!currentStrategy || polling || !strategies.length"
+          @click="runDialogVisible = true"
+        >
+          <el-icon><VideoPlay /></el-icon> 运行选股
+        </button>
+      </div>
 
-        <!-- 扫描进度 -->
-        <div v-if="runningId !== null" class="scan-hint reveal reveal--2">
-          <span class="lbl">正在扫描「{{ runningStrategyName }}」…</span>
-          <div class="progress"><div class="progress__bar" :style="{ width: progressPct + '%' }"></div></div>
-          <span class="lbl num">耗时 {{ elapsedSec }}s</span>
+      <!-- 当前运行状态 -->
+      <div v-if="activeRun || polling" class="panel run-banner reveal reveal--2">
+        <template v-if="activeRun">
+          <div class="run-banner__title">
+            <span class="run-banner__name">{{ strategyName(activeRun.strategy_key) }}</span>
+            <span class="badge" :class="runBadgeClass(activeRun.status)">
+              {{ runStatusLabel(activeRun.status) }}
+            </span>
+            <span v-if="activeRun.as_of" class="run-banner__meta">交易日 {{ activeRun.as_of }}</span>
+            <span class="run-banner__meta">创建 {{ fmtDateTime(activeRun.created_at) }}</span>
+            <span v-if="runDuration" class="run-banner__meta">耗时 {{ runDuration }}</span>
+          </div>
+          <div class="run-banner__sub">
+            <span>结果 {{ activeRun.item_count }} 只</span>
+            <span v-if="polling" class="run-banner__wait">
+              已等待 {{ waitedSec }}s · 每 2 秒自动刷新（最多 60 次）
+            </span>
+          </div>
+          <p v-if="activeRun.status === 'failed'" class="run-banner__error">
+            {{ activeRun.error || '选股运行失败' }}
+          </p>
+        </template>
+        <div v-else class="run-banner__title">
+          <span class="run-banner__name">正在创建运行记录…</span>
         </div>
+        <div v-if="polling" class="progress">
+          <div class="progress__bar"></div>
+        </div>
+      </div>
 
-        <!-- 扫描结果表 -->
-        <div v-if="results.length > 0" class="panel reveal reveal--3">
-          <div class="panel__head">
-            扫描结果
-            <span class="panel__sub">匹配 {{ results.length }} 只</span>
-            <span class="spacer"></span>
-            <button class="btn btn--default btn--sm" @click="onBatchWatchlist">批量加入自选</button>
-          </div>
-          <div class="tbl-wrap">
-            <el-table
-              :data="results"
-              @selection-change="onResultSelectionChange"
-              row-key="code"
-            >
-              <el-table-column type="selection" width="44" />
-              <el-table-column label="名称 / 编码" width="180">
-                <template #default="{ row }">
-                  <div class="cell-stock">
-                    <span class="nm">{{ row.name }}</span>
-                    <span class="cd mono">{{ row.code }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="股价" width="110" align="right">
-                <template #default="{ row }">
-                  <span class="num">{{ formatPrice(row.price) }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="涨跌幅" width="120" align="right">
-                <template #default="{ row }">
-                  <ChangeBadge :value="row.change_pct" />
-                </template>
-              </el-table-column>
-              <el-table-column label="行业" min-width="160">
-                <template #default="{ row }">
-                  <IndustryBadges :industries="row.industries" />
-                </template>
-              </el-table-column>
-              <el-table-column label="匹配指标" min-width="140">
-                <template #default="{ row }">
-                  <span class="badge badge--rise">{{ row.bsp_type }} 买点</span>
-                  <span class="badge badge--default">评分 {{ row.score }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="110" align="right">
-                <template #default="{ row }">
-                  <button class="btn btn--default btn--sm" @click="onAddOneWatchlist(row)">加入自选</button>
-                </template>
-              </el-table-column>
-            </el-table>
-          </div>
+      <!-- 结果表 -->
+      <div class="panel reveal reveal--3">
+        <div class="panel__head">
+          运行结果
+          <span class="panel__sub">匹配 {{ results.length }} 只</span>
+          <span class="spacer"></span>
+          <button
+            class="btn btn--default btn--sm"
+            :disabled="selection.length === 0"
+            @click="openPromote('watchlist', selection.map((r) => r.code))"
+          >
+            加入自选{{ selection.length ? `（${selection.length}）` : '' }}
+          </button>
+          <button
+            class="btn btn--default btn--sm"
+            :disabled="selection.length === 0"
+            @click="openPromote('monitor', selection.map((r) => r.code))"
+          >
+            加入监控{{ selection.length ? `（${selection.length}）` : '' }}
+          </button>
+        </div>
+        <div class="tbl-wrap" v-loading="loadingRun">
+          <el-table
+            :data="results"
+            row-key="code"
+            @selection-change="onSelectionChange"
+          >
+            <el-table-column type="selection" width="44" />
+            <el-table-column label="代码" width="120">
+              <template #default="{ row }">
+                <span class="mono">{{ row.code }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="名称" width="120">
+              <template #default="{ row }">
+                <span>{{ row.name || '--' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="行业" min-width="150">
+              <template #default="{ row }">
+                <IndustryBadges v-if="row.industries?.length" :industries="row.industries" />
+                <span v-else class="text-disabled">--</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="价格" width="110" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ fmtPrice(row.price) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="涨跌幅" width="110" align="right">
+              <template #default="{ row }">
+                <ChangeBadge v-if="row.change_pct != null" :value="row.change_pct" />
+                <span v-else class="text-disabled">--</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="评分" width="90" align="right" sortable :sort-by="'score'">
+              <template #default="{ row }">
+                <span class="num score">{{ fmtScore(row.score) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="理由" min-width="240">
+              <template #default="{ row }">
+                <span v-if="row.reasons?.length" class="reason-chips">
+                  <span v-for="(reason, i) in row.reasons" :key="i" class="badge badge--default">
+                    {{ reason }}
+                  </span>
+                </span>
+                <span v-else class="text-disabled">--</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" align="right">
+              <template #default="{ row }">
+                <button class="row-action" @click="openPromote('watchlist', [row.code])">
+                  加入自选
+                </button>
+                <button class="row-action" @click="openPromote('monitor', [row.code])">
+                  加入监控
+                </button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <EmptyState :description="emptyText" />
+            </template>
+          </el-table>
         </div>
       </div>
     </div>
 
-    <!-- 策略表单弹窗 -->
-    <StrategyDialog
-      v-model:visible="dialogVisible"
-      :strategy="editingStrategy"
-      @saved="onSaved"
+    <!-- 运行参数弹窗 -->
+    <RunDialog
+      v-model:visible="runDialogVisible"
+      :strategy="currentStrategy"
+      @created="onRunCreated"
+    />
+
+    <!-- 推广弹窗（加入自选 / 加入监控） -->
+    <PromoteDialog
+      v-model:visible="promoteVisible"
+      :run-id="activeRun?.id ?? null"
+      :target="promoteTarget"
+      :codes="promoteCodes"
+      @done="onPromoteDone"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Operation, Top, Bottom, Calendar } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Refresh, VideoPlay } from '@element-plus/icons-vue'
 import IndustryBadges from '@/components/ui/IndustryBadges.vue'
 import ChangeBadge from '@/components/ui/ChangeBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
-import StrategyDialog from './StrategyDialog.vue'
-import {
-  getStrategies,
-  deleteStrategy,
-  runStrategy,
-} from '@/api/modules/screener'
-import { getFolders, addStock, type WatchFolder } from '@/api/modules/watchlist'
-import type { Strategy, ScreenerResult } from '@/api/types'
+import RunDialog from './RunDialog.vue'
+import PromoteDialog from './PromoteDialog.vue'
+import { getRun, getRuns, getStrategies } from '@/api/modules/screener'
+import type {
+  ScreenerItem,
+  ScreenerPromoteResult,
+  ScreenerPromoteTarget,
+  ScreenerRun,
+  ScreenerRunDetail,
+  ScreenerRunStatus,
+  ScreenerStrategy,
+} from '@/api/types'
 
-const klOptions = [
-  { label: '日线', value: 'D' },
-  { label: '60分钟', value: '60m' },
-  { label: '30分钟', value: '30m' },
-  { label: '周线', value: 'W' },
-]
+const POLL_INTERVAL = 2000
+const POLL_MAX_TRIES = 60
 
-const loading = ref(false)
-const strategies = ref<Strategy[]>([])
-const filter = ref<'all' | 'buy' | 'sell'>('all')
-const klFilter = ref<string>('')
+const strategies = ref<ScreenerStrategy[]>([])
+const runs = ref<ScreenerRun[]>([])
+const selectedKey = ref('')
+const loadingStrategies = ref(false)
+const loadingRuns = ref(false)
 
-const buyCount = computed(() =>
-  strategies.value.filter((s) => s.bsp_types.some((t) => t.includes('B'))).length,
+const activeRun = ref<ScreenerRunDetail | null>(null)
+const loadingRun = ref(false)
+const selection = ref<ScreenerItem[]>([])
+
+const polling = ref(false)
+const waitedSec = ref(0)
+let pollingRunId: number | null = null
+let pollTries = 0
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let waitTimer: ReturnType<typeof setInterval> | null = null
+
+const currentStrategy = computed(
+  () => strategies.value.find((s) => s.key === selectedKey.value) || null,
 )
-const sellCount = computed(() =>
-  strategies.value.filter((s) => s.bsp_types.some((t) => t.includes('S'))).length,
-)
+const results = computed(() => activeRun.value?.items ?? [])
 
-const filteredStrategies = computed(() => {
-  let list = strategies.value
-  if (filter.value === 'buy') {
-    list = list.filter((s) => s.bsp_types.some((t) => t.includes('B')))
-  } else if (filter.value === 'sell') {
-    list = list.filter((s) => s.bsp_types.some((t) => t.includes('S')))
-  }
-  if (klFilter.value) {
-    list = list.filter((s) => s.kl_type === klFilter.value)
-  }
-  return list
+const runDuration = computed(() => {
+  const run = activeRun.value
+  if (!run?.finished_at || !run.created_at) return ''
+  const sec = Math.max(1, Math.round((run.finished_at - run.created_at) / 1000))
+  return `${sec}s`
 })
 
+const emptyText = computed(() => {
+  if (loadingRun.value) return '加载中…'
+  if (!activeRun.value) return '选择策略并运行，或从左侧运行历史查看结果'
+  if (activeRun.value.status === 'queued' || activeRun.value.status === 'running') {
+    return '选股运行中，结果生成后自动显示'
+  }
+  if (activeRun.value.status === 'failed') return '本次运行失败，请查看上方错误信息'
+  return '本次运行没有匹配到股票'
+})
+
+// ---- 数据加载 ----
 async function loadStrategies() {
-  loading.value = true
+  loadingStrategies.value = true
   try {
-    strategies.value = await getStrategies()
+    const list = await getStrategies()
+    strategies.value = list
+    if (!selectedKey.value && list.length > 0) selectedKey.value = list[0].key
   } catch {
     strategies.value = []
   } finally {
-    loading.value = false
+    loadingStrategies.value = false
   }
 }
 
-function strategySummary(s: Strategy) {
-  const kl = klOptions.find((k) => k.value === s.kl_type)?.label || s.kl_type
-  const types = s.bsp_types.join('/')
-  const inds = s.industries.length ? ` · 行业 ${s.industries.join('/')}` : ''
-  return `${kl} · ${types} · ${s.description}${inds}`
-}
-
-// ---- 执行 ----
-const runningId = ref<number | null>(null)
-const runningStrategyName = ref('')
-const progressPct = ref(0)
-const elapsedSec = ref(0)
-const results = ref<ScreenerResult[]>([])
-let progressTimer: ReturnType<typeof setInterval> | null = null
-let elapsedTimer: ReturnType<typeof setInterval> | null = null
-
-async function onRun(s: Strategy) {
-  runningId.value = s.id
-  runningStrategyName.value = s.name
-  progressPct.value = 0
-  elapsedSec.value = 0
-  results.value = []
-  // 模拟进度
-  progressTimer = setInterval(() => {
-    if (progressPct.value < 90) progressPct.value += 5
-  }, 200)
-  elapsedTimer = setInterval(() => {
-    elapsedSec.value = +(elapsedSec.value + 0.2).toFixed(1)
-  }, 200)
+async function loadRuns() {
+  loadingRuns.value = true
   try {
-    const res = await runStrategy(s.id)
-    progressPct.value = 100
-    results.value = res.results
-    ElMessage.success(`扫描完成，匹配 ${res.count} 只`)
+    runs.value = await getRuns(50)
   } catch {
-    // 失败已处理
+    runs.value = []
   } finally {
-    if (progressTimer) clearInterval(progressTimer)
-    if (elapsedTimer) clearInterval(elapsedTimer)
-    setTimeout(() => {
-      runningId.value = null
-    }, 600)
+    loadingRuns.value = false
   }
 }
 
-// ---- 删除 ----
-async function onDelete(s: Strategy) {
+function refreshAll() {
+  void loadStrategies()
+  void loadRuns()
+}
+
+// ---- 运行历史 / 详情 ----
+async function openRun(run: ScreenerRun) {
+  if (polling.value) stopPolling()
+  selectedKey.value = run.strategy_key
+  loadingRun.value = true
   try {
-    await ElMessageBox.confirm(`确定删除策略「${s.name}」吗？`, '删除策略', { type: 'warning' })
-    await deleteStrategy(s.id)
-    ElMessage.success('策略已删除')
-    await loadStrategies()
+    activeRun.value = await getRun(run.id)
   } catch {
-    // 取消
+    // 失败已由拦截器提示
+  } finally {
+    loadingRun.value = false
   }
 }
 
-// ---- 弹窗 ----
-const dialogVisible = ref(false)
-const editingStrategy = ref<Strategy | null>(null)
-
-function openCreate() {
-  editingStrategy.value = null
-  dialogVisible.value = true
-}
-function openEdit(s: Strategy) {
-  editingStrategy.value = { ...s }
-  dialogVisible.value = true
+// ---- 新建运行 + 轮询 ----
+function onRunCreated(runId: number) {
+  runDialogVisible.value = false
+  activeRun.value = null
+  void loadRuns()
+  startPolling(runId)
 }
 
-function onSaved() {
-  dialogVisible.value = false
-  loadStrategies()
+function startPolling(runId: number) {
+  stopPolling()
+  polling.value = true
+  pollingRunId = runId
+  pollTries = 0
+  waitedSec.value = 0
+  const startedAt = Date.now()
+  waitTimer = setInterval(() => {
+    waitedSec.value = Math.floor((Date.now() - startedAt) / 1000)
+  }, 1000)
+  void pollOnce(runId)
 }
 
-// ---- 结果批量加入自选 ----
-const resultSelection = ref<ScreenerResult[]>([])
-function onResultSelectionChange(rows: ScreenerResult[]) {
-  resultSelection.value = rows
-}
-
-async function onBatchWatchlist() {
-  if (resultSelection.value.length === 0) {
-    ElMessage.warning('请先选择要加入自选的股票')
-    return
-  }
-  await doAddWatchlist(resultSelection.value.map((r) => r.code))
-}
-
-async function onAddOneWatchlist(row: ScreenerResult) {
-  await doAddWatchlist([row.code])
-}
-
-async function doAddWatchlist(codes: string[]) {
+async function pollOnce(runId: number) {
+  if (!polling.value || pollingRunId !== runId) return
+  pollTries += 1
   try {
-    const folders: WatchFolder[] = await getFolders()
-    if (folders.length === 0) {
-      ElMessage.warning('请先创建自选文件夹')
+    const detail = await getRun(runId)
+    if (!polling.value || pollingRunId !== runId) return
+    activeRun.value = detail
+
+    if (detail.status === 'succeeded') {
+      stopPolling()
+      ElMessage.success(`选股完成，匹配 ${detail.item_count} 只`)
+      void loadRuns()
       return
     }
-    const { value } = await ElMessageBox.prompt(
-      '请选择目标文件夹（输入文件夹 ID）',
-      '加入自选',
-      {
-        inputType: 'number',
-        inputValue: String(folders[0].id),
-        inputValidator: (v: string) => {
-          const id = Number(v)
-          return folders.some((f) => f.id === id) || '文件夹 ID 无效'
-        },
-      },
-    )
-    const folderId = Number(value)
-    const unique = Array.from(new Set(codes))
-    await Promise.all(unique.map((c) => addStock(folderId, c)))
-    ElMessage.success(`已加入 ${unique.length} 只到自选`)
+    if (detail.status === 'failed') {
+      stopPolling()
+      ElMessage.error(detail.error || '选股运行失败')
+      void loadRuns()
+      return
+    }
+    if (pollTries >= POLL_MAX_TRIES) {
+      stopPolling()
+      ElMessage.warning('选股任务仍在运行，请稍后在运行历史中查看结果')
+      void loadRuns()
+      return
+    }
+    pollTimer = setTimeout(() => void pollOnce(runId), POLL_INTERVAL)
   } catch {
-    // 取消或失败
+    // 请求失败（已提示）；停止轮询避免持续报错
+    stopPolling()
   }
 }
 
-// ---- 工具 ----
-function formatPrice(v: number) {
+/** 停止轮询与计时（清理定时器，保留当前展示的运行详情） */
+function stopPolling() {
+  polling.value = false
+  pollingRunId = null
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (waitTimer) {
+    clearInterval(waitTimer)
+    waitTimer = null
+  }
+}
+
+// ---- 推广 ----
+const runDialogVisible = ref(false)
+const promoteVisible = ref(false)
+const promoteTarget = ref<ScreenerPromoteTarget>('watchlist')
+const promoteCodes = ref<string[]>([])
+
+function onSelectionChange(rows: ScreenerItem[]) {
+  selection.value = rows
+}
+
+function openPromote(target: ScreenerPromoteTarget, codes: string[]) {
+  if (!activeRun.value) {
+    ElMessage.warning('请先运行选股或选择一条运行记录')
+    return
+  }
+  if (codes.length === 0) {
+    ElMessage.warning('请先选择要推广的股票')
+    return
+  }
+  promoteTarget.value = target
+  promoteCodes.value = [...new Set(codes)]
+  promoteVisible.value = true
+}
+
+function onPromoteDone(_result: ScreenerPromoteResult) {
+  // 推广不改变选股结果本身，无需刷新列表；弹窗内已展示 added/skipped
+}
+
+// ---- 展示工具 ----
+const STATUS_LABELS: Record<ScreenerRunStatus, string> = {
+  queued: '排队中',
+  running: '运行中',
+  succeeded: '已完成',
+  failed: '失败',
+}
+
+const STATUS_BADGES: Record<ScreenerRunStatus, string> = {
+  queued: 'badge--default',
+  running: 'badge--info',
+  succeeded: 'badge--success',
+  failed: 'badge--rise',
+}
+
+function runStatusLabel(status: ScreenerRunStatus) {
+  return STATUS_LABELS[status] || status
+}
+
+function runBadgeClass(status: ScreenerRunStatus) {
+  return STATUS_BADGES[status] || 'badge--default'
+}
+
+function strategyName(key: string) {
+  return strategies.value.find((s) => s.key === key)?.name || key
+}
+
+/** 毫秒时间戳 → 本地时间 YYYY-MM-DD HH:mm:ss */
+function fmtDateTime(ts: number | null | undefined) {
+  if (ts == null) return '--'
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(
+    d.getHours(),
+  )}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function fmtPrice(v: number | null | undefined) {
+  if (v == null) return '--'
   return v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
-function formatDateTime(ts: number) {
-  const d = new Date(ts)
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${mm}-${dd} ${hh}:${mi}`
+
+function fmtScore(v: number | null | undefined) {
+  if (v == null) return '--'
+  return v.toFixed(2)
+}
+
+function runTitle(run: ScreenerRun) {
+  const parts = [
+    strategyName(run.strategy_key),
+    `状态：${runStatusLabel(run.status)}`,
+    `创建：${fmtDateTime(run.created_at)}`,
+    `结果：${run.item_count} 只`,
+  ]
+  if (run.error) parts.push(`错误：${run.error}`)
+  return parts.join('\n')
 }
 
 onMounted(() => {
-  loadStrategies()
+  void loadStrategies()
+  void loadRuns()
+})
+
+onBeforeUnmount(() => {
+  stopPolling()
 })
 </script>
 
 <style scoped>
-.screener-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-lg);
+.ellipsis {
   flex: 1;
-}
-.strategy-item {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px var(--sp-lg);
-  border-bottom: 1px solid var(--border-base);
-  transition: background 0.12s ease;
-}
-.strategy-item:last-child {
-  border-bottom: none;
-}
-.strategy-item:hover {
-  background: var(--bg-surface-hover);
-}
-.strategy-item .main {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
   min-width: 0;
-}
-.strategy-item .main .t {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.strategy-item .main .s {
-  font-size: 12px;
-  color: var(--text-secondary);
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.scan-hint {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: var(--sp-md) var(--sp-lg);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-base);
-  border-radius: var(--r-lg);
-}
-.scan-hint .lbl {
-  font-size: 12px;
-  color: var(--text-secondary);
   white-space: nowrap;
 }
-.scan-hint .progress {
+.strategy-desc {
   flex: 1;
-  max-width: 300px;
+  min-width: 160px;
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
-.cell-stock {
-  display: flex;
+.sidebar-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-disabled);
+}
+
+/* 运行历史条目：两行紧凑布局 */
+.run-item {
   flex-direction: column;
-  line-height: 1.3;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  height: auto;
+  padding: 7px 10px;
+  margin: 1px 0;
 }
-.cell-stock .nm {
-  color: var(--text-primary);
+.run-item__top,
+.run-item__bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.run-item__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
 }
-.cell-stock .cd {
-  color: var(--text-disabled);
+.run-item__count {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
   font-size: 11px;
+  color: var(--text-disabled);
+}
+.run-item__time {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+.run-status {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+.run-status--queued { color: var(--text-disabled); }
+.run-status--running { color: var(--accent-hover); }
+.run-status--succeeded { color: var(--fall); }
+.run-status--failed { color: var(--rise); }
+
+/* 当前运行状态条 */
+.run-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--sp-md) var(--sp-lg);
+}
+.run-banner__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.run-banner__name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.run-banner__meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.run-banner__sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-md);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.run-banner__wait {
+  color: var(--accent-hover);
+  font-family: var(--font-mono);
+}
+.run-banner__error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rise);
+  word-break: break-all;
+}
+
+.score {
+  font-weight: 600;
+  color: var(--accent-hover);
+}
+.reason-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.reason-chips .badge {
+  height: 20px;
+  font-size: 11px;
+  padding: 0 8px;
 }
 </style>
