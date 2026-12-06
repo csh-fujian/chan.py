@@ -149,12 +149,18 @@ async def screener_create_run(body: dict, _user: dict = Depends(_READ)):
         )
         raise HTTPException(status_code=500, detail=f"提交选股任务失败: {e}")
 
-    # 任务 id 回写失败（PG 中途丢失）不阻断响应：run 仍停在 queued，
-    # 由 GET 时的 reconcile_stale_runs 按任务终态对齐。
-    if task_run_id is not None:
+    if task_run_id is None:
+        # 任务台账创建失败（无 PG）：submit 未入队，run 没有 task_run_id 可对齐，
+        # 必须就地标记 failed，否则会永久停在 queued（reconcile 只处理有 task id 的行）。
+        error = "任务创建失败：数据库不可用"
         await asyncio.to_thread(
-            screener_store.set_task_run_id, run_id, task_run_id
+            screener_store.finish_run, run_id, "failed", 0, error
         )
+        raise HTTPException(status_code=503, detail=error)
+
+    await asyncio.to_thread(
+        screener_store.set_task_run_id, run_id, task_run_id
+    )
 
     return {"run_id": run_id, "task_run_id": task_run_id}
 

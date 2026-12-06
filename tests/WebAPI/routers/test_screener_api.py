@@ -208,13 +208,22 @@ async def test_create_run_creates_run_then_submits(client, user_header, monkeypa
     assert ran == [42]
 
 
-async def test_create_run_without_task_id_leaves_run_queued(
+async def test_create_run_without_task_id_marks_run_failed(
     client, user_header, monkeypatch
 ):
-    """submit 返回 None（PG 中途丢失）时不回写 task_run_id，等 reconcile 处理。"""
+    """submit 返回 None（任务台账创建失败）→ 503，且 run 标记 failed。"""
     _use_pg(monkeypatch)
     monkeypatch.setattr(screener_store, "create_run", lambda *args, **kwargs: 42)
+    finished: list = []
     linked: list = []
+    monkeypatch.setattr(
+        screener_store,
+        "finish_run",
+        lambda run_id, status, item_count, error=None: finished.append(
+            (run_id, status, item_count, error)
+        )
+        or True,
+    )
     monkeypatch.setattr(
         screener_store,
         "set_task_run_id",
@@ -232,8 +241,9 @@ async def test_create_run_without_task_id_leaves_run_queued(
         headers=user_header,
     )
 
-    assert resp.status_code == 200
-    assert resp.json() == {"run_id": 42, "task_run_id": None}
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "任务创建失败：数据库不可用"
+    assert finished == [(42, "failed", 0, "任务创建失败：数据库不可用")]
     assert linked == []
 
 
