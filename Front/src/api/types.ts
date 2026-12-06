@@ -1293,6 +1293,13 @@ export interface DoctorDataSource {
   last_error: string | null
 }
 
+/** 数据源健康段：PG 不可达时 list_health 静默返回空，故需 ok/detail 区分空表与读不到 */
+export interface DoctorDataSourcesStatus {
+  ok: boolean
+  detail: string
+  items: DoctorDataSource[]
+}
+
 export interface DoctorNotifyChannel {
   name: string
   configured: boolean
@@ -1327,7 +1334,7 @@ export interface SystemDoctorReport {
   pg: DoctorPgStatus
   duckdb: DoctorDuckdbStatus
   llm: DoctorLlmStatus
-  data_sources: DoctorDataSource[]
+  data_sources: DoctorDataSourcesStatus
   notify: DoctorNotifyStatus
   tasks: DoctorTasksStatus
   features?: DoctorFeatures

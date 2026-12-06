@@ -96,9 +96,10 @@ _RECENT_FAILED_LIMIT = 50
 _RUNNING_LIMIT = 100
 
 
-def _error_detail(exc: Exception) -> str:
-    text = str(exc).strip()
-    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+def _error_detail(section: str, exc: Exception, message: str = "探测失败") -> str:
+    """记录原始异常（仅日志），对外只返回受控类别，避免泄露堆栈/连接串。"""
+    log.warning("诊断 %s 失败: %s", section, exc)
+    return message
 
 
 def _doctor_pg() -> dict:
@@ -109,54 +110,67 @@ def _doctor_pg() -> dict:
             "detail": "PostgreSQL 连接正常" if ok else "PostgreSQL 不可达",
         }
     except Exception as e:  # noqa: BLE001 - 单段降级
-        log.warning("诊断 PG 失败: %s", type(e).__name__)
-        return {"ok": False, "detail": _error_detail(e)}
+        return {"ok": False, "detail": _error_detail("PG", e)}
 
 
 def _doctor_duckdb() -> dict:
+    """先验证库文件可打开：缺失/不可读 → ok=false；可读但无日线 → ok=true + null。"""
+    try:
+        conn = kl_reader._connect()
+        conn.close()
+    except Exception as e:  # noqa: BLE001 - 单段降级
+        return {
+            "ok": False,
+            "latest_bar": None,
+            "detail": _error_detail("DuckDB", e, "DuckDB 不可用"),
+        }
+
     try:
         latest = kl_reader.latest_daily_bar_date()
-        ok = bool(latest)
-        return {
-            "ok": ok,
-            "latest_bar": latest,
-            "detail": "" if ok else "DuckDB 不可用或无日线数据",
-        }
     except Exception as e:  # noqa: BLE001 - 单段降级
-        log.warning("诊断 DuckDB 失败: %s", type(e).__name__)
-        return {"ok": False, "latest_bar": None, "detail": _error_detail(e)}
+        return {"ok": False, "latest_bar": None, "detail": _error_detail("DuckDB", e)}
+
+    return {
+        "ok": True,
+        "latest_bar": latest,
+        "detail": "" if latest else "无日线数据",
+    }
 
 
-def _doctor_llm() -> dict:
+def _doctor_llm(pg_ok: bool) -> dict:
     try:
         cfg = resolve_llm_config()
-        if not cfg:
-            return {
-                "configured": False,
-                "provider": "",
-                "model": "",
-                "detail": "LLM 未配置",
-            }
-        return {
-            "configured": True,
-            "provider": str(cfg.get("provider") or ""),
-            "model": str(cfg.get("model") or ""),
-            "detail": "",
-        }
     except Exception as e:  # noqa: BLE001 - 单段降级
-        log.warning("诊断 LLM 失败: %s", type(e).__name__)
         return {
             "configured": False,
             "provider": "",
             "model": "",
-            "detail": _error_detail(e),
+            "detail": _error_detail("LLM", e),
         }
 
+    if not cfg:
+        return {
+            "configured": False,
+            "provider": "",
+            "model": "",
+            # 预设存 PG：PG 不可达时无法区分「未配置」与「读不到」
+            "detail": "LLM 未配置" if pg_ok else "依赖 PG，无法判定",
+        }
+    return {
+        "configured": True,
+        "provider": str(cfg.get("provider") or ""),
+        "model": str(cfg.get("model") or ""),
+        "detail": "",
+    }
 
-def _doctor_data_sources() -> list[dict]:
+
+def _doctor_data_sources(pg_ok: bool) -> dict:
     try:
         rows = get_manager().health()
-        return [
+        # 健康表在 PG 不可达时静默返回 []，需结合 PG 探测区分「空表」与「读不到」
+        if not rows and not pg_ok:
+            return {"ok": False, "detail": "PG 不可达", "items": []}
+        items = [
             {
                 "provider": row.get("provider") or "",
                 "api_name": row.get("api_name") or "",
@@ -166,52 +180,68 @@ def _doctor_data_sources() -> list[dict]:
             }
             for row in rows
         ]
+        return {"ok": True, "detail": "", "items": items}
     except Exception as e:  # noqa: BLE001 - 单段降级
-        log.warning("诊断数据源失败: %s", type(e).__name__)
-        return []
+        return {"ok": False, "detail": _error_detail("数据源", e), "items": []}
 
 
-def _doctor_notify() -> dict:
+def _doctor_notify(pg_ok: bool) -> dict:
     try:
         channels = [
             {"name": name, "configured": bool(channel.is_configured())}
             for name, channel in CHANNELS.items()
         ]
+        if not pg_ok:
+            return {
+                "ok": False,
+                "detail": "PG 不可达",
+                "channels": channels,
+                "routes_enabled": 0,
+                "recent_failed": 0,
+            }
         routes = route_store.list_routes()
         failed = route_store.list_deliveries(
             status="failed", limit=_RECENT_FAILED_LIMIT
         )
         return {
             "ok": True,
+            "detail": "",
             "channels": channels,
             "routes_enabled": sum(1 for route in routes if route.get("enabled")),
             "recent_failed": len(failed),
         }
     except Exception as e:  # noqa: BLE001 - 单段降级
-        log.warning("诊断通知失败: %s", type(e).__name__)
         return {
             "ok": False,
-            "detail": _error_detail(e),
+            "detail": _error_detail("通知", e),
             "channels": [],
             "routes_enabled": 0,
             "recent_failed": 0,
         }
 
 
-def _doctor_tasks() -> dict:
+def _doctor_tasks(pg_ok: bool) -> dict:
     try:
+        # 0/0 不能显示为绿色：PG 不可达时直接判失败
+        if not pg_ok or not task_store.is_available():
+            return {
+                "ok": False,
+                "detail": "PG 不可达",
+                "running": 0,
+                "recent_failed": 0,
+            }
         running = task_store.list_runs(status="running", limit=_RUNNING_LIMIT)
         failed = task_store.list_runs(status="failed", limit=_RECENT_FAILED_LIMIT)
         return {
             "ok": True,
+            "detail": "",
             "running": len(running),
             "recent_failed": len(failed),
         }
     except Exception as e:  # noqa: BLE001 - 单段降级
-        log.warning("诊断任务失败: %s", type(e).__name__)
         return {
             "ok": False,
-            "detail": _error_detail(e),
+            "detail": _error_detail("任务", e),
             "running": 0,
             "recent_failed": 0,
         }
@@ -235,14 +265,16 @@ def _feature_flags() -> dict:
 
 
 def _build_doctor_report() -> dict:
+    pg = _doctor_pg()
+    pg_ok = bool(pg["ok"])
     return {
         "checked_at": int(time.time() * 1000),
-        "pg": _doctor_pg(),
+        "pg": pg,
         "duckdb": _doctor_duckdb(),
-        "llm": _doctor_llm(),
-        "data_sources": _doctor_data_sources(),
-        "notify": _doctor_notify(),
-        "tasks": _doctor_tasks(),
+        "llm": _doctor_llm(pg_ok),
+        "data_sources": _doctor_data_sources(pg_ok),
+        "notify": _doctor_notify(pg_ok),
+        "tasks": _doctor_tasks(pg_ok),
         "features": _feature_flags(),
     }
 

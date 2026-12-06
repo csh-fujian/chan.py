@@ -80,13 +80,19 @@
     <section v-if="report" class="dr-section">
       <div class="dr-section__head">
         <span class="dr-section__title">数据源</span>
-        <span class="dr-section__hint">连续失败次数与熔断截止时间（毫秒时间戳转换为本地时间）</span>
+        <span class="badge" :class="dataSourceSection.ok ? 'badge--success' : 'badge--rise'">
+          {{ dataSourceSection.ok ? '正常' : '异常' }}
+        </span>
+        <span v-if="dataSourceSection.detail" class="dr-section__hint">
+          {{ dataSourceSection.detail }}
+        </span>
+        <span v-else class="dr-section__hint">连续失败次数与熔断截止时间（毫秒时间戳转换为本地时间）</span>
       </div>
 
       <el-table
         :data="dataSources"
         stripe
-        empty-text="暂无数据源健康记录"
+        :empty-text="dataSourceSection.ok ? '暂无数据源健康记录' : '数据源健康信息不可用'"
         style="width: 100%"
       >
         <el-table-column label="提供方" prop="provider" min-width="140" class-name="mono-col" />
@@ -190,7 +196,13 @@ import { computed, onMounted, ref } from 'vue'
 import StatCard from '@/components/ui/StatCard.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import * as systemApi from '@/api/modules/system'
-import type { DoctorFeatures, DoctorNotifyStatus, DoctorTasksStatus, SystemDoctorReport } from '@/api/types'
+import type {
+  DoctorDataSourcesStatus,
+  DoctorFeatures,
+  DoctorNotifyStatus,
+  DoctorTasksStatus,
+  SystemDoctorReport,
+} from '@/api/types'
 
 /**
  * 系统诊断面板（仅 manage 可见，挂载于系统页）。
@@ -218,13 +230,17 @@ const report = ref<SystemDoctorReport | null>(null)
 const loading = ref(false)
 const loadFailed = ref(false)
 
-const dataSources = computed(() => report.value?.data_sources ?? [])
+const dataSourceSection = computed<DoctorDataSourcesStatus>(
+  () => report.value?.data_sources ?? { ok: false, detail: '', items: [] },
+)
+const dataSources = computed(() => dataSourceSection.value.items ?? [])
 const channels = computed(() => report.value?.notify?.channels ?? [])
+// 缺失段按未知/异常处理，避免把读不到的数据显示成绿色 0/0
 const notify = computed<DoctorNotifyStatus>(
-  () => report.value?.notify ?? { ok: true, channels: [], routes_enabled: 0, recent_failed: 0 },
+  () => report.value?.notify ?? { ok: false, channels: [], routes_enabled: 0, recent_failed: 0 },
 )
 const tasks = computed<DoctorTasksStatus>(
-  () => report.value?.tasks ?? { ok: true, running: 0, recent_failed: 0 },
+  () => report.value?.tasks ?? { ok: false, running: 0, recent_failed: 0 },
 )
 const features = computed(() => {
   const flags = report.value?.features
