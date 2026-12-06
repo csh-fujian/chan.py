@@ -580,6 +580,42 @@ def list_all_trades(account_id: int) -> list[dict]:
     return [_row_to_trade(row) for row in rows]
 
 
+def list_all_trades_strict(account_id: int) -> list[dict]:
+    """账户全部成交（严格读取，不截断）；读取失败抛 ``StoreUnavailable``。
+
+    与 :func:`list_all_trades` 的唯一差异是错误语义。写路径（下单前模拟、
+    持仓重算）必须基于真实账本：若读取失败被降级成空列表，超量卖出校验会在
+    空账本上通过，随后重算并覆盖持仓表，造成账本与持仓不一致。因此这里只在
+    **PG 未配置**（``PG_DSN`` 为空）时返回空列表——这与只读接口「无库读空」的
+    既有约定一致，且写接口在进入业务前已由 ``is_available()`` 直接 503；
+    连接不可达或查询异常一律抛 ``StoreUnavailable``（路由映射 503）。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        if not PG_DSN:
+            return []
+        raise StoreUnavailable("组合存储不可用")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_TRADE_COLS}
+                  FROM portfolio_trade
+                 WHERE account_id = %s
+                 ORDER BY traded_at, id
+                """,
+                (int(account_id),),
+            )
+            rows = cur.fetchall()
+    except Exception as e:
+        log.warning("读取组合成交失败（严格模式）: %s", e)
+        raise StoreUnavailable("读取组合成交失败") from e
+    finally:
+        conn.close()
+    return [_row_to_trade(row) for row in rows]
+
+
 def get_trade(trade_id: int) -> dict | None:
     """单笔成交；不存在或 PG 不可用返回 None。"""
     _ensure_tables()
