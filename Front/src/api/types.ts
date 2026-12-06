@@ -617,28 +617,104 @@ export interface PerformanceSample {
 }
 
 // ---------------------------------------------------------------------------
-// 选股
+// 选股（phase2 后端契约：内置策略 + 运行记录 + 结果明细）
+// 与上方「策略引擎」的 StrategyDefinition/StrategyTask 无关：选股是
+// 一次性运行的筛选器，策略由后端代码注册（key 标识），不可增删改。
 // ---------------------------------------------------------------------------
-export interface Strategy {
-  id: number
-  name: string
-  description: string
-  bsp_types: string[]
-  kl_type: string
-  industries: string[]
-  status: 'active' | 'inactive'
-  last_run?: number
-  result_count?: number
+/** 策略参数选项（select / multi 参数） */
+export interface ScreenerParamOption {
+  label: string
+  value: string
 }
 
-export interface ScreenerResult {
+/** 策略参数声明：前端按 type 动态渲染表单项 */
+export interface ScreenerParamSchema {
+  /** 参数键（提交 params 的键名） */
+  name: string
+  label: string
+  /** int/float → el-input-number；bool → switch；select → 下拉；multi → 多选 */
+  type: 'int' | 'float' | 'bool' | 'select' | 'multi'
+  /** 默认值（multi 的默认值可能为 null，表示不限） */
+  default?: number | string | boolean | string[] | null
+  /** int/float 的取值区间 */
+  min?: number
+  max?: number
+  /** select/multi 的选项集 */
+  options?: ScreenerParamOption[]
+}
+
+/** 内置选股策略元数据（GET /api/screener/strategies） */
+export interface ScreenerStrategy {
+  key: string
+  name: string
+  description: string
+  params_schema: ScreenerParamSchema[]
+  /** 参数默认值（params_schema 的 default 汇总，后端计算） */
+  defaults: Record<string, unknown>
+}
+
+/** 运行状态（创建即 queued，后台任务执行中 running） */
+export type ScreenerRunStatus = 'queued' | 'running' | 'succeeded' | 'failed'
+
+/** 选股运行记录（screening_run 行） */
+export interface ScreenerRun {
+  id: number
+  strategy_key: string
+  params: Record<string, unknown>
+  universe: string
+  /** 运行所属交易日（YYYY-MM-DD） */
+  as_of: string
+  status: ScreenerRunStatus
+  task_run_id: number | null
+  item_count: number
+  /** 失败原因（成功时为 null / 缺省） */
+  error?: string | null
+  /** 创建时间（毫秒时间戳） */
+  created_at: number | null
+  /** 结束时间（毫秒时间戳，未结束为 null） */
+  finished_at: number | null
+}
+
+/** 选股结果明细（screening_item 行；价格/涨跌幅/评分可为 null） */
+export interface ScreenerItem {
+  id?: number
+  run_id?: number
   code: string
   name: string
   industries: string[]
-  bsp_type: string
-  price: number
-  change_pct: number
-  score: number
+  price: number | null
+  change_pct: number | null
+  score: number | null
+  reasons: string[]
+  signal_event_id: number | null
+}
+
+/** 运行详情 + 结果明细（GET /api/screener/runs/{id}） */
+export interface ScreenerRunDetail extends ScreenerRun {
+  items: ScreenerItem[]
+}
+
+/** 新建运行返回（POST /api/screener/runs） */
+export interface ScreenerRunRef {
+  run_id: number
+  task_run_id: number
+}
+
+/** 推广目标 */
+export type ScreenerPromoteTarget = 'watchlist' | 'monitor'
+
+/** 推广请求体（codes 缺省 = 该运行全部结果） */
+export interface ScreenerPromoteBody {
+  target: ScreenerPromoteTarget
+  folder_id?: number
+  group_id?: number | null
+  codes?: string[]
+}
+
+/** 推广结果（幂等计数） */
+export interface ScreenerPromoteResult {
+  added: number
+  skipped: number
 }
 
 // ---------------------------------------------------------------------------

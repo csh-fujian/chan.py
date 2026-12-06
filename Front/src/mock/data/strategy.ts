@@ -884,7 +884,7 @@ export function buildTaskDetail(taskId: number): StrategyTaskDetail | null {
 }
 
 // ---------------------------------------------------------------------------
-// 任务管理（内存态，风格对齐 data/screener.ts 的 addStrategy 模式）
+// 任务管理（内存态，风格对齐其它 mock 的 add* 模式）
 // ---------------------------------------------------------------------------
 
 let nextTaskId = 100
