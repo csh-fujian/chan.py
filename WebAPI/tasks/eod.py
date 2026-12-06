@@ -352,15 +352,37 @@ def run_post_chain(today: str) -> None:
 # ---------------------------------------------------------------- 循环
 
 
+def _has_active_ingest() -> bool:
+    """是否已有排队/运行中的 ``kl_ingest``；PG 不可用（list_runs 为 []）视为无。"""
+    for status in ("queued", "running"):
+        try:
+            runs = task_store.list_runs("kl_ingest", status, 1)
+        except Exception:
+            # 查询失败不能阻塞定时灌数：按无活跃任务处理。
+            log.exception("查询灌数任务状态失败: %s", status)
+            continue
+        if runs:
+            return True
+    return False
+
+
+async def _run_scheduled_ingest() -> None:
+    """到点灌数；已有排队/运行任务时跳过本次，避免与手动灌数并发写 DuckDB。"""
+    if await asyncio.to_thread(_has_active_ingest):
+        log.warning("已有灌数任务在排队或运行，跳过本次定时灌数")
+        return
+    try:
+        await asyncio.to_thread(task_manager.record, "kl_ingest", run_kl_ingest)
+    except Exception as e:
+        log.exception("日终链路步骤失败: kl_ingest")
+        _notify_failure("kl_ingest", e)
+
+
 async def eod_loop() -> None:
     """每日两段定时；关停时由 lifespan 取消（CancelledError 自然退出）。"""
     while True:
         await asyncio.sleep(_seconds_until(KL_INGEST_AT))
-        try:
-            await asyncio.to_thread(task_manager.record, "kl_ingest", run_kl_ingest)
-        except Exception as e:
-            log.exception("日终链路步骤失败: kl_ingest")
-            _notify_failure("kl_ingest", e)
+        await _run_scheduled_ingest()
 
         await asyncio.sleep(_seconds_until(EOD_POST_AT))
         try:
