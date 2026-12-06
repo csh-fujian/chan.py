@@ -81,6 +81,12 @@ def _opt_float(value) -> float | None:
         return None
 
 
+def _opt_bound(value) -> float | None:
+    """硬过滤门槛：``None``/非数字/``<=0`` 都视为未设置（0 不是有效门槛）。"""
+    number = _opt_float(value)
+    return number if number is not None and number > 0 else None
+
+
 def _as_int(value, default: int) -> int:
     if isinstance(value, bool):
         return default
@@ -395,10 +401,10 @@ def run_run(run_id: int) -> dict:
         candidates = spec.evaluate(ctx, params) or []
 
         filters = {
-            "min_price": _opt_float(params.get("min_price")),
-            "max_price": _opt_float(params.get("max_price")),
-            "min_mv": _opt_float(params.get("min_mv")),
-            "min_amount": _opt_float(params.get("min_amount")),
+            "min_price": _opt_bound(params.get("min_price")),
+            "max_price": _opt_bound(params.get("max_price")),
+            "min_mv": _opt_bound(params.get("min_mv")),
+            "min_amount": _opt_bound(params.get("min_amount")),
         }
         meta: dict[str, dict] = {}
         filter_stocks: dict[str, dict] = {}

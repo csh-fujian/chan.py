@@ -142,6 +142,12 @@ def _as_int(value, default=0) -> int:
         return default
 
 
+def _positive_bound(value) -> float | None:
+    """数值门槛归一：``None``/非数字/``<=0`` 一律视为「未设置」。"""
+    number = _as_float(value)
+    return number if number is not None and number > 0 else None
+
+
 def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return max(low, min(high, value))
 
@@ -576,13 +582,20 @@ def apply_hard_filters(
 
     - ``st_codes`` 由调用方用 ``stock_store.exclude_st_codes`` 的差集构造；
     - 价格优先取 ``stocks[code]["price"]``（行情快照），缺失时回退最新收盘；
+    - 四个数值门槛（``min_price``/``max_price``/``min_mv``/``min_amount``）
+      的 ``None`` 或 ``<=0`` 都表示「未设置」：0 不是有意义的上下界，
+      前端空输入/历史参数里的 0 不得把整批结果过滤空；
     - ``min_mv`` 单位亿元：元数据缺失时保留（与 SQL ``NULL < x`` 的语义一致）；
     - ``min_amount`` 单位万元：比较 ``kline.turnover``（元），缺失时剔除
-      （流动性门槛失败关闭）。
+      （流动性门槛失败关闭；门槛未设置时不要求 turnover）。
     """
     stocks = stocks or {}
     st_codes = {str(code) for code in (st_codes or set())}
     kept: list[dict] = []
+    min_price = _positive_bound(min_price)
+    max_price = _positive_bound(max_price)
+    min_mv = _positive_bound(min_mv)
+    min_amount = _positive_bound(min_amount)
 
     for candidate in candidates or []:
         code = str(candidate.get("code") or "")
@@ -594,19 +607,19 @@ def apply_hard_filters(
         price = _as_float(meta.get("price"))
         if price is None:
             price = _as_float(bar.get("close"))
-        if min_price is not None and (price is None or price < float(min_price)):
+        if min_price is not None and (price is None or price < min_price):
             continue
-        if max_price is not None and (price is None or price > float(max_price)):
+        if max_price is not None and (price is None or price > max_price):
             continue
 
         if min_mv is not None:
             total_mv = _as_float(meta.get("total_mv"))
-            if total_mv is not None and total_mv < float(min_mv):
+            if total_mv is not None and total_mv < min_mv:
                 continue
 
         if min_amount is not None:
             turnover = _as_float(bar.get("turnover"))
-            if turnover is None or turnover / 10000.0 < float(min_amount):
+            if turnover is None or turnover / 10000.0 < min_amount:
                 continue
 
         kept.append(candidate)

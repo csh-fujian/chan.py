@@ -501,3 +501,35 @@ def test_hard_filter_min_amount_in_ten_thousand_yuan():
     candidates = [{"code": c} for c in ("sz.000001", "sz.000003")]
     # 500,000,000 元 = 50,000 万元达标；1,000,000 元 = 100 万元不达标
     assert _codes(_filter(candidates, min_amount=1000)) == ["sz.000001"]
+
+
+def test_hard_filter_zero_values_mean_unset():
+    """UI 空输入常落成 0：0 不是有效门槛，不得把整批过滤空。"""
+    candidates = [{"code": c} for c in ("sz.000001", "sz.999999")]
+
+    kept = strategies.apply_hard_filters(
+        candidates,
+        bars={"sz.000001": _bars_one(10.0, 500_000_000.0)},
+        stocks={},
+        min_price=0,
+        max_price=0,
+        min_mv=0,
+        min_amount=0,
+    )
+
+    # sz.999999 无 bar/meta：四个门槛都未设置时也必须保留。
+    assert _codes(kept) == ["sz.000001", "sz.999999"]
+
+
+def test_hard_filter_max_price_zero_does_not_filter():
+    candidates = [{"code": c} for c in ("sz.000001", "sz.000002")]
+    assert _codes(_filter(candidates, max_price=0)) == ["sz.000001", "sz.000002"]
+
+
+def test_hard_filter_min_amount_zero_accepts_missing_turnover():
+    candidates = [{"code": "sz.999999"}]
+    assert _codes(
+        strategies.apply_hard_filters(
+            candidates, bars={"sz.999999": [{"close": 10.0}]}, min_amount=0
+        )
+    ) == ["sz.999999"]

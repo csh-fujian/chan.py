@@ -397,6 +397,7 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 - 代码：`15dccf3` + 复核修复提交（`修复：零价行情、PG降级与选股生命周期`）。
 - 全量门禁（已配置 `TEST_PG_DSN`）：`bash Script/ci_gate.sh` → compileall 无错误；ruff `All checks passed!`（已把 `WebAPI/screening`、`WebAPI/news` 纳入检查目录）；pytest `542 passed in 104.87s`（PG 用例全部实际执行，0 跳过）。
 - 零价行情语义：腾讯/新浪/AkShare 现价 ≤0（停牌/未开盘/无成交）整条行情丢弃；行情类规则对缺失或 ≤0 现价返回 `None`，不判定也不触发（`pre_close ≤0` 时涨跌幅仍为 `None`）。
+- 缺行情/零门槛语义：行情缺该代码即视为停牌/无成交（现价 ≤0 的行被丢弃）；硬过滤 `min_price`/`max_price`/`min_mv`/`min_amount` 的 `None` 或 `<=0` 都表示未设置，0 不是有效门槛。
 - PG 语义：选股/新闻**写接口**在 PG 已配置但不可达时返回 503 `{"detail": "数据库不可用"}`；`news_store.upsert_items` 写入失败抛 `StoreUnavailable`，`news_service.refresh` 把当日计入 `failed_dates` 且不向调用方抛出；读取接口仍静默降级为空集合。
 - 选股运行生命周期：`runner` 先置 `running`，`POST /runs` 回写 `task_run_id`；`GET /runs`、`GET /runs/{id}` 与启动 lifespan 会按 `task_run` 终态对齐遗留 `queued/running` 行（任务记录缺失记 `failed` + `task lost`）。
 

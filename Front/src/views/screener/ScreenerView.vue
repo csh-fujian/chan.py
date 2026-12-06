@@ -426,6 +426,8 @@ const STATUS_LABELS: Record<ScreenerRunStatus, string> = {
   running: '运行中',
   succeeded: '已完成',
   failed: '失败',
+  cancelled: '已取消',
+  skipped: '已跳过',
 }
 
 const STATUS_BADGES: Record<ScreenerRunStatus, string> = {
@@ -433,6 +435,8 @@ const STATUS_BADGES: Record<ScreenerRunStatus, string> = {
   running: 'badge--info',
   succeeded: 'badge--success',
   failed: 'badge--rise',
+  cancelled: 'badge--warning',
+  skipped: 'badge--default',
 }
 
 function runStatusLabel(status: ScreenerRunStatus) {

@@ -239,3 +239,46 @@ def test_reconcile_leaves_untracked_or_running_task_alone(pg_conn, monkeypatch):
     assert screener_store.reconcile_stale_runs() == 0
     assert screener_store.get_run(untracked)["status"] == "queued"
     assert screener_store.get_run(queued)["status"] == "queued"
+
+
+def test_reconcile_run_only_touches_given_run(pg_conn, monkeypatch):
+    use_pg(monkeypatch, screener_store, pg_conn)
+    first = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05", task_run_id=5
+    )
+    second = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05", task_run_id=6
+    )
+    monkeypatch.setattr(
+        screener_store.task_store,
+        "get_run",
+        lambda task_run_id: {"status": "failed", "error": "boom"},
+    )
+
+    assert screener_store.reconcile_run(first) == 1
+
+    assert screener_store.get_run(first)["status"] == "failed"
+    assert screener_store.get_run(second)["status"] == "queued"
+
+
+def test_reconcile_succeeded_run_backfills_item_count(pg_conn, monkeypatch):
+    """任务已 succeeded 但 runner 的 finish 写入丢失：从明细补齐 item_count。"""
+    use_pg(monkeypatch, screener_store, pg_conn)
+    run_id = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05", task_run_id=7
+    )
+    screener_store.replace_items(
+        run_id, [_item("sz.000001"), _item("sz.000002")]
+    )
+    monkeypatch.setattr(
+        screener_store.task_store,
+        "get_run",
+        lambda task_run_id: {"status": "succeeded", "error": None},
+    )
+
+    assert screener_store.reconcile_run(run_id) == 1
+
+    run = screener_store.get_run(run_id)
+    assert run["status"] == "succeeded"
+    assert run["item_count"] == 2
+    assert isinstance(run["finished_at"], int)

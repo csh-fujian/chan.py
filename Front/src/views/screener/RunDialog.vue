@@ -124,10 +124,25 @@ function defaultFor(p: ScreenerParamSchema): any {
   if (p.type === 'multi') return Array.isArray(raw) ? [...raw] : []
   if (p.type === 'bool') return typeof raw === 'boolean' ? raw : null
   if (p.type === 'int' || p.type === 'float') {
-    if (typeof raw === 'number') return raw
-    return typeof p.min === 'number' ? p.min : 0
+    // 无真实默认值的数值参数（如硬过滤门槛）保持空，不落成 0：
+    // 0 会被后端当成有效门槛，导致整批结果被过滤空。
+    return typeof raw === 'number' ? raw : null
   }
   return raw == null ? '' : String(raw)
+}
+
+/** 提交前清理：数值参数为空时省略该键（后端按默认/未设置处理），显式 0 保留。 */
+function buildParams(strategy: ScreenerStrategy): Record<string, any> {
+  const out: Record<string, any> = {}
+  for (const p of strategy.params_schema) {
+    const value = params.value[p.name]
+    const numeric = p.type === 'int' || p.type === 'float'
+    if (numeric && (value === null || value === undefined || value === '')) {
+      continue
+    }
+    out[p.name] = value
+  }
+  return out
 }
 
 /** 打开时按当前策略重建参数表单（应用 defaults） */
@@ -152,7 +167,7 @@ async function onRun() {
   try {
     const res = await createRun({
       strategy_key: strategy.key,
-      params: { ...params.value },
+      params: buildParams(strategy),
     })
     ElMessage.success('已提交选股任务')
     emit('created', res.run_id)

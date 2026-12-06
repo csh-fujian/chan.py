@@ -141,6 +141,38 @@ def test_run_applies_price_filter_from_params(monkeypatch):
     assert result["item_count"] == 0
 
 
+def test_run_treats_zero_hard_filters_as_unset(monkeypatch):
+    """UI 空输入/历史参数里的 0 不应过滤掉全部候选。"""
+    monkeypatch.setattr(
+        stock_store, "list_pool_codes", lambda **kwargs: ["sh.600000"]
+    )
+    monkeypatch.setattr(
+        factors, "load_bars", lambda codes, days=60: {"sh.600000": _bars()}
+    )
+    monkeypatch.setattr(runner, "_load_stock_meta", lambda codes: {})
+    monkeypatch.setattr(runner, "_load_industries", lambda codes: {})
+    written, finished = _capture_store(
+        monkeypatch,
+        _run(
+            params={
+                "fast": 2,
+                "mid": 3,
+                "slow": 5,
+                "min_price": 0,
+                "max_price": 0,
+                "min_mv": 0,
+                "min_amount": 0,
+            }
+        ),
+    )
+
+    result = runner.run_run(11)
+
+    assert [item["code"] for item in written["items"]] == ["sh.600000"]
+    assert result["item_count"] == 1
+    assert finished["status"] == "succeeded"
+
+
 def test_run_missing_run_raises_without_finish(monkeypatch):
     monkeypatch.setattr(screener_store, "get_run", lambda run_id: None)
     called: list = []

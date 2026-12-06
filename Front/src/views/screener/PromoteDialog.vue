@@ -44,8 +44,17 @@
       <div v-if="result" class="promote-result">
         <span class="promote-result__item">已加入 <b>{{ result.added }}</b> 只</span>
         <span class="promote-result__item">跳过 <b>{{ result.skipped }}</b> 只</span>
+        <span
+          v-if="failedCount > 0"
+          class="promote-result__item promote-result__item--error"
+        >
+          失败 <b>{{ failedCount }}</b> 只
+        </span>
         <span v-if="result.skipped > 0" class="promote-result__hint">
           （重复、已在监控中或无行情）
+        </span>
+        <span v-if="failedCount > 0" class="promote-result__hint">
+          （写入失败，可稍后重试）
         </span>
       </div>
     </div>
@@ -100,6 +109,7 @@ const groupId = ref<number | null>(null)
 const loadingOptions = ref(false)
 const submitting = ref(false)
 const result = ref<ScreenerPromoteResult | null>(null)
+const failedCount = computed(() => result.value?.failed?.length ?? 0)
 
 const canSubmit = computed(() => {
   if (!props.runId || props.codes.length === 0) return false
@@ -148,7 +158,14 @@ async function onSubmit() {
     }
     const res = await promoteRun(props.runId, body)
     result.value = res
-    ElMessage.success(`已加入 ${res.added} 只，跳过 ${res.skipped} 只`)
+    const failed = res.failed?.length ?? 0
+    if (failed > 0) {
+      ElMessage.warning(
+        `已加入 ${res.added} 只，跳过 ${res.skipped} 只，失败 ${failed} 只`,
+      )
+    } else {
+      ElMessage.success(`已加入 ${res.added} 只，跳过 ${res.skipped} 只`)
+    }
     emit('done', res)
   } catch {
     // 失败已由拦截器提示
@@ -198,6 +215,10 @@ async function onSubmit() {
 .promote-result__item b {
   color: var(--accent-hover);
   font-family: var(--font-mono);
+}
+.promote-result__item--error,
+.promote-result__item--error b {
+  color: var(--rise);
 }
 .promote-result__hint {
   font-size: 12px;

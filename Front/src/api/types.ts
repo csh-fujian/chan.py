@@ -653,8 +653,14 @@ export interface ScreenerStrategy {
   defaults: Record<string, unknown>
 }
 
-/** 运行状态（创建即 queued，后台任务执行中 running） */
-export type ScreenerRunStatus = 'queued' | 'running' | 'succeeded' | 'failed'
+/** 运行状态（创建即 queued，后台任务执行中 running；任务取消/跳过也落库） */
+export type ScreenerRunStatus =
+  | 'queued'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped'
 
 /** 选股运行记录（screening_run 行） */
 export interface ScreenerRun {

@@ -308,24 +308,44 @@ _TASK_STATUS_MAP = {
 }
 
 
-def _apply_terminal_status(run_id: int, status: str, error: str | None) -> bool:
-    """把仍在 queued/running 的运行推进到终态（保留 item_count）。"""
+def _apply_terminal_status(
+    run_id: int,
+    status: str,
+    error: str | None,
+    item_count: int | None = None,
+) -> bool:
+    """把仍在 queued/running 的运行推进到终态。
+
+    ``item_count`` 为 ``None`` 时保留原值；传入数字时一并回写（用于任务已
+    succeeded 但运行器的 finish 写入丢失、需要从 ``screening_item`` 补齐）。
+    """
     conn = _get_pg_conn()
     if conn is None:
         return False
+    if item_count is None:
+        sql = """
+            UPDATE screening_run
+               SET status = %s,
+                   error = %s,
+                   finished_at = COALESCE(finished_at, NOW())
+             WHERE id = %s
+               AND status IN ('queued', 'running')
+        """
+        params: tuple = (str(status), error, int(run_id))
+    else:
+        sql = """
+            UPDATE screening_run
+               SET status = %s,
+                   item_count = %s,
+                   error = %s,
+                   finished_at = COALESCE(finished_at, NOW())
+             WHERE id = %s
+               AND status IN ('queued', 'running')
+        """
+        params = (str(status), int(item_count), error, int(run_id))
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE screening_run
-                   SET status = %s,
-                       error = %s,
-                       finished_at = COALESCE(finished_at, NOW())
-                 WHERE id = %s
-                   AND status IN ('queued', 'running')
-                """,
-                (str(status), error, int(run_id)),
-            )
+            cur.execute(sql, params)
             changed = cur.rowcount > 0
         conn.commit()
         return changed
@@ -337,11 +357,88 @@ def _apply_terminal_status(run_id: int, status: str, error: str | None) -> bool:
         conn.close()
 
 
+def _count_items(run_id: int) -> int | None:
+    """运行结果条数；读取失败返回 ``None``（调用方保留原 item_count）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM screening_item WHERE run_id = %s",
+                (int(run_id),),
+            )
+            return int(cur.fetchone()[0])
+    except Exception as e:
+        log.warning("统计选股结果条数失败: %s", e)
+        return None
+    finally:
+        conn.close()
+
+
+def _reconcile_rows(rows) -> int:
+    """按任务终态对齐给定 ``(id, status, task_run_id)`` 行；返回更新行数。"""
+    changed = 0
+    for run_id, _status, task_run_id in rows:
+        try:
+            task = task_store.get_run(int(task_run_id))
+        except Exception as e:
+            log.warning("读取选股任务失败（跳过对齐）: %s", e)
+            continue
+        if task is None:
+            if _apply_terminal_status(run_id, "failed", "task lost"):
+                changed += 1
+            continue
+        mapped = _TASK_STATUS_MAP.get(str(task.get("status") or ""))
+        if mapped is None:
+            continue
+        error = task.get("error") if mapped == "failed" else None
+        if mapped == "succeeded":
+            # 任务已成功但运行器的 finish 写入可能丢失：从明细补齐条数。
+            item_count = _count_items(run_id)
+            updated = _apply_terminal_status(
+                run_id, mapped, error, item_count=item_count
+            )
+        else:
+            updated = _apply_terminal_status(run_id, mapped, error)
+        if updated:
+            changed += 1
+    return changed
+
+
+def reconcile_run(run_id: int) -> int:
+    """只对齐指定运行（详情读取用，避免每次轮询全表扫描 + N 次任务查询）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, status, task_run_id
+                  FROM screening_run
+                 WHERE id = %s
+                   AND status IN ('queued', 'running')
+                   AND task_run_id IS NOT NULL
+                """,
+                (int(run_id),),
+            )
+            rows = cur.fetchall()
+    except Exception as e:
+        log.warning("读取待对齐选股运行失败: %s", e)
+        return 0
+    finally:
+        conn.close()
+    return _reconcile_rows(rows)
+
+
 def reconcile_stale_runs(limit: int = 200) -> int:
     """把「仍在 queued/running 但任务已终态」的运行对齐到任务状态。
 
     - 任务状态映射：succeeded→succeeded、failed→failed、
       cancelled→cancelled、skipped→skipped；
+    - succeeded 时从 ``screening_item`` 补齐 ``item_count``；
     - 任务记录缺失（PG 竞态/被清理）按 failed，``error='task lost'``；
     - 没有 ``task_run_id`` 的运行不处理（可能刚建、尚未回写）。
     返回实际更新行数；无 PG/读取失败返回 0，不抛出。
@@ -370,23 +467,7 @@ def reconcile_stale_runs(limit: int = 200) -> int:
     finally:
         conn.close()
 
-    changed = 0
-    for run_id, _status, task_run_id in rows:
-        try:
-            task = task_store.get_run(int(task_run_id))
-        except Exception as e:
-            log.warning("读取选股任务失败（跳过对齐）: %s", e)
-            continue
-        if task is None:
-            if _apply_terminal_status(run_id, "failed", "task lost"):
-                changed += 1
-            continue
-        mapped = _TASK_STATUS_MAP.get(str(task.get("status") or ""))
-        if mapped is None:
-            continue
-        error = task.get("error") if mapped == "failed" else None
-        if _apply_terminal_status(run_id, mapped, error):
-            changed += 1
+    changed = _reconcile_rows(rows)
     if changed:
         log.info("选股运行对齐任务状态：%d 条", changed)
     return changed

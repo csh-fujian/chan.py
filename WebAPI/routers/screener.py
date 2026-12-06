@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -42,6 +43,22 @@ _PG_DOWN = "数据库不可用"
 # 推广监控是「查重 → 创建」的复合操作：进程内串行化，避免并发两次
 # promote 都通过查重后各建一条同代码监控（PG 侧无唯一约束）。
 _PROMOTE_LOCK = threading.Lock()
+
+# 列表轮询触发的全量对齐节流：最多每 60s 一次（详情只对齐单条运行）。
+_RECONCILE_INTERVAL_SECONDS = 60.0
+_LAST_RECONCILE_AT = 0.0
+_RECONCILE_LOCK = threading.Lock()
+
+
+def _reconcile_runs_throttled() -> int:
+    """列表读取前的全量对齐（模块级节流，避免逐次轮询放大成 N+1 连接）。"""
+    global _LAST_RECONCILE_AT
+    now = time.monotonic()
+    with _RECONCILE_LOCK:
+        if now - _LAST_RECONCILE_AT < _RECONCILE_INTERVAL_SECONDS:
+            return 0
+        _LAST_RECONCILE_AT = now
+    return screener_store.reconcile_stale_runs()
 
 
 def _require_pg() -> None:
@@ -148,14 +165,14 @@ async def screener_list_runs(
     _user: dict = Depends(_READ),
 ):
     """最近运行（created_at DESC, id DESC）；无 PG 返回空列表。"""
-    await asyncio.to_thread(screener_store.reconcile_stale_runs)
+    await asyncio.to_thread(_reconcile_runs_throttled)
     return await asyncio.to_thread(screener_store.list_runs, limit)
 
 
 @router.get("/runs/{run_id}")
 async def screener_get_run(run_id: int, _user: dict = Depends(_READ)):
-    """运行详情 + 结果明细；运行不存在 404。"""
-    await asyncio.to_thread(screener_store.reconcile_stale_runs)
+    """运行详情 + 结果明细；运行不存在 404。只对齐该运行，避免全表 N+1。"""
+    await asyncio.to_thread(screener_store.reconcile_run, run_id)
     run = await asyncio.to_thread(_run_or_404, run_id)
     items = await asyncio.to_thread(screener_store.list_items, run_id)
     return {**run, "items": items}

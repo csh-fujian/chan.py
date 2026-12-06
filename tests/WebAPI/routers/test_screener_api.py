@@ -68,6 +68,7 @@ def _use_pg(monkeypatch, available: bool = True):
 def _run_ready(monkeypatch, run=_RUN, items=_ITEMS):
     monkeypatch.setattr(screener_store, "get_run", lambda run_id: dict(run))
     monkeypatch.setattr(screener_store, "list_items", lambda run_id: list(items))
+    monkeypatch.setattr(screener_store, "reconcile_run", lambda run_id: 0)
     monkeypatch.setattr(screener_store, "reconcile_stale_runs", lambda: 0)
 
 
@@ -240,6 +241,7 @@ async def test_list_runs_passes_limit_and_reconciles(
     client, user_header, monkeypatch
 ):
     seen: list = []
+    monkeypatch.setattr(screener_router, "_LAST_RECONCILE_AT", 0.0)
 
     def fake_list(limit=50):
         seen.append(limit)
@@ -257,6 +259,18 @@ async def test_list_runs_passes_limit_and_reconciles(
     assert seen == ["reconcile", 5]
 
 
+def test_reconcile_throttle_skips_second_call(monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(screener_router, "_LAST_RECONCILE_AT", 0.0)
+    monkeypatch.setattr(
+        screener_store, "reconcile_stale_runs", lambda: calls.append(1) or 0
+    )
+
+    assert screener_router._reconcile_runs_throttled() == 0
+    assert screener_router._reconcile_runs_throttled() == 0
+    assert calls == [1]
+
+
 async def test_get_run_returns_items(client, user_header, monkeypatch):
     _run_ready(monkeypatch)
 
@@ -268,9 +282,27 @@ async def test_get_run_returns_items(client, user_header, monkeypatch):
     assert [item["code"] for item in body["items"]] == ["sh.600000", "sz.000001"]
 
 
+async def test_get_run_reconciles_only_that_run(client, user_header, monkeypatch):
+    _run_ready(monkeypatch)
+    seen: list = []
+    monkeypatch.setattr(
+        screener_store, "reconcile_run", lambda run_id: seen.append(run_id) or 0
+    )
+    monkeypatch.setattr(
+        screener_store,
+        "reconcile_stale_runs",
+        lambda: pytest.fail("详情不应触发全量对齐"),
+    )
+
+    resp = await client.get("/api/screener/runs/3", headers=user_header)
+
+    assert resp.status_code == 200
+    assert seen == [3]
+
+
 async def test_get_run_missing_returns_404(client, user_header, monkeypatch):
     monkeypatch.setattr(screener_store, "get_run", lambda run_id: None)
-    monkeypatch.setattr(screener_store, "reconcile_stale_runs", lambda: 0)
+    monkeypatch.setattr(screener_store, "reconcile_run", lambda run_id: 0)
 
     resp = await client.get("/api/screener/runs/999", headers=user_header)
 
