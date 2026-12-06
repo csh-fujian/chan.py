@@ -883,7 +883,8 @@ export interface NewsItem {
   url: string
   /** 发布时间（ms 时间戳；未知为 null） */
   published_at: number | null
-  summary: string
+  /** 摘要（后端可能为 NULL） */
+  summary: string | null
 }
 
 /** 新闻查询参数（GET /api/news） */

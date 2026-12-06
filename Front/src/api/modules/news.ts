@@ -12,7 +12,9 @@ export function getNews(params: NewsQuery = {}) {
   return client.get<unknown, NewsItem[]>('/news', { params })
 }
 
-/** 触发新闻采集，返回抓取/入库条数与失败交易日 */
+/** 触发新闻采集，返回抓取/入库条数与失败交易日（多源逐日抓取，可能超过默认 60s） */
 export function refreshNews(body: NewsRefreshBody = {}) {
-  return client.post<unknown, NewsRefreshResult>('/news/refresh', body)
+  return client.post<unknown, NewsRefreshResult>('/news/refresh', body, {
+    timeout: 180000,
+  })
 }

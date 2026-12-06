@@ -139,6 +139,23 @@ def test_search_invalid_json_returns_empty(monkeypatch):
     assert search.fetch("q") == []
 
 
+def test_search_failure_log_hides_exception_text(monkeypatch, caplog):
+    """日志只记异常类型：请求 URL/文本可能含 token，不得出现明文。"""
+    monkeypatch.setenv("NEWS_SEARCH_URL", "https://search.example/api?token=supersecret")
+    monkeypatch.setenv("NEWS_SEARCH_KEY", "secret-key")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("request to https://search.example/api?token=supersecret failed")
+
+    monkeypatch.setattr(search.requests, "post", boom)
+
+    with caplog.at_level(logging.WARNING, logger="news.search"):
+        assert search.fetch("q") == []
+
+    assert "supersecret" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
 # ---- rss ----
 
 _FIXED_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -421,3 +438,25 @@ def test_refresh_rss_failure_log_hides_url_token(monkeypatch, caplog):
 
     assert "supersecret" not in caplog.text
     assert "feeds.example.com" in caplog.text
+
+
+def test_refresh_search_failure_log_hides_exception_text(monkeypatch, caplog):
+    """服务层搜索异常日志同样只记类型，异常文本（可能含 token）不得出现。"""
+    monkeypatch.setattr(
+        news_service.eastmoney, "fetch_announcements", lambda day, codes=None: []
+    )
+    monkeypatch.setattr(news_service, "_SEARCH_DONE", set())
+    monkeypatch.setattr(news_service, "_SEARCH_DONE_DATE", "")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("https://search.example/api?token=supersecret")
+
+    monkeypatch.setattr(news_service.search, "fetch", boom)
+    monkeypatch.setattr(news_service.rss, "feeds", lambda: [])
+    monkeypatch.setattr(news_service.news_store, "upsert_items", lambda items: 0)
+
+    with caplog.at_level(logging.WARNING, logger="news.service"):
+        news_service.refresh(["sz.000777"], days=1)
+
+    assert "supersecret" not in caplog.text
+    assert "RuntimeError" in caplog.text

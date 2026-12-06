@@ -144,6 +144,11 @@ def fetch_announcements(date: str, codes: list[str] | None = None) -> list[dict]
         frame = ak.stock_notice_report(symbol="全部", date=api_date)
     except ProviderError:
         raise
+    except (KeyError, IndexError) as e:
+        # AkShare 在无数据日（如周末）返回空表后按列名取值会抛
+        # ``KeyError('代码')`` / ``IndexError``；这表示当日无公告，不是来源故障。
+        log.info("东财公告当日无数据 %s: %s", api_date, type(e).__name__)
+        return []
     except Exception as e:  # noqa: BLE001 - 网络/上游错误统一转数据源错误
         raise ProviderError(f"eastmoney notices failed: {e}") from e
 

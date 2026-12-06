@@ -387,6 +387,7 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | 数据源健康（调用后） | `GET /api/data/sources/health` | 200，一行 `tencent/quotes`：`last_success_at` 有值、`consecutive_failures=0`、`avg_latency_ms=358`、`breaker_open_until=null`、`last_error=null`；本次未调用 akshare/baostock，故不是三行 |
 
 补充事实与关注点：
+- 东财公告在无数据日返回空（已修：`KeyError('代码')`/`IndexError` 视为当日无公告，不再计入 `failed_dates`），新闻刷新前端超时 180s。
 - 新建自选分组首次返回 500：`watchlist_folder` 的 id 序列 `watchlist_folder_id_seq1` 落后（`last_value=1`，表内 max id=3），`INSERT` 撞主键。将序列 `setval` 到 max(id) 后恢复。属存量数据/序列漂移，非本次 Phase 2 代码引入，但会让「新建分组」在同类库上 500。
 - `DELETE /api/watchlist/folders/{id}` 在分组仍有 item 时返回 500（外键 `watchlist_item_folder_id_fkey` 无 `ON DELETE CASCADE`，`watchlist_store.delete_folder` 注释写「级联删除 items」但未先删 item）。本次先删股票再删分组完成清理。非本次 Phase 2 代码引入，但影响「删除分组」。
 - `THIRD_PARTY_NOTICES.md` 未改：RSS 用标准库 `xml.etree.ElementTree` 解析，搜索源为通用 HTTP 调用，未移植第三方解析代码。

@@ -165,6 +165,26 @@ def test_fetch_wraps_akshare_error(monkeypatch):
         eastmoney.fetch_announcements("2026-12-05")
 
 
+def test_fetch_no_data_day_returns_empty(monkeypatch):
+    """无数据日（如周末）AkShare 抛 ``KeyError('代码')``：视为当日无公告。"""
+    _install(monkeypatch, error=KeyError("代码"))
+    assert eastmoney.fetch_announcements("2026-12-06") == []
+
+
+def test_fetch_no_data_index_error_returns_empty(monkeypatch):
+    _install(monkeypatch, error=IndexError("list index out of range"))
+    assert eastmoney.fetch_announcements("2026-12-06") == []
+
+
+def test_fetch_network_error_still_raises(monkeypatch):
+    class NetworkBoom(Exception):
+        pass
+
+    _install(monkeypatch, error=NetworkBoom("connection reset"))
+    with pytest.raises(ProviderError):
+        eastmoney.fetch_announcements("2026-12-05")
+
+
 def test_fetch_empty_frame_returns_empty(monkeypatch):
     _install(monkeypatch, _frame([]))
     assert eastmoney.fetch_announcements("2026-12-05") == []

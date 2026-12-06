@@ -99,9 +99,8 @@ def _refresh_search(codes: list[str] | None, today: date) -> tuple[int, int]:
             inserted += _upsert(items)
             fetched += len(items)
         except Exception as e:
-            log.warning(
-                "搜索新闻失败（跳过）%s: %s: %s", code, type(e).__name__, e
-            )
+            # 只记异常类型：搜索请求可能携带 URL/token，异常文本不得入日志。
+            log.warning("搜索新闻失败（跳过）%s: %s", code, type(e).__name__)
     return fetched, inserted
 
 

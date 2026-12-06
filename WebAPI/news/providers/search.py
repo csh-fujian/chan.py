@@ -62,7 +62,8 @@ def fetch(query: str, limit: int = DEFAULT_LIMIT) -> list[dict]:
         resp.raise_for_status()
         payload = resp.json()
     except Exception as e:  # noqa: BLE001 - 可选源失败不得影响采集
-        log.warning("搜索新闻失败（忽略）: %s: %s", type(e).__name__, e)
+        # 只记异常类型：请求 URL/响应文本可能携带 token，禁止入日志。
+        log.warning("搜索新闻失败（忽略）: %s", type(e).__name__)
         return []
 
     items: list[dict] = []
