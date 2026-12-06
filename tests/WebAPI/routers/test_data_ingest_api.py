@@ -27,6 +27,7 @@ def submitted(monkeypatch):
 
     monkeypatch.setattr(data_router, "PG_DSN", "postgresql://unused")
     monkeypatch.setattr(data_router.task_store, "is_available", lambda: True)
+    monkeypatch.setattr(data_router.eod, "KL_INGEST_CONFIG", "")
     monkeypatch.setattr(
         data_router.eod, "_list_daily_codes", lambda: list(_EXISTING)
     )
@@ -83,18 +84,44 @@ async def test_ingest_unknown_codes_returns_422_without_task(
     assert "submit" not in submitted
 
 
-async def test_ingest_without_codes_uses_full_list(client, user_header, submitted):
+async def test_ingest_without_codes_uses_full_list(
+    client, user_header, monkeypatch, submitted
+):
+    seen: dict = {}
+
+    def fake_run_kl_ingest(run_id, codes=None):
+        seen.update(run_id=run_id, codes=codes)
+        return {"returncode": 0}
+
+    monkeypatch.setattr(data_router.eod, "run_kl_ingest", fake_run_kl_ingest)
+
     resp = await client.post("/api/data/ingest", json={}, headers=user_header)
 
     assert resp.status_code == 200
     assert resp.json() == {"task_run_id": 42}
     assert submitted["kind"] == "kl_ingest"
-    # 空 codes 表示全量：run_kl_ingest 从 task params 读到空列表后回退全量
+    # 空 codes 表示全量：任务函数收到空列表后回退 DuckDB 全量
     assert submitted["params"] == {"codes": []}
-    assert submitted["fn"] is data_router.eod.run_kl_ingest
+    submitted["fn"](7)
+    assert seen == {"run_id": 7, "codes": []}
 
 
-async def test_ingest_normalizes_and_passes_codes(client, user_header, submitted):
+async def test_ingest_passes_codes_to_task_despite_pg_readback_failure(
+    client, user_header, monkeypatch, submitted
+):
+    """子集代码直接闭包进任务：PG 回读失败也不会退化成全量。"""
+    seen: dict = {}
+
+    def fake_run_kl_ingest(run_id, codes=None):
+        seen.update(run_id=run_id, codes=codes)
+        return {"returncode": 0}
+
+    def boom_get_run(rid):
+        raise AssertionError("任务启动时不应回读 task_run 取 codes")
+
+    monkeypatch.setattr(data_router.eod, "run_kl_ingest", fake_run_kl_ingest)
+    monkeypatch.setattr(data_router.eod.task_store, "get_run", boom_get_run)
+
     resp = await client.post(
         "/api/data/ingest",
         json={"codes": ["600000", "sz.000001"]},
@@ -102,8 +129,72 @@ async def test_ingest_normalizes_and_passes_codes(client, user_header, submitted
     )
 
     assert resp.status_code == 200
-    assert submitted["fn"] is data_router.eod.run_kl_ingest
     assert submitted["params"] == {"codes": ["sh.600000", "sz.000001"]}
+
+    submitted["fn"](9)
+    assert seen == {
+        "run_id": 9,
+        "codes": ["sh.600000", "sz.000001"],
+    }
+
+
+async def test_ingest_rejects_config_with_codes(
+    client, user_header, monkeypatch, submitted
+):
+    """KL_INGEST_CONFIG 会忽略 codes，因此显式指定代码必须 409。"""
+    monkeypatch.setattr(
+        data_router.eod, "KL_INGEST_CONFIG", "Data/ingest_config.example.json"
+    )
+
+    resp = await client.post(
+        "/api/data/ingest", json={"codes": ["600000"]}, headers=user_header
+    )
+
+    assert resp.status_code == 409
+    assert "KL_INGEST_CONFIG 与手动指定代码不兼容" in resp.json()["detail"]
+    assert "submit" not in submitted
+
+
+async def test_ingest_allows_config_without_codes(
+    client, user_header, monkeypatch, submitted
+):
+    """未指定代码时仍允许使用 KL_INGEST_CONFIG（定时/手动全量同口径）。"""
+    monkeypatch.setattr(
+        data_router.eod, "KL_INGEST_CONFIG", "Data/ingest_config.example.json"
+    )
+
+    resp = await client.post("/api/data/ingest", json={}, headers=user_header)
+
+    assert resp.status_code == 200
+    assert submitted["params"] == {"codes": []}
+
+
+async def test_ingest_null_task_id_returns_503(
+    client, user_header, monkeypatch, submitted
+):
+    async def null_submit(kind, fn, params=None):
+        submitted["kind"] = kind
+        return None
+
+    monkeypatch.setattr(data_router.task_manager, "submit", null_submit)
+
+    resp = await client.post("/api/data/ingest", json={}, headers=user_header)
+
+    assert resp.status_code == 503
+
+
+async def test_ingest_rejects_more_than_200_codes(
+    client, user_header, submitted
+):
+    codes = [f"sz.{index:06d}" for index in range(1, 202)]
+
+    resp = await client.post(
+        "/api/data/ingest", json={"codes": codes}, headers=user_header
+    )
+
+    assert resp.status_code == 422
+    assert "最多 200" in resp.json()["detail"]
+    assert "submit" not in submitted
 
 
 async def test_ingest_conflicts_when_kl_ingest_active(

@@ -133,6 +133,26 @@ def test_run_kl_ingest_empty_codes_falls_back_to_full_list(monkeypatch):
     assert [s["code"] for s in captured["config"]["stocks"]] == ["sh.600000"]
 
 
+def test_run_kl_ingest_explicit_codes_skip_pg_readback(monkeypatch):
+    """显式 codes（路由闭包传入）优先于 task_run 回读；PG 抖动不影响子集。"""
+    captured: dict = {}
+    monkeypatch.setattr(eod, "KL_INGEST_CONFIG", "")
+    monkeypatch.setattr(eod, "_db_path", lambda: "db.duckdb")
+    monkeypatch.setattr(eod, "_list_daily_codes", _no_full_list)
+    monkeypatch.setattr(
+        eod.task_store,
+        "get_run",
+        lambda rid: (_ for _ in ()).throw(AssertionError("不应回读 task_run")),
+    )
+    monkeypatch.setattr(eod.subprocess, "run", _fake_run_factory(captured))
+
+    result = eod.run_kl_ingest(3, codes=["sz.000001"])
+
+    assert result["returncode"] == 0
+    assert [s["code"] for s in captured["config"]["stocks"]] == ["sz.000001"]
+    assert not os.path.exists(captured["path"])
+
+
 def test_run_kl_ingest_reads_codes_from_task_params(monkeypatch):
     """路由以 params={"codes": [...]} 提交，任务函数从 task_run 读取。"""
     captured: dict = {}

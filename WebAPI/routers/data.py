@@ -39,6 +39,9 @@ _WRITE = require_manage
 # 告警引擎可传更多代码，由管理器分块（见 manager.MAX_QUOTE_CODES）。
 MAX_QUOTE_CODES = manager.MAX_QUOTE_CODES
 
+# 手动灌数单次代码上限（与行情预览同口径）。
+MAX_INGEST_CODES = 200
+
 # 无 PG 时任务无法台账化，手动灌数也不可用。
 _NO_PG = "数据库未配置"
 
@@ -137,13 +140,16 @@ def _normalize_wanted(raw_codes: list[str] | None) -> tuple[list[str], list[str]
     return normalized, invalid
 
 
-async def _ensure_ingest_ready() -> list[str]:
-    """PG / DuckDB 可用性检查，返回库内现有 ``K_DAY/QFQ`` 代码。"""
+async def _ensure_pg() -> None:
+    """任务台账依赖 PG：未配置或不可达时手动灌数不可用。"""
     if not PG_DSN:
         raise HTTPException(status_code=503, detail=_NO_PG)
     if not await asyncio.to_thread(task_store.is_available):
         raise HTTPException(status_code=503, detail=_NO_PG)
 
+
+async def _list_ingest_codes() -> list[str]:
+    """DuckDB 内现有 ``K_DAY/QFQ`` 代码；缺失/为空时 503。"""
     existing = await asyncio.to_thread(eod._list_daily_codes)
     if isinstance(existing, dict) or not existing:
         raise HTTPException(status_code=503, detail="DuckDB 无 K_DAY/QFQ 股票")
@@ -168,12 +174,24 @@ async def data_ingest(
     """手动灌数：创建 ``kl_ingest`` 任务并返回 ``{task_run_id}``。
 
     ``codes`` 为空 → 全量；非空 → 归一后必须全部存在于 DuckDB 的
-    ``K_DAY/QFQ``，未知代码返回 422（``{detail, unknown}``）。
+    ``K_DAY/QFQ``，未知代码返回 422（``{detail, unknown}``）。单次最多
+    ``MAX_INGEST_CODES`` 个；配置了 ``KL_INGEST_CONFIG`` 时不能指定代码。
     """
-    existing = await _ensure_ingest_ready()
-    existing_set = set(existing)
+    await _ensure_pg()
 
     wanted, invalid = _normalize_wanted(body.codes if body else None)
+    if wanted and eod.KL_INGEST_CONFIG:
+        raise HTTPException(
+            status_code=409,
+            detail="KL_INGEST_CONFIG 与手动指定代码不兼容",
+        )
+    if len(wanted) > MAX_INGEST_CODES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"codes 最多 {MAX_INGEST_CODES} 个",
+        )
+
+    existing_set = set(await _list_ingest_codes())
     unknown = list(invalid)
     for code in wanted:
         if code not in existing_set and code not in unknown:
@@ -189,11 +207,14 @@ async def data_ingest(
 
     await _ensure_no_active_ingest()
 
+    # 代码直接闭包传入任务：任务执行时即使 PG 回读失败，也不会退化成全量。
     run_id = await task_manager.submit(
         "kl_ingest",
-        eod.run_kl_ingest,
+        lambda rid: eod.run_kl_ingest(rid, codes=wanted),
         params={"codes": wanted},
     )
+    if run_id is None:
+        raise HTTPException(status_code=503, detail="任务创建失败：数据库不可用")
     return {"task_run_id": run_id}
 
 
