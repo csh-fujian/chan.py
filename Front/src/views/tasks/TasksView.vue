@@ -6,7 +6,11 @@
           任务中心
           <span class="panel__sub">SSE 实时推送 · 最新在前</span>
           <span class="spacer"></span>
-          <span class="conn" :class="`conn--${connState}`">
+          <span
+            class="conn"
+            :class="`conn--${connState}`"
+            :title="connState === 'offline' ? connDetail || '连接已断开，点击刷新重连' : ''"
+          >
             <span class="conn__dot"></span>{{ CONN_LABELS[connState] }}
           </span>
           <button class="btn btn--default btn--sm" type="button" :disabled="loading" @click="refresh">
@@ -40,6 +44,8 @@
               <el-option v-for="k in kindOptions" :key="k.value" :label="k.label" :value="k.value" />
             </el-select>
             <span class="toolbar-hint">共 {{ filteredRuns.length }} 条</span>
+            <span class="spacer"></span>
+            <span v-if="loadError" class="load-error">{{ loadError }}</span>
           </div>
 
           <el-table
@@ -183,6 +189,7 @@ const KIND_OPTIONS = [
   { value: 'signal_sync', label: '信号同步' },
   { value: 'outcome_eval', label: '结果评估' },
   { value: 'alert_eod', label: '收盘预警' },
+  { value: 'eod_post', label: '日终链' },
   { value: 'screening', label: '选股' },
 ]
 
@@ -206,7 +213,7 @@ function kindLabel(kind: string): string {
 function statusBadgeClass(status: string): string {
   switch (status) {
     case 'queued':
-      return 'badge--info'
+      return 'badge--default'
     case 'running':
       return 'badge--accent'
     case 'succeeded':
@@ -253,10 +260,13 @@ const CONN_LABELS: Record<ConnState, string> = {
   offline: '已断开',
 }
 const connState = ref<ConnState>('connecting')
+/** 断流/连接失败原因（悬浮提示用） */
+const connDetail = ref('')
 
 // ---- 数据与筛选 ----
 const runs = ref<TaskRun[]>([])
 const loading = ref(false)
+const loadError = ref('')
 const statusFilter = ref('')
 const kindFilter = ref('')
 
@@ -302,8 +312,10 @@ async function load() {
     const data = await getTasks({ limit: 200 })
     if (unmounted) return
     runs.value = [...(data || [])].sort((a, b) => b.id - a.id)
+    loadError.value = ''
   } catch {
-    // 错误提示由 client 拦截器按后端 detail 展示
+    // 拦截器已按后端 detail 提示；这里保留表格内的内联提示，避免消息条消失后无迹可循
+    if (!unmounted) loadError.value = '任务列表加载失败，可能仅显示实时推送数据'
   } finally {
     loading.value = false
   }
@@ -321,24 +333,31 @@ function startStream() {
   // 先关旧流，避免重复订阅
   stopStream()
   connState.value = 'connecting'
+  connDetail.value = ''
   closeStream = openTaskStream(
     (run) => {
       if (unmounted) return
       upsert(run)
     },
-    () => {
+    (detail) => {
+      if (unmounted) return
       connState.value = 'offline'
+      connDetail.value = detail
       stopStream()
     },
     () => {
-      if (!unmounted) connState.value = 'live'
+      if (!unmounted) {
+        connState.value = 'live'
+        connDetail.value = ''
+      }
     },
   )
 }
 
 async function refresh() {
   await load()
-  if (!unmounted && connState.value === 'offline') startStream()
+  // 刷新始终重建流：服务端优雅关闭（done）或看门狗超时后，旧流已不可用
+  if (!unmounted) startStream()
 }
 
 // ---- 取消 ----
@@ -401,6 +420,12 @@ onBeforeUnmount(() => {
 .toolbar-hint {
   font-size: 12px;
   color: var(--text-disabled);
+}
+
+/* 快照读取失败的内联提示（消息条会消失，这里保留状态） */
+.load-error {
+  font-size: 12px;
+  color: var(--rise);
 }
 
 /* 连接指示 */
