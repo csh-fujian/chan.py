@@ -99,6 +99,15 @@ def _validate_trade(payload: dict) -> dict:
     }
 
 
+def _limit(value, default: int = 500, maximum: int = 2000) -> int:
+    """``limit`` 容错：非数字回退默认值，小于 1 按 1，大于上限截断。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = int(default)
+    return max(1, min(number, maximum))
+
+
 def _next_trade_id(trades: list[dict]) -> int:
     ids = [0]
     for trade in trades:
@@ -173,15 +182,27 @@ def add_cash(account_id: int, payload: dict) -> dict:
 
 # ---- 成交 ----
 
-def list_trades(account_id: int) -> list[dict]:
-    return portfolio_store.list_all_trades(account_id)
+def list_trades(account_id: int, limit: int = 500) -> list[dict]:
+    """成交列表（只读接口，按交易日、id 升序，最多 ``limit`` 条）。
+
+    返回扁平数组以保持既有接口向后兼容。``limit`` 默认 500、上限 2000
+    （非数字回退默认值，超出上限截断），避免长账本一次性全量下发；
+    持仓重算等写路径不走这里，始终读取完整账本。
+    """
+    return portfolio_store.list_trades(
+        account_id, limit=_limit(limit, default=500, maximum=2000)
+    )
 
 
 def add_trade(account_id: int, payload: dict) -> dict:
-    """校验 → 模拟 → 插入 → 重算持仓；卖出超量在插入前 ``ValueError``。"""
+    """校验 → 模拟 → 插入 → 重算持仓；卖出超量在插入前 ``ValueError``。
+
+    账本读取走严格模式：读取失败抛 ``StoreUnavailable``（路由 503），
+    绝不能在空账本上通过模拟后覆盖持仓。
+    """
     trade = _validate_trade(payload)
 
-    existing = portfolio_store.list_all_trades(account_id)
+    existing = portfolio_store.list_all_trades_strict(account_id)
     simulated = [*existing, {**trade, "id": _next_trade_id(existing)}]
     positions.rebuild(account_id, simulated)  # 超量卖出在此抛 ValueError
 
@@ -213,8 +234,12 @@ def delete_trade(trade_id: int) -> bool:
 # ---- 持仓与估值 ----
 
 def rebuild_positions(account_id: int) -> list[dict]:
-    """按完整成交流重算并覆盖持仓表；超量卖出抛 ``ValueError``。"""
-    trades = portfolio_store.list_all_trades(account_id)
+    """按完整成交流重算并覆盖持仓表；超量卖出抛 ``ValueError``。
+
+    账本读取走严格模式：读取失败抛 ``StoreUnavailable``，不会用空账本
+    覆盖已有持仓。
+    """
+    trades = portfolio_store.list_all_trades_strict(account_id)
     rows = positions.rebuild(account_id, trades)
     portfolio_store.replace_positions(account_id, rows)
     return rows
@@ -240,6 +265,16 @@ def _pct(value) -> float | None:
     if not math.isfinite(number):
         return None
     return round(number, 2)
+
+
+def _stock_name(code: str) -> str | None:
+    """按代码取名称；PG 不可用/查询失败按无名称处理（不阻断估值）。"""
+    try:
+        name = stock_store.get_stock_name(code)
+    except Exception as exc:  # 名称只是展示字段，失败不影响估值
+        log.debug("组合估值读取股票名称失败: %s (%s)", code, exc)
+        return None
+    return str(name) if name else None
 
 
 def _trade_sort_key(trade: dict) -> tuple[str, int]:
@@ -294,9 +329,11 @@ def _lifetime_realized(trades: list[dict]) -> float:
 def valuations(account_id: int) -> dict:
     """持仓 + 行情 → 每行估值与账户汇总（只读，不写任何表）。
 
-    ``weight`` 为占总资产百分比（0–100）；无有效价格的持仓其
-    ``market_value`` / ``unrealized_pnl`` / ``pnl_pct`` 为 ``None``，不计入市值
-    与浮盈汇总（只记一次 warning），``weight`` 记 0。
+    ``weight`` 为**持仓权重**：``market_value / Σ已定价持仓 market_value * 100``，
+    已定价持仓的权重合计约 100；无有效价格的持仓其 ``market_value`` /
+    ``unrealized_pnl`` / ``pnl_pct`` / ``weight`` 均为 ``None``，且不进入权重
+    分母（只记一次 warning）。``asset_weight`` 另给出占总资产（含现金）百分比，
+    便于对照账户整体配置。
     """
     positions_rows = portfolio_store.list_positions(account_id)
     codes = [str(row.get("code") or "") for row in positions_rows]
@@ -327,13 +364,19 @@ def valuations(account_id: int) -> dict:
         avg_cost = float(position.get("avg_cost") or 0)
         quote = quotes.get(code) or {}
 
+        name = quote.get("name")
         price = _price(quote.get("price"))
         price_source = "quote" if price is not None else None
         day_change_pct = _pct(quote.get("change_pct")) if price is not None else None
         if price is None:
-            price = _price((closes.get(code) or {}).get("close"))
+            close_row = closes.get(code) or {}
+            price = _price(close_row.get("close"))
             if price is not None:
                 price_source = "close"
+                # 回退收盘价同时带回当日涨跌幅与名称（名称仅缺失时补）。
+                day_change_pct = _pct(close_row.get("change_pct"))
+                if not name:
+                    name = _stock_name(code)
         if price is None:
             unpriced.append(code)
 
@@ -354,7 +397,7 @@ def valuations(account_id: int) -> dict:
         rows.append(
             {
                 "code": code,
-                "name": quote.get("name") or code,
+                "name": name or code,
                 "qty": round(qty, 4),
                 "avg_cost": round(avg_cost, 4),
                 "price": price,
@@ -363,7 +406,8 @@ def valuations(account_id: int) -> dict:
                 "unrealized_pnl": unrealized_pnl,
                 "pnl_pct": pnl_pct,
                 "day_change_pct": day_change_pct,
-                "weight": 0.0,
+                "weight": None,  # 持仓权重，汇总后回填；无价格保持 None
+                "asset_weight": None,
                 "price_source": price_source,
             }
         )
@@ -376,10 +420,11 @@ def valuations(account_id: int) -> dict:
         )
 
     cash = round(portfolio_store.cash_balance(account_id), 2)
-    market_value = round(
+    position_value = round(
         sum(row["market_value"] for row in rows if row["market_value"] is not None),
         2,
     )
+    market_value = position_value  # summary 口径不变：已定价持仓市值合计
     total_assets = round(cash + market_value, 2)
     unrealized = round(
         sum(row["unrealized_pnl"] for row in rows if row["unrealized_pnl"] is not None),
@@ -387,10 +432,15 @@ def valuations(account_id: int) -> dict:
     )
     realized_total = _lifetime_realized(portfolio_store.list_all_trades(account_id))
 
-    if total_assets > 0:
+    if position_value > 0:
         for row in rows:
-            if row["market_value"] is not None:
-                row["weight"] = round(row["market_value"] / total_assets * 100, 2)
+            if row["market_value"] is None:
+                continue
+            row["weight"] = round(row["market_value"] / position_value * 100, 2)
+            if total_assets > 0:
+                row["asset_weight"] = round(
+                    row["market_value"] / total_assets * 100, 2
+                )
 
     return {
         "positions": rows,
