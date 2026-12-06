@@ -754,3 +754,23 @@ CREATE TABLE IF NOT EXISTS portfolio_position (
     updated_at   TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE (account_id, code)
 );
+
+-- 2026-12-06 复盘：每日大盘复盘与情绪快照
+CREATE TABLE IF NOT EXISTS market_review (
+    id         SERIAL PRIMARY KEY,
+    trade_date DATE NOT NULL,
+    market     VARCHAR DEFAULT 'cn',
+    payload    JSONB,
+    markdown   TEXT,
+    llm_used   BOOL DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (trade_date, market)
+);
+
+CREATE TABLE IF NOT EXISTS market_sentiment_snapshot (
+    trade_date DATE NOT NULL,
+    market     VARCHAR DEFAULT 'cn',
+    breadth    JSONB,
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (trade_date, market)
+);

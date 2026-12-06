@@ -12,8 +12,9 @@
   互斥），成功清零、失败重新打开。无行情/空结果/输入非法属于软失败：记录
   时间与错误，但不增加连续失败计数、不打开熔断。
 - 提供者顺序按接口固定：行情 ``tencent, sina, akshare``；指数/板块/涨停池
-  ``akshare, tencent``（腾讯仅个股行情）。
-- 缓存键是「去重后的代码集合」，与传入顺序无关。
+  ``akshare, tencent``（腾讯仅个股行情）；市场广度仅 ``akshare``。
+- 缓存键是「去重后的代码集合」，与传入顺序无关；广度结果单独缓存
+  ``DATA_BREADTH_CACHE_SECONDS``（默认 60s）。
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .base import ProviderError, env_float, env_int
 log = logging.getLogger("data.manager")
 
 DATA_QUOTE_CACHE_SECONDS = env_float("DATA_QUOTE_CACHE_SECONDS", 30.0)
+DATA_BREADTH_CACHE_SECONDS = env_float("DATA_BREADTH_CACHE_SECONDS", 60.0)
 DATA_BREAKER_FAILURES = max(1, env_int("DATA_BREAKER_FAILURES", 3))
 DATA_BREAKER_SECONDS = max(0.0, env_float("DATA_BREAKER_SECONDS", 300.0))
 
@@ -39,10 +41,13 @@ _API_ORDER = {
     "index_quotes": ("akshare", "tencent"),
     "sector_ranking": ("akshare", "tencent"),
     "limit_pool": ("akshare", "tencent"),
+    "breadth": ("akshare",),
 }
 
 # key: tuple(sorted(unique codes)) -> (monotonic ts, {code: quote})
 _QUOTE_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict]]] = {}
+# (monotonic ts, breadth dict)
+_BREADTH_CACHE: tuple[float, dict] | None = None
 _MANAGER: DataSourceManager | None = None
 
 # 冷却结束后的「探测位」：同一 (provider, api_name) 进程内只允许一个在途探测。
@@ -84,8 +89,10 @@ def _release_probe(provider: str, api_name: str) -> None:
 
 
 def clear_cache() -> None:
-    """清空行情缓存（测试与手动刷新用）。"""
+    """清空行情与广度缓存（测试与手动刷新用）。"""
+    global _BREADTH_CACHE
     _QUOTE_CACHE.clear()
+    _BREADTH_CACHE = None
 
 
 class DataSourceManager:
@@ -307,6 +314,33 @@ class DataSourceManager:
             log.warning("涨停池获取异常（按空处理）: %s", e)
         return []
 
+    def get_breadth(self) -> dict:
+        """全市场广度指标；失败返回 ``{}``，结果缓存 60s（不抛异常）。"""
+        try:
+            return self._get_breadth()
+        except Exception as e:  # noqa: BLE001 - 门面契约：永不抛异常
+            log.warning("市场广度获取异常（按空处理）: %s", e)
+            return {}
+
+    def _get_breadth(self) -> dict:
+        global _BREADTH_CACHE
+        cached = _BREADTH_CACHE
+        if (
+            cached is not None
+            and time.monotonic() - cached[0] < DATA_BREADTH_CACHE_SECONDS
+        ):
+            return dict(cached[1])
+
+        for _name, result in self._attempts(
+            "breadth", lambda provider: provider.get_breadth()
+        ):
+            data = dict(result) if isinstance(result, dict) else {}
+            if not data:
+                continue
+            _BREADTH_CACHE = (time.monotonic(), data)
+            return dict(data)
+        return {}
+
     # ---- 健康 ----
 
     def health(self) -> list[dict]:
@@ -325,6 +359,7 @@ def get_manager() -> DataSourceManager:
 
 
 __all__ = [
+    "DATA_BREADTH_CACHE_SECONDS",
     "DATA_BREAKER_FAILURES",
     "DATA_BREAKER_SECONDS",
     "DATA_QUOTE_CACHE_SECONDS",
