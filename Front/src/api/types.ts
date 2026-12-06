@@ -1201,6 +1201,70 @@ export interface LlmTestResult {
 }
 
 // ---------------------------------------------------------------------------
+// LLM 用量与预算（Phase 3 Task 8：manage 权限查看）
+// ---------------------------------------------------------------------------
+/** 用量明细项；tokens/耗时/费用可能为 null（供应商未返回或未配置单价） */
+export interface LlmUsageItem {
+  id: number
+  scene: string
+  provider: string
+  model: string
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  latency_ms: number | null
+  cost: number | null
+  /** 毫秒时间戳 */
+  created_at: number | null
+}
+
+/** 按场景聚合 */
+export interface LlmUsageSceneBucket {
+  scene: string
+  calls: number
+  cost: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
+/** 按（供应商, 模型）聚合 */
+export interface LlmUsageModelBucket {
+  provider: string
+  model: string
+  calls: number
+  cost: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
+/** 月度汇总（total_* 为数值，by_* 已按成本倒序） */
+export interface LlmUsageSummary {
+  total_cost: number
+  total_calls: number
+  by_scene: LlmUsageSceneBucket[]
+  by_model: LlmUsageModelBucket[]
+}
+
+/** GET /system/llm/usage 响应 */
+export interface LlmUsageResponse {
+  month: string
+  items: LlmUsageItem[]
+  summary: LlmUsageSummary
+}
+
+/** GET /system/llm/usage/summary 响应 */
+export interface LlmUsageSummaryResponse extends LlmUsageSummary {
+  month: string
+}
+
+/** GET /system/llm/budget 响应（budget<=0 表示未配置/不限，exceeded 恒为 false） */
+export interface LlmBudget {
+  month: string
+  cost: number
+  budget: number
+  exceeded: boolean
+}
+
+// ---------------------------------------------------------------------------
 // 缠论参数配置（chan-config-panel）
 // ---------------------------------------------------------------------------
 /** 参数控件类型 */
