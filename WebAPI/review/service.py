@@ -355,7 +355,7 @@ def _llm_summary(payload: dict) -> str:
     try:
         system, prompt = build_review_prompt(payload)
         text = llm_client.complete(
-            system, prompt, timeout=REVIEW_LLM_TIMEOUT_SECONDS
+            system, prompt, timeout=REVIEW_LLM_TIMEOUT_SECONDS, scene="review"
         )
     except Exception as e:  # noqa: BLE001 - LLM 是可选增强，失败降级
         log.warning("复盘 LLM 摘要失败（保留模板）: %s", e)

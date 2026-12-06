@@ -458,3 +458,22 @@ CREATE TABLE IF NOT EXISTS market_sentiment_snapshot (
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (trade_date, market)
 );
+
+-- 2026-12-06 LLM 用量：场景/供应商/模型/tokens/延迟/成本（月度预算依据）
+-- 实际建表由 llm_usage_store._DDL 惰性完成，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id                BIGSERIAL PRIMARY KEY,
+    scene             VARCHAR,
+    provider          VARCHAR,
+    model             VARCHAR,
+    prompt_tokens     INT,
+    completion_tokens INT,
+    latency_ms        INT,
+    cost              DOUBLE PRECISION,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_usage_created_at
+    ON llm_usage (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_scene_created_at
+    ON llm_usage (scene, created_at DESC);

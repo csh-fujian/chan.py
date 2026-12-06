@@ -3,10 +3,15 @@
 LLM 客户端 — OpenAI 兼容 /chat/completions（kline-page-change design D5/D8.1）。
 
 仅依赖 requests（不引入 openai/httpx SDK）。
-- complete(system, prompt, timeout) -> str            非流式，供测试连接与内部调用
-- complete_stream(system, prompt, timeout) -> Iterator[str]   流式增量，ask SSE 消费
-- chat(messages, tools, tool_choice) -> dict          多轮非流式，供 Agent 工具调用
-- chat_stream(messages, tools, tool_choice) -> Iterator[dict] 多轮流式事件（见函数文档）
+- complete(system, prompt, timeout, scene=None) -> str            非流式，供测试连接与内部调用
+- complete_stream(system, prompt, timeout, scene=None) -> Iterator[str]   流式增量，ask SSE 消费
+- chat(messages, tools, tool_choice, scene=None) -> dict          多轮非流式，供 Agent 工具调用
+- chat_stream(messages, tools, tool_choice, scene=None) -> Iterator[dict] 多轮流式事件（见函数文档）
+
+每次调用（含失败）在 finally 中向 ``llm_usage_store`` 落一条用量：scene/provider/
+model、prompt/completion tokens（供应商未返回时 None）、latency_ms 与按
+``LLM_PRICE_*`` 计算的成本；请求前若 ``budget_exceeded()`` 为真则直接抛
+``LLMError("LLM 月度预算已用尽")``，不发请求。``scene`` 默认 None，旧调用保持不变。
 
 config 参数可选（扩展自 design 的 3 参签名）：传入 {base_url, api_key, model} 可指定
 预设/临时配置（测试连接的 id/字段分支）；缺省走 llm_store.resolve_llm_config() 三层解析。
@@ -15,11 +20,17 @@ timeout 用 requests 的 timeout=(5, N) 传入，N 为读超时（流式时即�
 """
 
 import json
+import logging
+import time
 from typing import Any, Iterator, Optional
 
 import requests
 
+from . import llm_usage_store
+from .config import get_llm_usage_config
 from .llm_store import resolve_llm_config
+
+log = logging.getLogger("llm.client")
 
 
 class LLMError(Exception):
@@ -86,6 +97,61 @@ def _usage_dict(raw: Any) -> dict[str, Optional[int]]:
     }
 
 
+def _empty_usage() -> dict[str, Optional[int]]:
+    return {"prompt_tokens": None, "completion_tokens": None}
+
+
+def _provider_name(cfg: dict[str, Any]) -> str:
+    """用量里的供应商标识：预设名优先，env 兜底为 "env"，临时配置可能为空。"""
+    return str(cfg.get("provider") or cfg.get("name") or cfg.get("source") or "")
+
+
+def _cost_from_usage(usage: dict[str, Optional[int]]) -> Optional[float]:
+    """按每千 token 单价计算成本；tokens 全缺失时返回 None（未知，不是 0）。"""
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    if prompt is None and completion is None:
+        return None
+    prices = get_llm_usage_config()
+    return (
+        int(prompt or 0) / 1000.0 * prices["price_input_per_1k"]
+        + int(completion or 0) / 1000.0 * prices["price_output_per_1k"]
+    )
+
+
+def _ensure_budget() -> None:
+    """预算闸门：已用尽则拒绝发请求（探测失败时放行）。"""
+    try:
+        exceeded = llm_usage_store.budget_exceeded()
+    except Exception as e:  # noqa: BLE001 - 计量不影响可用性
+        log.warning("LLM 预算探测异常（放行）: %s", e)
+        exceeded = False
+    if exceeded:
+        raise LLMError("LLM 月度预算已用尽")
+
+
+def _record_usage(
+    scene: Optional[str],
+    cfg: dict[str, Any],
+    usage: dict[str, Optional[int]],
+    started: float,
+) -> None:
+    """在调用结束（含失败）时落一条用量；任何异常都不得影响主流程。"""
+    try:
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        llm_usage_store.record(
+            scene=scene,
+            provider=_provider_name(cfg),
+            model=str(cfg.get("model") or ""),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            latency_ms=latency_ms,
+            cost=_cost_from_usage(usage),
+        )
+    except Exception as e:  # noqa: BLE001 - 计量失败静默
+        log.warning("LLM 用量记录失败（忽略）: %s", e)
+
+
 def _tool_call_list(raw: Any) -> list[dict[str, str]]:
     """把非流式 message.tool_calls 归一化为 [{id, name, arguments}]。"""
     result: list[dict[str, str]] = []
@@ -107,6 +173,7 @@ def chat(
     timeout: float = 60,
     config: Optional[dict[str, Any]] = None,
     tool_choice: Optional[dict[str, Any] | str] = None,
+    scene: Optional[str] = None,
 ) -> dict[str, Any]:
     """多轮非流式对话，支持工具定义（OpenAI 兼容 /chat/completions）。
 
@@ -114,8 +181,10 @@ def chat(
     返回 {"content": str, "tool_calls": [{id, name, arguments}],
           "finish_reason": str, "usage": {prompt_tokens, completion_tokens}}；
     无工具调用时 tool_calls=[]；usage 缺失时两个字段均为 None。
+    ``scene`` 仅用于用量归因（默认 None，保持旧调用兼容）。
     """
     cfg = _require_config(config)
+    _ensure_budget()
     payload: dict[str, Any] = {
         "model": cfg["model"],
         "messages": messages,
@@ -125,21 +194,27 @@ def chat(
         payload["tools"] = tools
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
-    resp = _post(cfg, payload, timeout, stream=False)
+    started = time.monotonic()
+    usage = _empty_usage()
     try:
-        data = resp.json()
-        choice = (data.get("choices") or [{}])[0]
-        message = choice.get("message") or {}
-        return {
-            "content": message.get("content") or "",
-            "tool_calls": _tool_call_list(message.get("tool_calls")),
-            "finish_reason": choice.get("finish_reason") or "",
-            "usage": _usage_dict(data.get("usage")),
-        }
-    except Exception as e:
-        raise LLMError(f"LLM 响应解析失败: {e}") from e
+        resp = _post(cfg, payload, timeout, stream=False)
+        try:
+            data = resp.json()
+            usage = _usage_dict(data.get("usage"))
+            choice = (data.get("choices") or [{}])[0]
+            message = choice.get("message") or {}
+            return {
+                "content": message.get("content") or "",
+                "tool_calls": _tool_call_list(message.get("tool_calls")),
+                "finish_reason": choice.get("finish_reason") or "",
+                "usage": usage,
+            }
+        except Exception as e:
+            raise LLMError(f"LLM 响应解析失败: {e}") from e
+        finally:
+            resp.close()
     finally:
-        resp.close()
+        _record_usage(scene, cfg, usage, started)
 
 
 def chat_stream(
@@ -148,6 +223,7 @@ def chat_stream(
     timeout: float = 60,
     config: Optional[dict[str, Any]] = None,
     tool_choice: Optional[dict[str, Any] | str] = None,
+    scene: Optional[str] = None,
 ) -> Iterator[dict[str, Any]]:
     """多轮流式对话，按顺序 yield 事件：
 
@@ -160,6 +236,7 @@ def chat_stream(
     缺失时 {"prompt_tokens": None, "completion_tokens": None}。
     """
     cfg = _require_config(config)
+    _ensure_budget()
     payload: dict[str, Any] = {
         "model": cfg["model"],
         "messages": messages,
@@ -170,62 +247,66 @@ def chat_stream(
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
 
-    resp = _post(cfg, payload, timeout, stream=True)
+    started = time.monotonic()
     tool_calls: dict[int, dict[str, str]] = {}
     finish_reason = ""
     usage_raw: Any = None
     try:
-        for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[len("data:"):].strip()
-            if data == "[DONE]":
-                break
-            try:
-                obj = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            # usage 可能出现在 choices 为空的最终 chunk（OpenAI include_usage），
-            # 必须在空 choices 早退之前捕获
-            if "usage" in obj:
-                usage_raw = obj["usage"]
-            choices = obj.get("choices") or []
-            if not choices:
-                continue
-            choice = choices[0]
-            delta = choice.get("delta") or {}
+        resp = _post(cfg, payload, timeout, stream=True)
+        try:
+            for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[len("data:"):].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                # usage 可能出现在 choices 为空的最终 chunk（OpenAI include_usage），
+                # 必须在空 choices 早退之前捕获
+                if "usage" in obj:
+                    usage_raw = obj["usage"]
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = choice.get("delta") or {}
 
-            text = delta.get("content")
-            if text:
-                yield {"type": "text", "text": text}
+                text = delta.get("content")
+                if text:
+                    yield {"type": "text", "text": text}
 
-            for tc in delta.get("tool_calls") or []:
-                idx = tc.get("index") or 0
-                slot = tool_calls.setdefault(
-                    idx, {"id": "", "name": "", "arguments": ""}
-                )
-                if tc.get("id"):
-                    slot["id"] = tc["id"]
-                fn = tc.get("function") or {}
-                if fn.get("name"):
-                    slot["name"] += fn["name"]
-                if fn.get("arguments"):
-                    slot["arguments"] += fn["arguments"]
+                for tc in delta.get("tool_calls") or []:
+                    idx = tc.get("index") or 0
+                    slot = tool_calls.setdefault(
+                        idx, {"id": "", "name": "", "arguments": ""}
+                    )
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["arguments"] += fn["arguments"]
 
-            if choice.get("finish_reason"):
-                finish_reason = choice["finish_reason"]
-    except requests.RequestException as e:
-        # 读超时/连接中断：视为生成中断，交给上层发 error
-        raise LLMError(f"LLM 流式中断: {e}") from e
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+        except requests.RequestException as e:
+            # 读超时/连接中断：视为生成中断，交给上层发 error
+            raise LLMError(f"LLM 流式中断: {e}") from e
+        finally:
+            resp.close()
+
+        yield {
+            "type": "done",
+            "finish_reason": finish_reason,
+            "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
+            "usage": _usage_dict(usage_raw),
+        }
     finally:
-        resp.close()
-
-    yield {
-        "type": "done",
-        "finish_reason": finish_reason,
-        "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
-        "usage": _usage_dict(usage_raw),
-    }
+        _record_usage(scene, cfg, _usage_dict(usage_raw), started)
 
 
 def complete(
@@ -233,22 +314,30 @@ def complete(
     prompt: str,
     timeout: float,
     config: Optional[dict[str, Any]] = None,
+    scene: Optional[str] = None,
 ) -> str:
-    """非流式补全，返回完整回答文本。"""
+    """非流式补全，返回完整回答文本。``scene`` 仅用于用量归因。"""
     cfg = _require_config(config)
+    _ensure_budget()
     payload = {
         "model": cfg["model"],
         "messages": _messages(system, prompt),
         "stream": False,
     }
-    resp = _post(cfg, payload, timeout, stream=False)
+    started = time.monotonic()
+    usage = _empty_usage()
     try:
-        data = resp.json()
-        return (data["choices"][0]["message"]["content"] or "").strip()
-    except Exception as e:
-        raise LLMError(f"LLM 响应解析失败: {e}") from e
+        resp = _post(cfg, payload, timeout, stream=False)
+        try:
+            data = resp.json()
+            usage = _usage_dict(data.get("usage"))
+            return (data["choices"][0]["message"]["content"] or "").strip()
+        except Exception as e:
+            raise LLMError(f"LLM 响应解析失败: {e}") from e
+        finally:
+            resp.close()
     finally:
-        resp.close()
+        _record_usage(scene, cfg, usage, started)
 
 
 def complete_stream(
@@ -256,37 +345,51 @@ def complete_stream(
     prompt: str,
     timeout: float,
     config: Optional[dict[str, Any]] = None,
+    scene: Optional[str] = None,
 ) -> Iterator[str]:
-    """流式补全，逐段 yield 增量文本（OpenAI 兼容 SSE：data: {...} / data: [DONE]）。"""
+    """流式补全，逐段 yield 增量文本（OpenAI 兼容 SSE：data: {...} / data: [DONE]）。
+
+    不主动添加 ``stream_options``；若供应商在末块返回 ``usage`` 则据此计量，
+    否则记为 tokens=None。
+    """
     cfg = _require_config(config)
+    _ensure_budget()
     payload = {
         "model": cfg["model"],
         "messages": _messages(system, prompt),
         "stream": True,
     }
-    resp = _post(cfg, payload, timeout, stream=True)
+    started = time.monotonic()
+    usage_raw: Any = None
     try:
-        # chunk_size=1：小增量不被 512 默认缓冲卡住（close-delimited 响应下 read(amt)
-        # 会阻塞到攒满 amt 字节），保证「边生成边发」的实时性
-        for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[len("data:"):].strip()
-            if data == "[DONE]":
-                break
-            try:
-                obj = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            choices = obj.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            text = delta.get("content")
-            if text:
-                yield text
-    except requests.RequestException as e:
-        # 读超时/连接中断：视为生成中断，交给上层发 error
-        raise LLMError(f"LLM 流式中断: {e}") from e
+        resp = _post(cfg, payload, timeout, stream=True)
+        try:
+            # chunk_size=1：小增量不被 512 默认缓冲卡住（close-delimited 响应下 read(amt)
+            # 会阻塞到攒满 amt 字节），保证「边生成边发」的实时性
+            for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[len("data:"):].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                # usage 可能出现在 choices 为空的末块，须在空 choices 早退前捕获
+                if "usage" in obj:
+                    usage_raw = obj["usage"]
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                text = delta.get("content")
+                if text:
+                    yield text
+        except requests.RequestException as e:
+            # 读超时/连接中断：视为生成中断，交给上层发 error
+            raise LLMError(f"LLM 流式中断: {e}") from e
+        finally:
+            resp.close()
     finally:
-        resp.close()
+        _record_usage(scene, cfg, _usage_dict(usage_raw), started)

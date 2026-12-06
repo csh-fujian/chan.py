@@ -299,6 +299,7 @@ def run_agent(
                 messages,
                 tools=tool_specs or None,
                 timeout=max(remaining, 0.05),
+                scene="agent",
             )
 
             done: Optional[dict] = None

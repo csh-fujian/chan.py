@@ -328,8 +328,8 @@ def test_generate_appends_sanitized_llm_summary(env, fake_notifier, monkeypatch)
     monkeypatch.setattr(service, "notifier", notifier)
     seen: dict = {}
 
-    def fake_complete(system, prompt, timeout):
-        seen.update(system=system, prompt=prompt, timeout=timeout)
+    def fake_complete(system, prompt, timeout, scene=None):
+        seen.update(system=system, prompt=prompt, timeout=timeout, scene=scene)
         return "市场普涨 <b>偏强</b>，留意量能变化。"
 
     monkeypatch.setattr(service.llm_client, "complete", fake_complete)
@@ -339,6 +339,7 @@ def test_generate_appends_sanitized_llm_summary(env, fake_notifier, monkeypatch)
     assert result["llm_used"] is True
     assert "大模型解读" in result["markdown"]
     assert "市场普涨" in result["markdown"]
+    assert seen["scene"] == "review"
     # LLM 文本按纯文本处理，不得把标签带进 markdown。
     assert "<b>" not in result["markdown"]
     assert "偏强" in result["markdown"]
