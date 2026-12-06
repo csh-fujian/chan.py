@@ -73,10 +73,11 @@ def test_parse_two_codes(monkeypatch):
     assert sz["price"] == 11.20
     assert sz["pre_close"] == 11.00
     assert sz["open"] == 11.05
-    assert sz["volume"] == 123456.0
+    # 腾讯原始单位为「手」与「万元」：统一换算为「股」与「元」。
+    assert sz["volume"] == 12_345_600.0
     assert sz["high"] == 11.50
     assert sz["low"] == 10.90
-    assert sz["amount"] == 13800.0
+    assert sz["amount"] == 138_000_000.0
     assert sz["change_pct"] == pytest.approx(1.8181, rel=1e-3)
     assert sz["provider"] == "tencent"
     assert isinstance(sz["as_of"], int) and sz["as_of"] > 0
@@ -150,5 +151,52 @@ def test_empty_numeric_fields_are_none_not_zero(monkeypatch):
     assert quote["amount"] is None
 
 
-def test_index_quotes_unsupported_in_task1():
-    assert tencent.TencentProvider().get_index_quotes() == []
+def test_index_quotes_is_unsupported():
+    with pytest.raises(ProviderError, match="unsupported"):
+        tencent.TencentProvider().get_index_quotes()
+
+
+def test_sector_and_limit_pool_are_unsupported():
+    provider = tencent.TencentProvider()
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        provider.get_sector_ranking()
+    with pytest.raises(ProviderError, match="unsupported"):
+        provider.get_limit_pool()
+
+
+def _generic_line(symbol: str) -> str:
+    fields = ["0"] * 40
+    fields[1] = f"股票{symbol}"
+    fields[3] = "10.00"
+    fields[4] = "9.90"
+    fields[5] = "9.95"
+    fields[6] = "100"
+    fields[33] = "10.50"
+    fields[34] = "9.50"
+    fields[37] = "123.45"
+    return f'v_{symbol}="{"~".join(fields)}";'
+
+
+def test_120_codes_split_into_two_requests_and_merged(monkeypatch):
+    codes = [f"sz.{index:06d}" for index in range(1, 121)]
+    urls: list[str] = []
+
+    def fake_get(url, *args, **kwargs):
+        urls.append(url)
+        symbols = url.split("q=", 1)[1].split(",")
+        body = "\n".join(_generic_line(symbol) for symbol in symbols)
+        return FakeResp(body.encode("gbk"))
+
+    monkeypatch.setattr(tencent.requests, "get", fake_get)
+
+    out = tencent.TencentProvider().get_quotes(codes)
+
+    assert len(urls) == 2
+    first = urls[0].split("q=", 1)[1].split(",")
+    second = urls[1].split("q=", 1)[1].split(",")
+    assert first[0] == "sz000001" and len(first) == 60
+    assert second[-1] == "sz000120" and len(second) == 60
+    assert len(out) == 120
+    assert out["sz.000120"]["volume"] == 10_000.0
+    assert out["sz.000120"]["amount"] == 1_234_500.0

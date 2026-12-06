@@ -19,6 +19,7 @@ from .routers import (
     alerts,
     bsp,
     chan_config,
+    data,
     monitor,
     notify,
     pattern,
@@ -365,6 +366,7 @@ app.add_middleware(
 # ---- 挂载业务路由 ----
 app.include_router(stocks.router)
 app.include_router(watchlist.router)
+app.include_router(data.router)
 app.include_router(bsp.router)
 app.include_router(monitor.router)
 app.include_router(strategy.router)

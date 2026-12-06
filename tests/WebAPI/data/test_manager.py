@@ -179,11 +179,15 @@ def test_index_quotes_uses_first_non_empty_provider(pg_conn, monkeypatch):
     assert health[("beta", "index_quotes")]["last_success_at"] is not None
 
 
-def test_get_manager_singleton_uses_tencent(monkeypatch):
+def test_get_manager_singleton_uses_default_provider_order(monkeypatch):
     monkeypatch.setattr(manager, "_MANAGER", None)
 
     first = manager.get_manager()
     second = manager.get_manager()
 
     assert first is second
-    assert [provider.name for provider in first.providers] == ["tencent"]
+    assert [provider.name for provider in first.providers] == [
+        "tencent",
+        "sina",
+        "akshare",
+    ]

@@ -32,8 +32,8 @@ def _get_pg_conn():
     if not PG_DSN:
         return None
     try:
-        conn = psycopg2.connect(PG_DSN)
-    except psycopg2.OperationalError as e:
+        conn = psycopg2.connect(PG_DSN, connect_timeout=2)
+    except Exception as e:  # noqa: BLE001 - 连接失败（含认证/网络）统一降级
         if not _pg_down:
             log.warning("PG 不可达，数据源健康表降级为只读空模式: %s", e)
             _pg_down = True
@@ -135,7 +135,7 @@ def _row_dict(row) -> dict:
 def record_success(
     provider: str, api_name: str, latency_ms: int | None
 ) -> None:
-    """记录一次成功：刷新最近成功时间、清零连续失败、更新平均延迟。"""
+    """记录一次成功：刷新最近成功时间、清零连续失败与熔断、清空错误文本。"""
     latency = _int_or(latency_ms, 0)
     _ensure_tables()
     conn = _get_pg_conn()
@@ -152,6 +152,8 @@ def record_success(
                 ON CONFLICT (provider, api_name) DO UPDATE SET
                     last_success_at = NOW(),
                     consecutive_failures = 0,
+                    breaker_open_until = NULL,
+                    last_error = NULL,
                     avg_latency_ms = (
                         COALESCE(
                             data_source_health.avg_latency_ms,
@@ -174,34 +176,84 @@ def record_success(
 
 
 def record_failure(
-    provider: str, api_name: str, error, latency_ms: int | None
+    provider: str,
+    api_name: str,
+    error,
+    latency_ms: int | None,
+    *,
+    breaker_failures: int | None = None,
+    breaker_until_ms: int | None = None,
 ) -> None:
     """记录一次失败：刷新最近失败时间、累加连续失败、保存错误文本。
 
     ``latency_ms`` 保留在签名里以便调用方统一计时；失败延迟不计入平均延迟。
+
+    传入 ``breaker_failures`` 与 ``breaker_until_ms`` 时，累计失败达到阈值即把
+    ``breaker_open_until`` 写到指定毫秒时刻；未达阈值则保持原值（不提前打开）。
     """
     del latency_ms
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
         return
+    text = _error_text(error)
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO data_source_health
-                    (provider, api_name, last_failure_at,
-                     consecutive_failures, last_error)
-                VALUES (%s, %s, NOW(), 1, %s)
-                ON CONFLICT (provider, api_name) DO UPDATE SET
-                    last_failure_at = NOW(),
-                    consecutive_failures = (
-                        data_source_health.consecutive_failures + 1
+            if breaker_failures is None or breaker_until_ms is None:
+                cur.execute(
+                    """
+                    INSERT INTO data_source_health
+                        (provider, api_name, last_failure_at,
+                         consecutive_failures, last_error)
+                    VALUES (%s, %s, NOW(), 1, %s)
+                    ON CONFLICT (provider, api_name) DO UPDATE SET
+                        last_failure_at = NOW(),
+                        consecutive_failures = (
+                            data_source_health.consecutive_failures + 1
+                        ),
+                        last_error = EXCLUDED.last_error
+                    """,
+                    (str(provider), str(api_name), text),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO data_source_health
+                        (provider, api_name, last_failure_at,
+                         consecutive_failures, last_error, breaker_open_until)
+                    VALUES (
+                        %s, %s, NOW(), 1, %s,
+                        CASE
+                            WHEN 1 >= %s
+                            THEN to_timestamp(%s::double precision / 1000.0)
+                            ELSE NULL
+                        END
+                    )
+                    ON CONFLICT (provider, api_name) DO UPDATE SET
+                        last_failure_at = NOW(),
+                        consecutive_failures = (
+                            data_source_health.consecutive_failures + 1
+                        ),
+                        last_error = EXCLUDED.last_error,
+                        breaker_open_until = CASE
+                            WHEN data_source_health.consecutive_failures + 1
+                                 >= %s
+                            THEN to_timestamp(
+                                %s::double precision / 1000.0
+                            )
+                            ELSE data_source_health.breaker_open_until
+                        END
+                    """,
+                    (
+                        str(provider),
+                        str(api_name),
+                        text,
+                        int(breaker_failures),
+                        int(breaker_until_ms),
+                        int(breaker_failures),
+                        int(breaker_until_ms),
                     ),
-                    last_error = EXCLUDED.last_error
-                """,
-                (str(provider), str(api_name), _error_text(error)),
-            )
+                )
         conn.commit()
     except Exception as e:  # noqa: BLE001 - 健康记录失败不影响行情
         try:

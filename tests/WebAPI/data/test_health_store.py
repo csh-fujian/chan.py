@@ -95,6 +95,54 @@ def test_list_health_sorted_and_reset_breaker(pg_conn, monkeypatch):
     assert health_store.reset_breaker("missing", "quotes") is False
 
 
+def test_record_success_clears_last_error_and_breaker(pg_conn, monkeypatch):
+    use_pg(monkeypatch, health_store, pg_conn)
+
+    health_store.record_failure(
+        "tencent",
+        "quotes",
+        "boom",
+        10,
+        breaker_failures=1,
+        breaker_until_ms=1_700_000_060_000,
+    )
+    assert health_store.get_health("tencent", "quotes")["last_error"] == "boom"
+
+    health_store.record_success("tencent", "quotes", 50)
+
+    row = health_store.get_health("tencent", "quotes")
+    assert row["consecutive_failures"] == 0
+    assert row["last_error"] is None
+    assert row["breaker_open_until"] is None
+
+
+def test_record_failure_arms_breaker_only_at_threshold(pg_conn, monkeypatch):
+    use_pg(monkeypatch, health_store, pg_conn)
+    until = 1_700_000_060_000
+
+    health_store.record_failure(
+        "tencent",
+        "quotes",
+        "boom",
+        10,
+        breaker_failures=2,
+        breaker_until_ms=until,
+    )
+    assert health_store.get_health("tencent", "quotes")["breaker_open_until"] is None
+
+    health_store.record_failure(
+        "tencent",
+        "quotes",
+        "boom",
+        10,
+        breaker_failures=2,
+        breaker_until_ms=until,
+    )
+    row = health_store.get_health("tencent", "quotes")
+    assert row["consecutive_failures"] == 2
+    assert row["breaker_open_until"] == until
+
+
 def test_pg_unavailable_degrades_silently(monkeypatch):
     monkeypatch.setattr(health_store, "_get_pg_conn", lambda: None)
 
