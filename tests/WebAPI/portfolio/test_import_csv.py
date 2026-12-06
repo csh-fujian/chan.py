@@ -104,6 +104,36 @@ def test_parse_supports_quoted_fields_with_commas():
     assert parsed["rows"][1]["note"] == '备注 "引号"'
 
 
+def test_parse_unclosed_quote_reports_error_without_absorbing_following_rows():
+    text = (
+        HEADER
+        + '2026-01-05,600000,buy,100,10,0,"未闭合\n'
+        + "2026-01-06,000001,buy,100,20,0,后续行\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    # 读取器在 EOF 才报错：行号落在畸形字段起始行，后续行不得被当作有效行。
+    assert parsed["rows"] == []
+    assert [error["line"] for error in parsed["errors"]] == [2]
+    assert "CSV 解析失败" in parsed["errors"][0]["message"]
+
+
+def test_parse_field_limit_error_is_reported_per_line():
+    huge = "x" * 131073
+    text = (
+        HEADER
+        + f'2026-01-05,600000,buy,100,10,0,"{huge}"\n'
+        + "2026-01-06,000001,buy,100,20,0,后续行\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["rows"] == []
+    assert [error["line"] for error in parsed["errors"]] == [2]
+    assert "CSV 解析失败" in parsed["errors"][0]["message"]
+
+
 def test_parse_reports_each_invalid_row_with_line_number():
     text = (
         HEADER
@@ -451,6 +481,7 @@ async def test_import_endpoint_requires_manage_permission(api_client, viewer_hea
 async def test_import_endpoint_without_pg_returns_503(
     api_client, admin_header, monkeypatch
 ):
+    monkeypatch.setattr(portfolio_store, "PG_DSN", "")
     monkeypatch.setattr(portfolio_store, "is_available", lambda: False)
 
     resp = await api_client.post(
@@ -461,6 +492,25 @@ async def test_import_endpoint_without_pg_returns_503(
 
     assert resp.status_code == 503
     assert resp.json()["detail"] == "数据库未配置"
+
+
+@pytest.mark.anyio
+async def test_import_endpoint_configured_but_unreachable_returns_503(
+    api_client, admin_header, monkeypatch
+):
+    monkeypatch.setattr(
+        portfolio_store, "PG_DSN", "postgresql://configured/db"
+    )
+    monkeypatch.setattr(portfolio_store, "is_available", lambda: False)
+
+    resp = await api_client.post(
+        "/api/portfolio/accounts/1/import",
+        json={"csv": HEADER + "2026-01-06,600000,buy,100,10,0,\n"},
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库不可达"
 
 
 @requires_pg
@@ -489,6 +539,33 @@ async def test_import_endpoint_validates_body_and_data_rows(
     )
     assert resp.status_code == 422
     assert "1000" in resp.json()["detail"]
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_field_limit_returns_row_error_not_500(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    huge = "x" * 131073
+
+    resp = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={
+            "csv": HEADER
+            + f'2026-01-05,600000,buy,100,10,0,"{huge}"\n'
+            + "2026-01-06,000001,buy,100,20,0,后续行\n"
+        },
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["imported"] == 0
+    assert [error["line"] for error in payload["errors"]] == [2]
+    assert "CSV 解析失败" in payload["errors"][0]["message"]
+    assert portfolio_store.list_all_trades(account["id"]) == []
 
 
 @requires_pg
@@ -574,6 +651,10 @@ async def test_import_endpoint_strict_ledger_failure_returns_503(
         raise portfolio_store.StoreUnavailable("读取组合成交失败")
 
     monkeypatch.setattr(portfolio_store, "list_all_trades_strict", unavailable)
+    monkeypatch.setattr(
+        portfolio_store, "PG_DSN", "postgresql://configured/db"
+    )
+    monkeypatch.setattr(portfolio_store, "is_available", lambda: True)
 
     resp = await api_client.post(
         f"/api/portfolio/accounts/{account['id']}/import",
@@ -582,4 +663,4 @@ async def test_import_endpoint_strict_ledger_failure_returns_503(
     )
 
     assert resp.status_code == 503
-    assert resp.json()["detail"] == "数据库未配置"
+    assert resp.json()["detail"] == "数据库不可达"

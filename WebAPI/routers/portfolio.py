@@ -33,12 +33,18 @@ _READ = require_perm("menu:portfolio")
 _WRITE = require_perm("portfolio:manage")
 
 _NO_PG = "数据库未配置"
+_DB_UNREACHABLE = "数据库不可达"
+
+
+def _unavailable_detail() -> str:
+    """503 细节：空 DSN 是未配置，已配置 DSN 但连接/读取失败是不可达。"""
+    return _NO_PG if not portfolio_store.PG_DSN else _DB_UNREACHABLE
 
 
 def _map_error(exc: Exception) -> HTTPException:
     """业务/数据库异常 → HTTP 状态（422 / 409 / 400 / 503）。"""
     if isinstance(exc, portfolio_store.StoreUnavailable):
-        return HTTPException(status_code=503, detail=_NO_PG)
+        return HTTPException(status_code=503, detail=_unavailable_detail())
     if isinstance(exc, psycopg2.errors.UniqueViolation):
         return HTTPException(status_code=409, detail="名称已存在")
     if isinstance(exc, psycopg2.errors.CheckViolation):
@@ -63,7 +69,7 @@ async def _require_available() -> None:
     """写接口前置：PG 不可用直接 503（不进入业务写入）。"""
     available = await asyncio.to_thread(portfolio_store.is_available)
     if not available:
-        raise HTTPException(status_code=503, detail=_NO_PG)
+        raise HTTPException(status_code=503, detail=_unavailable_detail())
 
 
 async def _require_account(account_id: int) -> dict:

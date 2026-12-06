@@ -119,6 +119,50 @@ def test_trade_crud_and_listing(pg_conn, monkeypatch):
     ]
 
 
+def test_add_trades_bulk_malformed_row_does_not_open_connection(monkeypatch):
+    def forbidden():
+        raise AssertionError("malformed row 不应获取连接")
+
+    monkeypatch.setattr(portfolio_store, "_get_pg_conn", forbidden)
+
+    with pytest.raises(ValueError):
+        portfolio_store.add_trades_bulk(
+            1,
+            [
+                {
+                    "code": "sh.600000",
+                    "side": "buy",
+                    "qty": "not-a-number",
+                    "price": 10,
+                    "fee": 0,
+                    "traded_at": "2026-01-05",
+                }
+            ],
+        )
+
+
+def test_list_trades_returns_newest_limit_in_ascending_order(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = portfolio_store.create_account("最新成交账户")
+
+    first = portfolio_store.add_trade(
+        account["id"], "sh.600000", "buy", 100, 10, 0, "2026-01-05"
+    )
+    second = portfolio_store.add_trade(
+        account["id"], "sh.600000", "sell", 20, 12, 0, "2026-01-06"
+    )
+    third = portfolio_store.add_trade(
+        account["id"], "sh.600000", "buy", 50, 11, 0, "2026-01-07"
+    )
+
+    trades = portfolio_store.list_trades(account["id"], limit=2)
+
+    # 最新 2 条（second/third），返回时仍按升序；最早的 first 被裁掉。
+    assert [t["id"] for t in trades] == [second["id"], third["id"]]
+    assert first["id"] not in [t["id"] for t in trades]
+    assert [t["traded_at"] for t in trades] == ["2026-01-06", "2026-01-07"]
+
+
 def test_replace_positions_is_idempotent(pg_conn, monkeypatch):
     use_pg(monkeypatch, portfolio_store, pg_conn)
     account = portfolio_store.create_account("持仓账户")

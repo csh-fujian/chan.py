@@ -121,10 +121,23 @@ def parse(text: str) -> dict:
     header_line = lines[header_index]
     delimiter = "\t" if header_line.count("\t") > header_line.count(",") else ","
 
-    reader = csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter)
+    reader = csv.reader(
+        io.StringIO("\n".join(lines)), delimiter=delimiter, strict=True
+    )
     header: list[str] | None = None
     previous_line = 0
-    for cells in reader:
+    while True:
+        try:
+            cells = next(reader)
+        except StopIteration:
+            break
+        except csv.Error as exc:
+            return {
+                "rows": [],
+                "errors": [
+                    _error(previous_line + 1, f"CSV 解析失败：{exc}")
+                ],
+            }
         previous_line = reader.line_num
         if any(cell.strip() for cell in cells):
             header = cells
@@ -147,8 +160,17 @@ def parse(text: str) -> dict:
 
     rows: list[dict] = []
     errors: list[dict] = []
-    for cells in reader:
+    while True:
         start_line = previous_line + 1
+        try:
+            cells = next(reader)
+        except StopIteration:
+            break
+        except csv.Error as exc:
+            # 读取器状态已不可靠，记录当前物理行后停止；后续行宁可丢弃也
+            # 不能被静默并入畸形字段当成有效行。
+            errors.append(_error(start_line, f"CSV 解析失败：{exc}"))
+            break
         previous_line = reader.line_num
         if not any(cell.strip() for cell in cells):
             continue

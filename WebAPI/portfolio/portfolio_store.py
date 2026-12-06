@@ -540,11 +540,7 @@ def add_trades_bulk(
     if not rows:
         return []
 
-    _ensure_tables()
-    conn = _get_pg_conn()
-    if conn is None:
-        raise StoreUnavailable("组合存储不可用")
-
+    # 先完成行转换再取连接：任何 malformed row 都不会占用/泄漏连接。
     values = [
         (
             int(account_id),
@@ -561,6 +557,11 @@ def add_trades_bulk(
         )
         for row in rows
     ]
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("组合存储不可用")
 
     try:
         with conn.cursor() as cur:
@@ -591,7 +592,11 @@ def add_trades_bulk(
 
 
 def list_trades(account_id: int, limit: int = 500) -> list[dict]:
-    """成交列表（按交易日、id 升序，最多 ``limit`` 条）；PG 不可用返回空列表。"""
+    """成交列表（最近 ``limit`` 条，返回时按交易日、id 升序）。
+
+    先按 ``ORDER BY traded_at DESC, id DESC LIMIT`` 取最新记录，再在 Python
+    中反转为升序，避免长账本只看到最早的 500 条。PG 不可用返回空列表。
+    """
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -603,7 +608,7 @@ def list_trades(account_id: int, limit: int = 500) -> list[dict]:
                 SELECT {_TRADE_COLS}
                   FROM portfolio_trade
                  WHERE account_id = %s
-                 ORDER BY traded_at, id
+                 ORDER BY traded_at DESC, id DESC
                  LIMIT %s
                 """,
                 (int(account_id), _clamp_limit(limit, 500)),
@@ -614,6 +619,7 @@ def list_trades(account_id: int, limit: int = 500) -> list[dict]:
         return []
     finally:
         conn.close()
+    rows.reverse()
     return [_row_to_trade(row) for row in rows]
 
 
@@ -705,7 +711,11 @@ def get_trade(trade_id: int) -> dict | None:
 
 
 def delete_trade(trade_id: int) -> bool:
-    """删除成交；PG 不可用抛 ``StoreUnavailable``。"""
+    """删除成交；PG 不可用抛 ``StoreUnavailable``。
+
+    注意：删除成交与调用方的持仓重算是两个独立事务（非原子）。若删除已提交
+    而随后的重算失败，持仓表会短暂滞后于账本；下一次任意写入/重算会自愈。
+    """
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
