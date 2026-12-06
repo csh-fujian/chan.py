@@ -272,6 +272,14 @@ async def _lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(eod_chain.eod_loop()))
     else:
         eod_log.info("日终链路未启用 (EOD_CHAIN_ENABLED=0)")
+    # 新闻采集（Phase 2 Task 5）：每日抓取东财公告；NEWS_ENABLED=0 关闭。
+    # 与 eod_loop 同模式：启动时建任务，关停时统一 cancel。
+    from .tasks import news as news_task
+
+    if news_task.NEWS_ENABLED:
+        tasks.append(asyncio.create_task(news_task.news_loop()))
+    else:
+        log.info("新闻采集未启用 (NEWS_ENABLED=0)")
     # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
     # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
     bot = None

@@ -368,3 +368,26 @@ CREATE TABLE IF NOT EXISTS screening_item (
 
 CREATE INDEX IF NOT EXISTS idx_screening_item_score
     ON screening_item (run_id, score DESC);
+
+-- 2026-12-06 Phase 2 Task 5：新闻条目（东财公告）。
+-- content_hash = sha1(source|code|title|url) 唯一；重复采集 ON CONFLICT DO NOTHING。
+-- 时间对外统一为毫秒 epoch。
+CREATE TABLE IF NOT EXISTS news_item (
+    id            BIGSERIAL PRIMARY KEY,
+    source        VARCHAR,
+    market        VARCHAR DEFAULT 'cn',
+    code          VARCHAR,
+    title         VARCHAR,
+    url           VARCHAR,
+    published_at  TIMESTAMPTZ,
+    summary       TEXT,
+    content_hash  VARCHAR UNIQUE,
+    raw           JSONB DEFAULT '{}',
+    created_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_news_item_code_published
+    ON news_item (code, published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_news_item_published
+    ON news_item (published_at DESC);
