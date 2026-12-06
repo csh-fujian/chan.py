@@ -6,11 +6,12 @@
         <span class="toolbar__label">交易日</span>
         <el-select
           v-model="selectedDate"
-          placeholder="选择交易日"
+          placeholder="最新交易日（今天）"
           style="width: 180px"
           :disabled="loading || !history.length"
           @change="onDateChange"
         >
+          <el-option label="最新交易日（今天）" value="" />
           <el-option
             v-for="row in history"
             :key="row.trade_date"
@@ -18,6 +19,7 @@
             :value="row.trade_date"
           />
         </el-select>
+        <span class="toolbar__hint">不选日期 = 生成最新交易日（今天）</span>
         <span
           v-if="current"
           class="badge"
@@ -122,8 +124,8 @@
           class="reveal reveal--3"
         >
           <el-table
-            :data="limitPool"
-            row-key="code"
+            :data="limitRows"
+            row-key="__key"
             empty-text="暂无涨停池数据"
             style="width: 100%"
           >
@@ -170,8 +172,8 @@
         <div class="sector-grid reveal reveal--3">
           <Panel title="领涨板块" sub="涨幅前 5" flush>
             <el-table
-              :data="sectorsTop"
-              :row-key="sectorKey"
+              :data="sectorsTopRows"
+              row-key="__key"
               empty-text="暂无板块数据"
               style="width: 100%"
             >
@@ -196,8 +198,8 @@
 
           <Panel title="领跌板块" sub="跌幅前 5" flush>
             <el-table
-              :data="sectorsBottom"
-              :row-key="sectorKey"
+              :data="sectorsBottomRows"
+              row-key="__key"
               empty-text="暂无板块数据"
               style="width: 100%"
             >
@@ -226,8 +228,8 @@
           <ul v-if="news.length" class="news-list">
             <li v-for="(item, index) in news" :key="`${item.url || 'news'}-${index}`" class="news-item">
               <a
-                v-if="item.url"
-                :href="item.url"
+                v-if="safeNewsUrl(item.url)"
+                :href="safeNewsUrl(item.url)"
                 class="news-title"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -262,6 +264,7 @@ import Panel from '@/components/ui/Panel.vue'
 import ChangeBadge from '@/components/ui/ChangeBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { useAuthStore } from '@/stores/auth'
+import { safeNewsUrl } from '@/utils/url'
 import { generateReview, listReviews } from '@/api/modules/review'
 import type {
   MarketReview,
@@ -301,6 +304,33 @@ const sectorsBottom = computed<ReviewSector[]>(
   () => payload.value.sectors?.bottom ?? payload.value.sectors_bottom ?? [],
 )
 const news = computed(() => payload.value.news ?? [])
+
+/**
+ * 为表格行生成稳定唯一 key。Element Plus 的 row-key 回调只接收 row、不传
+ * index，因此把 code → name → 下标 的兜底结果预先算进 __key。
+ */
+function withRowKeys<T extends object>(
+  rows: T[],
+  keyOf: (row: T) => string | number | null | undefined,
+): (T & { __key: string })[] {
+  return rows.map((row, index) => {
+    const key = keyOf(row)
+    return {
+      ...row,
+      __key: key != null && key !== '' ? String(key) : String(index),
+    }
+  })
+}
+
+const limitRows = computed(() =>
+  withRowKeys(limitPool.value, (row) => row.code || row.name),
+)
+const sectorsTopRows = computed(() =>
+  withRowKeys(sectorsTop.value, (row) => row.code || row.name),
+)
+const sectorsBottomRows = computed(() =>
+  withRowKeys(sectorsBottom.value, (row) => row.code || row.name),
+)
 
 const emptyText = computed(() =>
   loading.value ? '加载中…' : '暂无复盘数据，点击右上角「生成复盘」开始',
@@ -342,12 +372,28 @@ async function refreshAll(preferredDate = '') {
   try {
     const rows = await listReviews({ market: MARKET, limit: HISTORY_LIMIT })
     history.value = rows
-    const targetDate = preferredDate || selectedDate.value
-    const picked =
-      (targetDate ? rows.find((row) => row.trade_date === targetDate) : undefined) ||
-      rows[0] ||
-      null
-    applyRow(picked)
+
+    if (preferredDate) {
+      // 生成完成后定位到后端返回的交易日；极端情况下不在列表则回退最新
+      const target = rows.find((row) => row.trade_date === preferredDate)
+      selectedDate.value = target ? preferredDate : ''
+      current.value = target || rows[0] || null
+      return
+    }
+
+    if (!selectedDate.value) {
+      // 空值 = 最新交易日，始终展示列表首行
+      current.value = rows[0] || null
+      return
+    }
+
+    const selected = rows.find((row) => row.trade_date === selectedDate.value)
+    if (selected) {
+      current.value = selected
+    } else {
+      selectedDate.value = ''
+      current.value = rows[0] || null
+    }
   } catch {
     // 失败已由拦截器提示；首次失败时显示空态，已有内容保持不变
     if (!current.value) history.value = []
@@ -356,13 +402,12 @@ async function refreshAll(preferredDate = '') {
   }
 }
 
-function applyRow(row: MarketReview | null) {
-  current.value = row
-  selectedDate.value = row?.trade_date || ''
-}
-
-/** 历史下拉切换：列表行已含完整 payload，无需额外请求 */
+/** 历史下拉切换：空值代表最新交易日；列表行已含完整 payload，无需额外请求 */
 function onDateChange(date: string) {
+  if (!date) {
+    current.value = history.value[0] || null
+    return
+  }
   const row = history.value.find((item) => item.trade_date === date)
   if (row) current.value = row
 }
@@ -370,7 +415,7 @@ function onDateChange(date: string) {
 // ---- 生成 ----
 async function onGenerate() {
   const date = selectedDate.value || undefined
-  const target = date ? `交易日 ${date}` : '最新交易日'
+  const target = date ? `交易日 ${date}` : '最新交易日（今天）'
   try {
     await ElMessageBox.confirm(
       `将生成${target}的大盘复盘并推送通知，是否继续？`,
@@ -404,10 +449,6 @@ function toNum(value: number | null | undefined): number | null {
 
 function dateLabel(row: MarketReview) {
   return row.llm_used ? `${row.trade_date} · AI` : row.trade_date
-}
-
-function sectorKey(row: ReviewSector) {
-  return row.code || row.name
 }
 
 /** 毫秒时间戳 → 本地时间 YYYY-MM-DD HH:mm:ss */
@@ -473,6 +514,10 @@ onMounted(() => {
 .toolbar__label {
   font-size: 13px;
   color: var(--text-secondary);
+}
+.toolbar__hint {
+  font-size: 12px;
+  color: var(--text-disabled);
 }
 .toolbar__meta {
   font-size: 12px;
