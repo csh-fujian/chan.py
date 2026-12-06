@@ -468,6 +468,25 @@ def test_scheduled_ingest_notifies_on_failure(monkeypatch):
     assert notes[0].context["kind"] == "kl_ingest"
 
 
+def test_scheduled_ingest_runs_when_status_query_fails(monkeypatch):
+    """活跃任务查询异常（按无活跃处理）→ 仍照常灌数，不阻塞定时链路。"""
+    called: list = []
+
+    def boom(kind="", status="", limit=50):
+        raise RuntimeError("pg down")
+
+    monkeypatch.setattr(eod.task_store, "list_runs", boom)
+    monkeypatch.setattr(
+        eod.task_manager,
+        "record",
+        lambda kind, fn, params=None: called.append(kind),
+    )
+
+    asyncio.run(eod._run_scheduled_ingest())
+
+    assert called == ["kl_ingest"]
+
+
 # ---------------------------------------------------------------- 循环
 
 

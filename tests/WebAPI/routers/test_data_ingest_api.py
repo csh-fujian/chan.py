@@ -99,6 +99,19 @@ async def test_ingest_unknown_codes_returns_422_without_task(
     assert "submit" not in submitted
 
 
+async def test_ingest_empty_codes_list_uses_full_list(
+    client, user_header, submitted
+):
+    """前端默认提交 ``{"codes": []}``：等同省略，按全量建任务。"""
+    resp = await client.post(
+        "/api/data/ingest", json={"codes": []}, headers=user_header
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"task_run_id": 42}
+    assert submitted["params"] == {"codes": []}
+
+
 async def test_ingest_without_codes_uses_full_list(
     client, user_header, monkeypatch, submitted
 ):
