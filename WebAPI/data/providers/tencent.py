@@ -76,6 +76,7 @@ class TencentProvider(Provider):
     """腾讯批量行情：一次请求多个代码，按 GBK 解码。"""
 
     name = "tencent"
+    markets = {"cn"}
 
     def get_quotes(self, codes: list[str]) -> dict[str, dict]:
         originals = cap_codes(

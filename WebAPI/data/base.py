@@ -68,9 +68,14 @@ class ProviderError(Exception):
 
 
 class Provider:
-    """行情提供者基类（鸭子类型同样可用：管理器只依赖 ``name`` 与方法）。"""
+    """行情提供者基类（鸭子类型同样可用：管理器只依赖 ``name`` 与方法）。
+
+    ``markets`` 声明提供者能处理的代码市场（``cn`` / ``hk`` / ``us``）；默认
+    仅 A 股。管理器据此把港美代码只交给声明支持该市场的源。
+    """
 
     name: str = ""
+    markets: set[str] = {"cn"}
 
     def get_quotes(self, codes: list[str]) -> dict[str, dict]:
         """按代码返回实时行情；不支持时抛 ``ProviderError``。"""

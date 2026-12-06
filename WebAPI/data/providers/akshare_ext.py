@@ -179,6 +179,7 @@ class AkshareProvider(Provider):
     """AkShare 数据源：支持行情、指数、板块与涨停池。"""
 
     name = "akshare"
+    markets = {"cn", "hk", "us"}
 
     # ---- 个股行情 ----
 
