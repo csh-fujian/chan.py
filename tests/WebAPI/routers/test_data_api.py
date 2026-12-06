@@ -110,6 +110,7 @@ async def test_reset_breaker_requires_pg(client, user_header, monkeypatch):
     )
 
     assert resp.status_code == 503
+    assert resp.json()["detail"] == "PG 未配置"
 
 
 async def test_reset_breaker_pg_unreachable_returns_503(
@@ -124,6 +125,7 @@ async def test_reset_breaker_pg_unreachable_returns_503(
     )
 
     assert resp.status_code == 503
+    assert resp.json()["detail"] == "PG 不可达"
 
 
 async def test_reset_breaker_success_and_missing(

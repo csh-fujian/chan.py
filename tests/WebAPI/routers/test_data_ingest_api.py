@@ -51,6 +51,21 @@ async def test_ingest_without_pg_returns_503(client, user_header, monkeypatch, s
     resp = await client.post("/api/data/ingest", json={}, headers=user_header)
 
     assert resp.status_code == 503
+    assert resp.json()["detail"] == "PG 未配置"
+    assert "submit" not in submitted
+
+
+async def test_ingest_pg_unreachable_returns_503(
+    client, user_header, monkeypatch, submitted
+):
+    """有 DSN 但探测不可达 → 503 且文案与「未配置」区分。"""
+    monkeypatch.setattr(data_router, "PG_DSN", "postgresql://unused")
+    monkeypatch.setattr(data_router.task_store, "is_available", lambda: False)
+
+    resp = await client.post("/api/data/ingest", json={}, headers=user_header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "PG 不可达"
     assert "submit" not in submitted
 
 

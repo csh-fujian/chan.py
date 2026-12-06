@@ -42,8 +42,9 @@ MAX_QUOTE_CODES = manager.MAX_QUOTE_CODES
 # 手动灌数单次代码上限（与行情预览同口径）。
 MAX_INGEST_CODES = 200
 
-# 无 PG 时任务无法台账化，手动灌数也不可用。
-_NO_PG = "数据库未配置"
+# PG 503 文案：区分「未配置」与「已配置但连不上」，便于运维定位。
+_PG_MISSING = "PG 未配置"
+_PG_UNREACHABLE = "PG 不可达"
 
 
 class IngestRequest(BaseModel):
@@ -80,9 +81,9 @@ async def data_reset_breaker(
     无 PG 配置或 PG/健康表不可达返回 503；可达但没有该健康行返回 404。
     """
     if not PG_DSN:
-        raise HTTPException(status_code=503, detail="数据库未配置")
+        raise HTTPException(status_code=503, detail=_PG_MISSING)
     if not await asyncio.to_thread(health_store.is_available):
-        raise HTTPException(status_code=503, detail="数据库不可用")
+        raise HTTPException(status_code=503, detail=_PG_UNREACHABLE)
 
     changed = await asyncio.to_thread(
         manager.get_manager().reset, provider, api_name
@@ -143,9 +144,9 @@ def _normalize_wanted(raw_codes: list[str] | None) -> tuple[list[str], list[str]
 async def _ensure_pg() -> None:
     """任务台账依赖 PG：未配置或不可达时手动灌数不可用。"""
     if not PG_DSN:
-        raise HTTPException(status_code=503, detail=_NO_PG)
+        raise HTTPException(status_code=503, detail=_PG_MISSING)
     if not await asyncio.to_thread(task_store.is_available):
-        raise HTTPException(status_code=503, detail=_NO_PG)
+        raise HTTPException(status_code=503, detail=_PG_UNREACHABLE)
 
 
 async def _list_ingest_codes() -> list[str]:
