@@ -19,7 +19,7 @@ def _insert_bars(conn, code: str, start: datetime, count: int) -> None:
                 code,
                 "K_DAY",
                 "QFQ",
-                start + timedelta(days=i),
+                (start + timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S"),
                 close - 0.2,
                 close + 0.3,
                 close - 0.4,
@@ -33,6 +33,7 @@ def _insert_bars(conn, code: str, start: datetime, count: int) -> None:
 
 
 def _make_db(tmp_path, monkeypatch):
+    """生产库的 ``time_key`` 是 VARCHAR，这里按生产 schema 建表。"""
     duckdb = pytest.importorskip("duckdb")
     db_path = tmp_path / "kl.duckdb"
     conn = duckdb.connect(str(db_path))
@@ -40,7 +41,7 @@ def _make_db(tmp_path, monkeypatch):
         conn.execute(
             """
             CREATE TABLE kline (
-                code VARCHAR, kl_type VARCHAR, autype VARCHAR, time_key TIMESTAMP,
+                code VARCHAR, kl_type VARCHAR, autype VARCHAR, time_key VARCHAR,
                 open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE,
                 volume DOUBLE, turnover DOUBLE, turnover_rate DOUBLE
             )
@@ -66,7 +67,9 @@ def test_load_bars_groups_two_codes_in_ascending_order(tmp_path, monkeypatch):
                 "INSERT INTO kline VALUES (?, 'K_DAY', 'QFQ', ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     "sz.000001",
-                    datetime(2026, 1, 1) + timedelta(days=i),
+                    (datetime(2026, 1, 1) + timedelta(days=i)).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
                     close - 0.2,
                     close + 0.3,
                     close - 0.4,
@@ -145,7 +148,7 @@ def test_load_bars_uses_a_single_parameterized_query(monkeypatch):
     assert "autype = 'QFQ'" in sql
     assert "time_key >=" not in sql
     assert "TRY_CAST(time_key AS TIMESTAMP) >=" in sql
-    assert "ORDER BY code, time_key" in sql
+    assert "ORDER BY code, TRY_CAST(time_key AS TIMESTAMP)" in sql
 
 
 def test_load_bars_supports_varchar_time_key(tmp_path, monkeypatch):
@@ -199,6 +202,38 @@ def test_load_bars_supports_varchar_time_key(tmp_path, monkeypatch):
     assert bars["sz.000001"][-1]["close"] == pytest.approx(13.0)
 
 
+def test_load_bars_supports_timestamp_time_key(tmp_path, monkeypatch):
+    """兼容历史 TIMESTAMP schema（TRY_CAST 两侧都成立）。"""
+    duckdb = pytest.importorskip("duckdb")
+    db_path = tmp_path / "kl_timestamp.duckdb"
+    conn = duckdb.connect(str(db_path))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE kline (
+                code VARCHAR, kl_type VARCHAR, autype VARCHAR, time_key TIMESTAMP,
+                open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE,
+                volume DOUBLE, turnover DOUBLE, turnover_rate DOUBLE
+            )
+            """
+        )
+        _insert_bars(conn, "sz.000001", datetime(2026, 1, 1), 3)
+    finally:
+        conn.close()
+
+    import WebAPI.config as config
+
+    monkeypatch.setattr(config, "DUCKDB_PATH", str(db_path))
+
+    bars = factors.load_bars(["sz.000001"], days=60)
+
+    assert [bar["date"] for bar in bars["sz.000001"]] == [
+        "2026-01-01",
+        "2026-01-02",
+        "2026-01-03",
+    ]
+
+
 def test_load_bars_returns_empty_dict_on_duckdb_error(monkeypatch, caplog):
     def _boom():
         raise RuntimeError("db locked")
@@ -209,6 +244,32 @@ def test_load_bars_returns_empty_dict_on_duckdb_error(monkeypatch, caplog):
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
+    # 日志要带异常消息（不只是类名），便于定位真实库问题。
+    assert "db locked" in warnings[0].getMessage()
+    assert "RuntimeError" in warnings[0].getMessage()
+
+
+def test_load_bars_missing_fields_stay_none(tmp_path, monkeypatch):
+    """缺失的高/成交量/成交额保持 None，不伪装成 0.0。"""
+    db_path = _make_db(tmp_path, monkeypatch)
+    duckdb = pytest.importorskip("duckdb")
+    conn = duckdb.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO kline VALUES "
+            "('sz.000001', 'K_DAY', 'QFQ', '2026-01-02 00:00:00', "
+            "10.0, NULL, 9.8, 10.0, NULL, NULL, NULL)"
+        )
+    finally:
+        conn.close()
+
+    bar = factors.load_bars(["sz.000001"], days=60)["sz.000001"][-1]
+
+    assert bar["high"] is None
+    assert bar["volume"] is None
+    assert bar["turnover"] is None
+    assert bar["turnover_rate"] is None
+    assert bar["close"] == pytest.approx(10.0)
 
 
 def test_load_bars_empty_codes_short_circuits(monkeypatch):

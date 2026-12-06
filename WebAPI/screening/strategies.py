@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -73,9 +74,10 @@ def _as_float(value, default=None):
     try:
         if isinstance(value, bool):
             return default
-        return float(value)
+        result = float(value)
     except (TypeError, ValueError):
         return default
+    return result if math.isfinite(result) else default
 
 
 def _as_int(value, default=0) -> int:
@@ -160,6 +162,12 @@ _BSP_FRESH_SCHEMA = [
 
 
 def _eval_bsp_fresh(ctx: StrategyContext, params: dict | None = None) -> list[dict]:
+    """近期仍有效的缠论买卖点。
+
+    ``days``（新鲜度）由运行器换算成 ``date_from`` 后再预取 ``signals["bsp"]``；
+    策略是纯函数，不接触 store，也不在此重复做日期过滤。运行器换算见
+    ``runner._load_bsp_signals``（``as_of - days``）。
+    """
     resolved = _params(_BSP_FRESH_SCHEMA, params)
     types = {str(value) for value in (resolved.get("types") or [])}
     min_score = _as_float(resolved.get("min_score"), 0.0) or 0.0
@@ -233,8 +241,10 @@ def _eval_pattern_pending(
         name = str(meta.get("name") or pattern_type or "形态")
         detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
         predict = detail.get("predict") if isinstance(detail.get("predict"), dict) else {}
-        outcome = str(predict.get("outcome") or "pending")
-        state_text = "待确认" if outcome == "pending" else outcome
+        # 只有明确处于 pending 的预测才算「待确认」；缺少 predict 的行不猜。
+        if str(predict.get("outcome") or "") != "pending":
+            continue
+        state_text = "待确认"
         reasons = [f"形态：{name}", f"预测状态：{state_text}"]
         result = _result(code, score, reasons, row.get("signal_event_id"))
         rank = (result["score"], str(row.get("confirm_time_key") or ""), str(code))
@@ -243,6 +253,13 @@ def _eval_pattern_pending(
 
 
 # ---------------------------------------------------------------- strategy_active
+
+_STRATEGY_STATE_LABELS = {
+    "triggered": "已触发",
+    "running": "进行中",
+    "expired": "已失效",
+    "watching": "观察中",
+}
 
 _STRATEGY_SCHEMA = [
     {
@@ -286,14 +303,16 @@ def _eval_strategy_active(
             continue
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
         payload_score = payload.get("score")
-        score = (
-            float(payload_score)
-            if isinstance(payload_score, (int, float))
-            and not isinstance(payload_score, bool)
-            else 80.0
-        )
+        # 仅当 payload.score 是数值时采用，否则默认满分 100（不猜信号强弱）。
+        if isinstance(payload_score, (int, float)) and not isinstance(
+            payload_score, bool
+        ):
+            score = _as_float(payload_score, 100.0)
+        else:
+            score = 100.0
+        state_label = _STRATEGY_STATE_LABELS.get(state, state or "未知")
         reasons = [
-            f"信号状态：{state or '未知'}",
+            f"信号状态：{state_label}",
             f"方向：{'买入' if row_buy else '卖出'}",
         ]
         result = _result(code, score, reasons, row.get("signal_event_id"))
@@ -344,7 +363,9 @@ def _eval_ma_trend(ctx: StrategyContext, params: dict | None = None) -> list[dic
     if min(fast, mid, slow) <= 0:
         return []
 
-    need = slow + 6
+    # 需要 max(slow+5, fast, mid) 根：slow+5 供「慢线 5 日前」均线，
+    # fast/mid 周期也不能超过可用根数，否则计算恒为 None。
+    need = max(slow + 5, fast, mid)
     results: list[dict] = []
     for code in ctx.codes:
         bars = _has_bars(ctx, code, need)
@@ -366,10 +387,16 @@ def _eval_ma_trend(ctx: StrategyContext, params: dict | None = None) -> list[dic
             (ma_slow / ma_slow_prev - 1) * 100 if ma_slow_prev > 0 else 0.0
         )
         score = 50 + _clamp(slope_pct * 5, 0, 50)
+        if slope_pct > 0:
+            slope_text = f"上行 {slope_pct:.2f}%"
+        elif slope_pct < 0:
+            slope_text = f"下行 {abs(slope_pct):.2f}%"
+        else:
+            slope_text = "走平 0.00%"
         reasons = [
             f"均线多头排列 MA{fast}>MA{mid}>MA{slow}",
             f"收盘价站上 MA{slow}",
-            f"MA{slow} 近 5 日上行 {slope_pct:.2f}%",
+            f"MA{slow} 近 5 日{slope_text}",
         ]
         results.append(_result(code, score, reasons))
     return _best_by_code([((item["score"],), item) for item in results])
@@ -406,7 +433,8 @@ def _eval_volume_breakout(
     if lookback <= 0:
         return []
 
-    need = lookback + 6
+    # 突破需 lookback+1 根（含前 lookback 根 high），量比需 vol_window+1=6 根。
+    need = max(lookback + 1, 6)
     results: list[dict] = []
     for code in ctx.codes:
         bars = _has_bars(ctx, code, need)
@@ -422,10 +450,10 @@ def _eval_volume_breakout(
             continue
         if not (close > high_20 and ratio > min_ratio):
             continue
-        score = 50 + _clamp((ratio - 1) * 25, 0, 50)
+        score = 50 + min(50, ratio * 10)
         reasons = [
             f"放量突破 {lookback} 日最高 {high_20:.2f}",
-            f"量比 {ratio:.2f} ≥ {min_ratio:.2f}",
+            f"量比 {ratio:.2f} > {min_ratio:.2f}",
         ]
         results.append(_result(code, score, reasons))
     return _best_by_code([((item["score"],), item) for item in results])

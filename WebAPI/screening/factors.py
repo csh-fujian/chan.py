@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any
 
@@ -76,7 +77,7 @@ def load_bars(codes: list[str], days: int = 60) -> dict[str, list[dict]]:
                    FROM kline
                   WHERE kl_type = 'K_DAY' AND autype = 'QFQ'
                ) - INTERVAL '1 day' * ?
-         ORDER BY code, time_key
+         ORDER BY code, TRY_CAST(time_key AS TIMESTAMP)
     """
     params = [*requested, lookback_days * _CALENDAR_BUFFER]
 
@@ -85,7 +86,9 @@ def load_bars(codes: list[str], days: int = 60) -> dict[str, list[dict]]:
         conn = _connect()
         rows = conn.execute(sql, params).fetchall()
     except Exception as e:
-        log.warning("读取选股日线失败（按空处理）: %s", type(e).__name__)
+        log.warning(
+            "读取选股日线失败（按空处理）: %s: %s", type(e).__name__, e
+        )
         return {}
     finally:
         if conn is not None:
@@ -204,5 +207,15 @@ def breakout_flags(
     return result
 
 
-def _float(value) -> float:
-    return float(value) if value is not None else 0.0
+def _float(value) -> float | None:
+    """把库值转成有限浮点；缺失/非法/NaN/Inf 一律返回 None。
+
+    不把缺失的高/成交量/成交额伪装成 0.0，避免突破与流动性判断被静默污染。
+    """
+    if value is None:
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None

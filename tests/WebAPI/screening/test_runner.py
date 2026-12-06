@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from WebAPI import stock_store
+from WebAPI import pattern_store, stock_store
 from WebAPI.screening import factors, runner, screener_store
+from WebAPI.signals import signal_store
 
 
 def _bars(base: float = 10.0, step: float = 1.0, count: int = 12) -> list[dict]:
@@ -202,8 +203,64 @@ def test_run_loads_deeper_bars_for_long_slow(monkeypatch):
 
     result = runner.run_run(11)
 
-    # ma_trend 需要 slow+6 根；运行器应按 slow+10 加深回看（而非固定 60）。
+    # ma_trend 需要 slow+5 根；运行器应按 max(fast, mid, slow)+10 加深回看。
     assert seen["days"] == 110
     assert result["item_count"] == 1
     assert [item["code"] for item in written["items"]] == ["sh.600000"]
     assert finished["status"] == "succeeded"
+
+
+def test_bars_days_also_covers_fast_and_mid():
+    # fast 比 slow 大时也必须取够，否则 MA_fast 恒为 None。
+    assert runner._bars_days(
+        "ma_trend", {"fast": 120, "mid": 10, "slow": 20}
+    ) == 130
+    assert runner._bars_days("volume_breakout", {"lookback": 55}) == 65
+
+
+def test_signal_strategies_intersect_with_universe(monkeypatch):
+    """信号策略只返回股票池（ctx.codes）内的代码，池外交集由运行器完成。"""
+
+    def fake_query(**kwargs):
+        return {
+            "items": [
+                {
+                    "code": "sh.600000",
+                    "pattern_type": "w_bottom",
+                    "score": 80,
+                    "detail": {"predict": {"outcome": "pending"}},
+                },
+                {
+                    "code": "sz.999999",
+                    "pattern_type": "w_bottom",
+                    "score": 80,
+                    "detail": {"predict": {"outcome": "pending"}},
+                },
+            ],
+            "total": 2,
+        }
+
+    monkeypatch.setattr(pattern_store, "query_patterns", fake_query)
+
+    signals = runner._load_signals(
+        "pattern_pending", {}, "2026-12-05", ["sh.600000"]
+    )
+
+    assert [row["code"] for row in signals["pattern"]] == ["sh.600000"]
+
+
+def test_bsp_signals_convert_days_to_date_from(monkeypatch):
+    """bsp_fresh.days 由运行器换算成 date_from（as_of - days）。"""
+    captured: dict = {}
+
+    def fake_list_events(**kwargs):
+        captured.update(kwargs)
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(signal_store, "list_events", fake_list_events)
+
+    runner._load_bsp_signals({"days": 5}, "2026-12-05", {"sh.600000"})
+
+    assert captured["kind"] == "bsp"
+    assert captured["status"] == "active"
+    assert captured["date_from"] == "2026-11-30"

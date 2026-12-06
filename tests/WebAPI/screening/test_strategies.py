@@ -42,6 +42,16 @@ def _bars(closes, volumes=None, highs=None) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- 公共工具
+
+
+def test_as_float_rejects_nan_and_inf():
+    assert strategies._as_float(float("nan")) is None
+    assert strategies._as_float(float("inf")) is None
+    assert strategies._as_float(float("-inf"), 0.0) == 0.0
+    assert strategies._as_float(12.5) == pytest.approx(12.5)
+
+
 # ---------------------------------------------------------------- bsp_fresh
 
 
@@ -156,6 +166,23 @@ def test_pattern_pending_filters_direction_score_and_invalid():
     assert set(_by_code(results)) == {"sz.000001"}
 
 
+def test_pattern_pending_requires_pending_outcome():
+    """策略自身过滤 outcome：confirmed 与缺少 predict 的行都不算待确认。"""
+    confirmed = _pattern("sz.000001", score=80.0)
+    confirmed["detail"] = {"predict": {"outcome": "confirmed"}}
+    missing = _pattern("sz.000002", score=80.0)
+    missing["detail"] = {}
+    non_dict = _pattern("sz.000003", score=80.0)
+    non_dict["detail"] = None
+    pending = _pattern("sz.000004", score=80.0)
+
+    results = strategies.STRATEGIES["pattern_pending"].evaluate(
+        _ctx(signals={"pattern": [confirmed, missing, non_dict, pending]})
+    )
+
+    assert set(_by_code(results)) == {"sz.000004"}
+
+
 # ---------------------------------------------------------------- strategy_active
 
 
@@ -175,8 +202,8 @@ def test_strategy_active_default_score_and_state_reason():
     results = strategies.STRATEGIES["strategy_active"].evaluate(ctx)
 
     assert len(results) == 1
-    assert results[0]["score"] == pytest.approx(80.0)
-    assert "triggered" in " ".join(results[0]["reasons"])
+    assert results[0]["score"] == pytest.approx(100.0)
+    assert "已触发" in " ".join(results[0]["reasons"])
 
 
 def test_strategy_active_filters_states_and_direction():
@@ -210,7 +237,7 @@ def test_strategy_active_uses_payload_score_when_numeric():
     items = _by_code(strategies.STRATEGIES["strategy_active"].evaluate(ctx))
 
     assert items["sz.000001"]["score"] == pytest.approx(93.5)
-    assert items["sz.000002"]["score"] == pytest.approx(80.0)
+    assert items["sz.000002"]["score"] == pytest.approx(100.0)
 
 
 # ---------------------------------------------------------------- ma_trend
@@ -240,11 +267,21 @@ def test_ma_trend_misses_downtrend_short_bars_and_missing_code():
         codes=["sz.000001", "sz.000002", "sz.000003"],
         bars={
             "sz.000001": _bars(down),
-            "sz.000002": _bars(_closes(10.0, 0.1, 25)),  # 不足 slow+6
+            "sz.000002": _bars(_closes(10.0, 0.1, 24)),  # 不足 slow+5=25
         },
     )
 
     assert strategies.STRATEGIES["ma_trend"].evaluate(ctx) == []
+
+
+def test_ma_trend_needs_only_slow_plus_five_bars():
+    # slow=20 时恰好 25 根即可（MA20 与 5 日前的 MA20 都要算得出）。
+    ctx = _ctx(codes=["sz.000001"], bars={"sz.000001": _bars(_closes(10.0, 0.1, 25))})
+
+    results = strategies.STRATEGIES["ma_trend"].evaluate(ctx)
+
+    assert len(results) == 1
+    assert "上行" in " ".join(results[0]["reasons"])
 
 
 def test_ma_trend_custom_params():
@@ -284,11 +321,12 @@ def test_volume_breakout_hand_computed_score():
     results = strategies.STRATEGIES["volume_breakout"].evaluate(ctx)
 
     assert len(results) == 1
-    # 量比 = 200 / mean(前 5 日 100) = 2.0；score = 50 + (2.0-1)*25 = 75
-    assert results[0]["score"] == pytest.approx(75.0)
+    # 量比 = 200 / mean(前 5 日 100) = 2.0；score = 50 + min(50, 2.0*10) = 70
+    assert results[0]["score"] == pytest.approx(70.0)
     reasons = " ".join(results[0]["reasons"])
     assert "放量突破" in reasons
     assert "量比 2.00" in reasons
+    assert "量比 2.00 > 1.50" in reasons
 
 
 def test_volume_breakout_misses_without_volume_or_breakout():
@@ -314,7 +352,33 @@ def test_volume_breakout_custom_params():
     )
 
     assert len(results) == 1
-    assert results[0]["score"] == pytest.approx(56.25)
+    # 量比 1.25；score = 50 + min(50, 1.25*10) = 62.5
+    assert results[0]["score"] == pytest.approx(62.5)
+
+
+def test_volume_breakout_needs_max_lookback_plus_one_and_six():
+    # lookback=5 时只需 6 根（max(5+1, 6)），不必 lookback+6=11 根。
+    bars = _bars([9.5] * 5, volumes=[100.0] * 5, highs=[10.0] * 5)
+    bars.append(
+        {
+            "date": "2026-02-01",
+            "open": 10.0,
+            "high": 11.0,
+            "low": 9.9,
+            "close": 10.5,
+            "volume": 200.0,
+            "turnover": 100_000_000.0,
+        }
+    )
+    assert len(bars) == 6
+
+    results = strategies.STRATEGIES["volume_breakout"].evaluate(
+        _ctx(codes=["sz.000001"], bars={"sz.000001": bars}),
+        {"lookback": 5, "vol_ratio": 1.5},
+    )
+
+    assert len(results) == 1
+    assert results[0]["score"] == pytest.approx(70.0)
 
 
 # ---------------------------------------------------------------- schema / defaults

@@ -59,7 +59,12 @@ def _top_n() -> int:
 def _bars_days(strategy_key: str, params: dict) -> int:
     """按策略参数决定回看根数（schema 上限内），避免长周期策略空转。"""
     if strategy_key == "ma_trend":
-        need = _as_int(params.get("slow"), 20) + 10
+        # 三条均线都要算得出来：max(fast, mid, slow) + 慢线 5 日对比余量。
+        need = max(
+            _as_int(params.get("slow"), 20),
+            _as_int(params.get("mid"), 10),
+            _as_int(params.get("fast"), 5),
+        ) + 10
     elif strategy_key == "volume_breakout":
         need = _as_int(params.get("lookback"), 20) + 10
     else:
