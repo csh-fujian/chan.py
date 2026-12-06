@@ -96,6 +96,18 @@ def test_malformed_or_unknown_codes_are_omitted(monkeypatch):
     assert set(out) == {"sz.000001"}
 
 
+def test_zero_price_quote_is_omitted(monkeypatch):
+    """停牌/未开盘时现价为 0：整条行情丢弃，不参与后续规则判定。"""
+    fields = SZ_LINE.split('="', 1)[1].rstrip('";').split("~")
+    fields[3] = "0.000"
+    zero_line = 'v_sz000001="' + "~".join(fields) + '";'
+    _serve(monkeypatch, f"{zero_line}\n{SH_LINE}\n")
+
+    out = tencent.TencentProvider().get_quotes(["sz.000001", "sh.600000"])
+
+    assert set(out) == {"sh.600000"}
+
+
 def test_bare_codes_get_market_prefix(monkeypatch):
     captured: dict = {}
     _serve(monkeypatch, f"{SZ_LINE}\n{SH_LINE}\n", captured)

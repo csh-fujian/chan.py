@@ -18,6 +18,7 @@ import psycopg2
 from psycopg2.extras import execute_values
 
 from ..config import PG_DSN
+from ..tasks import task_store
 
 log = logging.getLogger("screening.store")
 
@@ -39,7 +40,7 @@ def _get_pg_conn():
     if not PG_DSN:
         return None
     try:
-        conn = psycopg2.connect(PG_DSN)
+        conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
         if not _pg_down:
             log.warning("PG 不可达，选股存储降级为只读空模式: %s", e)
@@ -111,6 +112,18 @@ def _ensure_tables() -> None:
 def ensure_tables() -> None:
     """惰性建表（对外入口；内部各函数也会先调用）。"""
     _ensure_tables()
+
+
+def is_available() -> bool:
+    """PG 当前是否可达：探测一次连接后立即关闭（写接口区分 503 用）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return True
 
 
 def _ms(value) -> int | None:
@@ -237,6 +250,146 @@ def create_run(
         return None
     finally:
         conn.close()
+
+
+def set_task_run_id(run_id: int, task_run_id: int) -> bool:
+    """回写运行关联的任务 id；运行不存在或无 PG 返回 False。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE screening_run SET task_run_id = %s WHERE id = %s",
+                (int(task_run_id), int(run_id)),
+            )
+            changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+    except Exception as e:
+        conn.rollback()
+        log.warning("回写选股任务 id 失败: %s", e)
+        return False
+    finally:
+        conn.close()
+
+
+def set_running(run_id: int) -> bool:
+    """queued → running（幂等：非 queued 行不改动）。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE screening_run SET status = 'running' "
+                "WHERE id = %s AND status = 'queued'",
+                (int(run_id),),
+            )
+            changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+    except Exception as e:
+        conn.rollback()
+        log.warning("标记选股运行进行中失败: %s", e)
+        return False
+    finally:
+        conn.close()
+
+
+# 任务终态 → 选股运行状态（任务 skipped 也视为 skipped）。
+_TASK_STATUS_MAP = {
+    "succeeded": "succeeded",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "skipped": "skipped",
+}
+
+
+def _apply_terminal_status(run_id: int, status: str, error: str | None) -> bool:
+    """把仍在 queued/running 的运行推进到终态（保留 item_count）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE screening_run
+                   SET status = %s,
+                       error = %s,
+                       finished_at = COALESCE(finished_at, NOW())
+                 WHERE id = %s
+                   AND status IN ('queued', 'running')
+                """,
+                (str(status), error, int(run_id)),
+            )
+            changed = cur.rowcount > 0
+        conn.commit()
+        return changed
+    except Exception as e:
+        conn.rollback()
+        log.warning("对齐选股运行状态失败: %s", e)
+        return False
+    finally:
+        conn.close()
+
+
+def reconcile_stale_runs(limit: int = 200) -> int:
+    """把「仍在 queued/running 但任务已终态」的运行对齐到任务状态。
+
+    - 任务状态映射：succeeded→succeeded、failed→failed、
+      cancelled→cancelled、skipped→skipped；
+    - 任务记录缺失（PG 竞态/被清理）按 failed，``error='task lost'``；
+    - 没有 ``task_run_id`` 的运行不处理（可能刚建、尚未回写）。
+    返回实际更新行数；无 PG/读取失败返回 0，不抛出。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return 0
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, status, task_run_id
+                  FROM screening_run
+                 WHERE status IN ('queued', 'running')
+                   AND task_run_id IS NOT NULL
+                 ORDER BY id
+                 LIMIT %s
+                """,
+                (max(1, min(int(limit or 200), 1000)),),
+            )
+            rows = cur.fetchall()
+    except Exception as e:
+        log.warning("读取待对齐选股运行失败: %s", e)
+        return 0
+    finally:
+        conn.close()
+
+    changed = 0
+    for run_id, _status, task_run_id in rows:
+        try:
+            task = task_store.get_run(int(task_run_id))
+        except Exception as e:
+            log.warning("读取选股任务失败（跳过对齐）: %s", e)
+            continue
+        if task is None:
+            if _apply_terminal_status(run_id, "failed", "task lost"):
+                changed += 1
+            continue
+        mapped = _TASK_STATUS_MAP.get(str(task.get("status") or ""))
+        if mapped is None:
+            continue
+        error = task.get("error") if mapped == "failed" else None
+        if _apply_terminal_status(run_id, mapped, error):
+            changed += 1
+    if changed:
+        log.info("选股运行对齐任务状态：%d 条", changed)
+    return changed
 
 
 def finish_run(

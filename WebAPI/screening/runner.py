@@ -155,7 +155,8 @@ def _st_codes(codes: list[str]) -> set[str] | None:
 
 
 def _load_bsp_signals(params: dict, as_of: str, code_set: set[str]) -> list[dict]:
-    days = max(1, _as_int(params.get("days"), 5))
+    # 新鲜度夹取 1..60：避免超大 days 让 timedelta 溢出（schema 上限同为 60）。
+    days = max(1, min(60, _as_int(params.get("days"), 5)))
     try:
         anchor = date.fromisoformat(str(as_of)[:10])
     except (TypeError, ValueError):
@@ -369,6 +370,7 @@ def run_run(run_id: int) -> dict:
     返回 ``{run_id, status, item_count, skipped, universe}``（供日志/任务
     管理器参考，写入以 ``screening_run`` 行为准）。
     """
+    screener_store.set_running(run_id)
     run = screener_store.get_run(run_id)
     if not run:
         raise ValueError(f"选股运行不存在: {run_id}")

@@ -95,6 +95,19 @@ def test_get_quotes_returns_empty_when_no_code_matches(monkeypatch):
     assert akshare_ext.AkshareProvider().get_quotes(["sz.000002"]) == {}
 
 
+def test_get_quotes_omits_zero_price(monkeypatch):
+    """停牌/未开盘时最新价为 0：整条行情丢弃。"""
+    frame = _spot_frame()
+    frame.loc[0, "最新价"] = 0.0
+    _install(monkeypatch, stock_zh_a_spot_em=lambda: frame)
+
+    out = akshare_ext.AkshareProvider().get_quotes(
+        ["sz.000001", "sh.600000"]
+    )
+
+    assert set(out) == {"sh.600000"}
+
+
 def test_get_quotes_without_codes_does_not_call_akshare(monkeypatch):
     def boom():
         pytest.fail("空代码列表不应调用 akshare")

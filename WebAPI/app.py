@@ -35,6 +35,7 @@ from .routers import (
     watchlist,
     wecom,
 )
+from .screening import screener_store
 from .signals import sync as signal_sync
 from .tasks import task_manager
 from .tasks.eod import _seconds_until
@@ -254,6 +255,16 @@ async def _lifespan(app: FastAPI):
     except Exception:
         log.exception("任务管理器启动失败，其余服务继续")
     app.state.task_manager = task_manager
+    # 选股运行对齐：进程重启后 queued/running 行按其 task_run 终态收敛
+    # （task_manager.start 已把遗留 running 任务标 failed）。
+    try:
+        reconciled = await asyncio.to_thread(
+            screener_store.reconcile_stale_runs
+        )
+        if reconciled:
+            log.info("已将 %d 条选股运行对齐到任务终态", reconciled)
+    except Exception:
+        log.exception("选股运行状态对齐失败，其余服务继续")
     # 信号同步循环（design D2 / D13）：SIGNAL_SYNC_ENABLED=0 时关闭（回滚手段）。
     if signal_sync.SIGNAL_SYNC_ENABLED:
         tasks.append(asyncio.create_task(signal_sync.sync_loop()))

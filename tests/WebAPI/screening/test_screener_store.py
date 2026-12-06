@@ -153,4 +153,89 @@ def test_store_degrades_without_pg(monkeypatch):
     assert screener_store.replace_items(1, []) == 0
     assert screener_store.list_items(1) == []
     assert screener_store.finish_run(1, "failed", 0) is False
+    assert screener_store.set_task_run_id(1, 2) is False
+    assert screener_store.set_running(1) is False
+    assert screener_store.reconcile_stale_runs() == 0
+    assert screener_store.is_available() is False
     screener_store.ensure_tables()
+
+
+def test_is_available_probes_and_closes(monkeypatch):
+    class FakeConn:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    conn = FakeConn()
+    monkeypatch.setattr(screener_store, "_get_pg_conn", lambda: conn)
+
+    assert screener_store.is_available() is True
+    assert conn.closed is True
+
+
+def test_set_task_run_id_and_set_running(pg_conn, monkeypatch):
+    use_pg(monkeypatch, screener_store, pg_conn)
+    run_id = screener_store.create_run("ma_trend", {}, "computed", "2026-12-05")
+
+    assert screener_store.set_task_run_id(run_id, 77) is True
+    assert screener_store.get_run(run_id)["task_run_id"] == 77
+
+    assert screener_store.set_running(run_id) is True
+    run = screener_store.get_run(run_id)
+    assert run["status"] == "running"
+    assert run["finished_at"] is None
+    # 已 running 不再是 queued：幂等返回 False。
+    assert screener_store.set_running(run_id) is False
+
+
+def test_reconcile_queued_run_to_terminal_task_status(pg_conn, monkeypatch):
+    use_pg(monkeypatch, screener_store, pg_conn)
+    run_id = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05", task_run_id=5
+    )
+    monkeypatch.setattr(
+        screener_store.task_store,
+        "get_run",
+        lambda task_run_id: {"status": "failed", "error": "runner boom"},
+    )
+
+    assert screener_store.reconcile_stale_runs() == 1
+
+    run = screener_store.get_run(run_id)
+    assert run["status"] == "failed"
+    assert run["error"] == "runner boom"
+    assert isinstance(run["finished_at"], int)
+
+
+def test_reconcile_missing_task_marks_run_failed(pg_conn, monkeypatch):
+    use_pg(monkeypatch, screener_store, pg_conn)
+    run_id = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05", task_run_id=9
+    )
+    monkeypatch.setattr(screener_store.task_store, "get_run", lambda task_run_id: None)
+
+    assert screener_store.reconcile_stale_runs() == 1
+
+    run = screener_store.get_run(run_id)
+    assert run["status"] == "failed"
+    assert run["error"] == "task lost"
+
+
+def test_reconcile_leaves_untracked_or_running_task_alone(pg_conn, monkeypatch):
+    use_pg(monkeypatch, screener_store, pg_conn)
+    untracked = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05"
+    )
+    queued = screener_store.create_run(
+        "ma_trend", {}, "computed", "2026-12-05", task_run_id=11
+    )
+    monkeypatch.setattr(
+        screener_store.task_store,
+        "get_run",
+        lambda task_run_id: {"status": "running", "error": None},
+    )
+
+    assert screener_store.reconcile_stale_runs() == 0
+    assert screener_store.get_run(untracked)["status"] == "queued"
+    assert screener_store.get_run(queued)["status"] == "queued"

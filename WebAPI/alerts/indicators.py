@@ -142,7 +142,8 @@ def evaluate_quote_rule(
     params = params or {}
     quote = quote or {}
     price = _to_float(quote.get("price"))
-    if price is None:
+    # 现价缺失或 ≤0（停牌/未开盘/无成交）不是有效行情，不判定也不触发。
+    if price is None or price <= 0:
         return None
 
     if rule_type == "price_above":

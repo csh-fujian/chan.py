@@ -49,7 +49,8 @@ def _capture_store(monkeypatch, run: dict):
     finished: dict = {}
 
     monkeypatch.setattr(screener_store, "get_run", lambda run_id: dict(run))
-    # 运行器会做一次显式的 ST 差集；单测默认视为「无 ST」，保持环境无关。
+    # 运行器会先标记 running、再做一次显式 ST 差集；单测默认视为「无 ST」。
+    monkeypatch.setattr(screener_store, "set_running", lambda run_id: True)
     monkeypatch.setattr(stock_store, "exclude_st_codes", lambda codes: list(codes))
 
     def fake_replace(run_id, items):
@@ -264,3 +265,43 @@ def test_bsp_signals_convert_days_to_date_from(monkeypatch):
     assert captured["kind"] == "bsp"
     assert captured["status"] == "active"
     assert captured["date_from"] == "2026-11-30"
+
+
+def test_bsp_signals_clamp_days_to_60(monkeypatch):
+    """超大 days 夹取到 60，避免 timedelta 溢出。"""
+    captured: dict = {}
+    monkeypatch.setattr(
+        signal_store,
+        "list_events",
+        lambda **kwargs: captured.update(kwargs) or {"items": [], "total": 0},
+    )
+
+    runner._load_bsp_signals({"days": 10_000}, "2026-12-05", {"sh.600000"})
+
+    assert captured["date_from"] == "2026-10-06"
+
+
+def test_run_marks_running_before_reading_run(monkeypatch):
+    events: list = []
+    monkeypatch.setattr(
+        screener_store,
+        "set_running",
+        lambda run_id: events.append(("running", run_id)) or True,
+    )
+    monkeypatch.setattr(
+        screener_store,
+        "get_run",
+        lambda run_id: events.append(("get", run_id)) or dict(_run()),
+    )
+    monkeypatch.setattr(stock_store, "exclude_st_codes", lambda codes: list(codes))
+    monkeypatch.setattr(
+        stock_store, "list_pool_codes", lambda **kwargs: []
+    )
+    monkeypatch.setattr(screener_store, "replace_items", lambda *a: 0)
+    monkeypatch.setattr(
+        screener_store, "finish_run", lambda *a, **k: True
+    )
+
+    runner.run_run(11)
+
+    assert events[:2] == [("running", 11), ("get", 11)]

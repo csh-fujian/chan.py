@@ -88,6 +88,8 @@ async def refresh_news(
     """手动触发新闻采集（需 ``menu:data``），返回 ``{fetched, inserted, failed_dates}``。"""
     if not PG_DSN:
         raise HTTPException(status_code=503, detail="数据库未配置")
+    if not await asyncio.to_thread(news_store.is_available):
+        raise HTTPException(status_code=503, detail="数据库不可用")
 
     codes = _clean_codes(body.codes if body is not None else None)
     days = _clamp_days(body.days if body is not None else None)

@@ -3,14 +3,17 @@
 
 只有同时配置 ``NEWS_SEARCH_URL`` 与 ``NEWS_SEARCH_KEY`` 才启用；未配置时直接
 返回空列表（零网络请求）。请求体 ``{query, count}``，Bearer 鉴权，响应兼容
-``{"results": [...]}`` 与 ``{"web": {"results": [...]}}``。任何异常（未配置、
-网络、HTTP、JSON、结构不符）统一返回 ``[]``，由调用方按来源隔离。
+``{"results": [...]}`` 与 ``{"web": {"results": [...]}}``；``published_at`` 按
+ISO/RFC 字符串解析，无法解析记为 ``None``。任何异常（未配置、网络、HTTP、
+JSON、结构不符）统一返回 ``[]``，由调用方按来源隔离。
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 
 import requests
 
@@ -18,6 +21,30 @@ log = logging.getLogger("news.search")
 
 TIMEOUT_SECONDS = 5
 DEFAULT_LIMIT = 10
+
+
+def _published_at(value):
+    """搜索结果发布时间：ISO/RFC 字符串解析为 datetime，无效返回 ``None``。
+
+    数字（毫秒 epoch）原样返回，由存储层统一转换；纯空白/不可解析的字符串
+    不写入库（避免把「昨天」「未知」等展示文本当成时间）。
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    iso_text = text[:-1] + "+00:00" if text[-1:] in ("Z", "z") else text
+    try:
+        return datetime.fromisoformat(iso_text)
+    except ValueError:
+        pass
+    try:
+        return parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _limit(value, default: int = DEFAULT_LIMIT) -> int:
@@ -77,7 +104,7 @@ def fetch(query: str, limit: int = DEFAULT_LIMIT) -> list[dict]:
                 "title": title,
                 "url": str(result.get("url") or "").strip(),
                 "summary": str(result.get("snippet") or "").strip(),
-                "published_at": result.get("published_at"),
+                "published_at": _published_at(result.get("published_at")),
                 "raw": dict(result),
             }
         )

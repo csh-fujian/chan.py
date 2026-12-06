@@ -128,6 +128,20 @@ def test_malformed_or_unknown_codes_are_omitted(monkeypatch):
     assert set(out) == {"sz.000001"}
 
 
+def test_zero_price_quote_is_omitted(monkeypatch):
+    """停牌/未开盘时现价为 0：整条行情丢弃，不参与后续规则判定。"""
+    _serve(
+        monkeypatch,
+        lambda symbol: _line(
+            symbol, price="0.000" if symbol == "sz000001" else "11.20"
+        ),
+    )
+
+    out = sina.SinaProvider().get_quotes(["sz.000001", "sh.600000"])
+
+    assert set(out) == {"sh.600000"}
+
+
 def test_bare_codes_get_market_prefix(monkeypatch):
     captured: dict = {}
     _serve(monkeypatch, lambda symbol: _line(symbol), captured)

@@ -27,7 +27,8 @@ _READ = require_perm("menu:data")
 _WRITE = require_manage
 
 # 单次行情请求的代码上限：防止一次请求触发全市场 AkShare 快照或超大缓存键。
-MAX_QUOTE_CODES = 200
+# 告警引擎可传更多代码，由管理器分块（见 manager.MAX_QUOTE_CODES）。
+MAX_QUOTE_CODES = manager.MAX_QUOTE_CODES
 
 
 def _split_codes(codes: str) -> list[str]:

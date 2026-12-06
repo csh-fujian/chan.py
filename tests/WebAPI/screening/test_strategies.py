@@ -79,8 +79,36 @@ def test_bsp_fresh_hit_score_and_reason():
     assert item["signal_event_id"] == 11
     reasons = " ".join(item["reasons"])
     assert "二买" in reasons
+    assert "买入" in reasons
     assert "88" in reasons
     assert 1 <= len(item["reasons"]) <= 3
+
+
+def test_bsp_fresh_sell_labels_are_direction_aware():
+    events = [
+        _bsp("sz.000001", type_="1", event_id=1),
+        _bsp("sz.000002", type_="3b", event_id=2),
+    ]
+    for event in events:
+        event["direction"] = "sell"
+
+    items = _by_code(
+        strategies.STRATEGIES["bsp_fresh"].evaluate(_ctx(signals={"bsp": events}))
+    )
+
+    first = " ".join(items["sz.000001"]["reasons"])
+    second = " ".join(items["sz.000002"]["reasons"])
+    assert "一卖" in first and "卖出" in first
+    assert "三卖(内)" in second and "卖出" in second
+
+
+def test_bsp_fresh_type_options_are_direction_neutral():
+    schema = strategies.STRATEGIES["bsp_fresh"].params_schema
+    types = next(item for item in schema if item["name"] == "types")
+
+    for option in types["options"]:
+        assert "买" not in option["label"]
+        assert "卖" not in option["label"]
 
 
 def test_bsp_fresh_filters_status_type_and_min_score():
@@ -410,6 +438,15 @@ def test_defaults_are_applied_when_params_missing():
 
     for spec in strategies.STRATEGIES.values():
         assert isinstance(spec.evaluate(ctx), list)
+
+
+def test_all_strategies_expose_shared_hard_filter_params():
+    names = {"min_price", "max_price", "min_mv", "min_amount"}
+    for spec in strategies.STRATEGIES.values():
+        schema = {item["name"]: item for item in spec.params_schema}
+        assert names <= set(schema)
+        for name in names:
+            assert schema[name]["default"] is None
 
 
 # ---------------------------------------------------------------- 硬过滤

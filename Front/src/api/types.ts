@@ -694,10 +694,10 @@ export interface ScreenerRunDetail extends ScreenerRun {
   items: ScreenerItem[]
 }
 
-/** 新建运行返回（POST /api/screener/runs） */
+/** 新建运行返回（POST /api/screener/runs；PG 中途丢失时 task_run_id 可为 null） */
 export interface ScreenerRunRef {
   run_id: number
-  task_run_id: number
+  task_run_id: number | null
 }
 
 /** 推广目标 */
@@ -711,10 +711,11 @@ export interface ScreenerPromoteBody {
   codes?: string[]
 }
 
-/** 推广结果（幂等计数） */
+/** 推广结果（幂等计数；failed 为逐只失败、未中断整批的代码） */
 export interface ScreenerPromoteResult {
   added: number
   skipped: number
+  failed: string[]
 }
 
 // ---------------------------------------------------------------------------

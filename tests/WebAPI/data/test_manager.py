@@ -192,3 +192,27 @@ def test_get_manager_singleton_uses_default_provider_order(monkeypatch):
         "sina",
         "akshare",
     ]
+
+
+def test_get_quotes_chunks_more_than_max_codes(monkeypatch):
+    """超过 200 个代码时按 200 分块走提供者，结果合并（告警引擎可传全量）。"""
+    monkeypatch.setattr(manager.health_store, "get_health", lambda *a, **k: None)
+    monkeypatch.setattr(manager.health_store, "record_success", lambda *a, **k: None)
+    monkeypatch.setattr(manager.health_store, "record_failure", lambda *a, **k: None)
+    calls: list[list[str]] = []
+
+    class EchoProvider:
+        name = "beta"
+
+        def get_quotes(self, codes):
+            calls.append(list(codes))
+            return {code: _quote(code) for code in codes}
+
+    mgr = manager.DataSourceManager([EchoProvider()])
+    codes = [f"sz.{index:06d}" for index in range(1, 451)]
+
+    out = mgr.get_quotes(codes)
+
+    assert [len(call) for call in calls] == [200, 200, 50]
+    assert len(out) == 450
+    assert set(out) == set(codes)

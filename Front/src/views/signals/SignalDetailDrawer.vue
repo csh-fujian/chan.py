@@ -130,9 +130,9 @@
           <div v-if="newsItems.length" class="news-list">
             <div v-for="item in newsItems" :key="item.id" class="news-item">
               <a
-                v-if="item.url"
+                v-if="safeNewsUrl(item.url)"
                 class="news-item__title"
-                :href="item.url"
+                :href="safeNewsUrl(item.url)"
                 target="_blank"
                 rel="noopener noreferrer"
                 :title="item.title"
@@ -207,6 +207,12 @@ const outcomes = computed(() =>
 
 /** 详情附带的新闻；旧后端无 news 字段时为空数组（抽屉照常展示） */
 const newsItems = computed(() => detail.value?.news || [])
+
+/** 只把 http/https 链接渲染成可点击链接，避免 javascript:/data: 等协议。 */
+function safeNewsUrl(url?: string | null): string {
+  const text = (url || '').trim()
+  return /^https?:\/\//i.test(text) ? text : ''
+}
 
 async function loadDetail(id: number) {
   const seq = ++loadSeq

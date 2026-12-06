@@ -3,9 +3,10 @@
 
 - 表 ``news_item``：同一 ``content_hash`` 只保留一条（``ON CONFLICT DO NOTHING``），
   重复采集天然幂等；``content_hash = sha1(f"{source}|{code}|{title}|{url}")``。
-- 与其它 store 同口径：PG 不可达/写入失败返回空值并记 warning，不抛出；
-  惰性建表；对外时间统一为毫秒 epoch。
-"""
+- 读取同其它 store：PG 不可达返回空值并记 warning，不抛出；惰性建表；
+  对外时间统一为毫秒 epoch。
+- 写入（``upsert_items``）是明确的可失败操作：PG 未配置/不可达/写失败抛
+  ``StoreUnavailable``，由路由返回 503、采集服务把当日记入 ``failed_dates``。"""
 
 from __future__ import annotations
 
@@ -23,6 +24,11 @@ from ..config import PG_DSN
 
 log = logging.getLogger("news.store")
 
+
+class StoreUnavailable(RuntimeError):
+    """PG 不可达或新闻写入失败（调用方据此 503 / 记失败日）。"""
+
+
 _COLS = (
     "id, source, market, code, title, url, published_at, summary, "
     "content_hash, raw, created_at"
@@ -37,7 +43,7 @@ def _get_pg_conn():
     if not PG_DSN:
         return None
     try:
-        conn = psycopg2.connect(PG_DSN)
+        conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
         if not _pg_down:
             log.warning("PG 不可达，新闻存储降级为空模式: %s", e)
@@ -91,6 +97,18 @@ def _ensure_tables() -> None:
 def ensure_tables() -> None:
     """惰性建表（对外入口；内部各函数也会先调用）。"""
     _ensure_tables()
+
+
+def is_available() -> bool:
+    """PG 当前是否可达：探测一次连接后立即关闭（写接口区分 503 用）。"""
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return True
 
 
 def _ms(value) -> int | None:
@@ -202,12 +220,10 @@ def upsert_items(items: list[dict]) -> int:
 
     只要求 ``title`` 非空：RSS 等全局来源没有股票代码，``code`` 允许为空串
     （不会出现在按代码查询的 ``latest_for_codes`` 结果中）。
-    """
-    _ensure_tables()
-    conn = _get_pg_conn()
-    if conn is None:
-        return 0
 
+    写入是显式可失败操作：PG 未配置/不可达/写失败抛 ``StoreUnavailable``
+    （空列表无需触库，直接返回 0）。
+    """
     deduped: dict[str, tuple] = {}
     for item in items or []:
         if not isinstance(item, dict):
@@ -236,6 +252,11 @@ def upsert_items(items: list[dict]) -> int:
     values: list[Any] = list(deduped.values())
     if not values:
         return 0
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("数据库不可用")
     try:
         with conn.cursor() as cur:
             execute_values(
@@ -258,7 +279,7 @@ def upsert_items(items: list[dict]) -> int:
     except Exception as e:
         conn.rollback()
         log.warning("写入新闻失败: %s", e)
-        return 0
+        raise StoreUnavailable(f"写入新闻失败: {e}") from e
     finally:
         conn.close()
 
@@ -361,8 +382,10 @@ def latest_for_codes(codes: list[str], limit: int = 5) -> dict[str, list[dict]]:
 
 
 __all__ = [
+    "StoreUnavailable",
     "content_hash",
     "ensure_tables",
+    "is_available",
     "latest_for_codes",
     "list_news",
     "upsert_items",

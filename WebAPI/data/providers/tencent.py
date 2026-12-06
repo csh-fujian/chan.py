@@ -141,7 +141,8 @@ def _parse_line(payload: str) -> dict | None:
         return None
 
     price = _to_float(fields[_FIELDS["price"]])
-    if price is None:
+    # 停牌/未开盘/无成交时源站常给 0：不是有效行情，整条丢弃。
+    if price is None or price <= 0:
         return None
     pre_close = _to_float(fields[_FIELDS["pre_close"]])
 

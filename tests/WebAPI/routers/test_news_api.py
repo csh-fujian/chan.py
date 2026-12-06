@@ -103,8 +103,24 @@ async def test_news_refresh_without_pg_returns_503(client, user_header, monkeypa
     assert resp.json()["detail"] == "数据库未配置"
 
 
+async def test_news_refresh_pg_unreachable_returns_503(
+    client, user_header, monkeypatch
+):
+    monkeypatch.setattr(news_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(news_store, "is_available", lambda: False)
+    monkeypatch.setattr(
+        news_router.task_manager, "record", lambda *a, **k: pytest.fail("不应执行")
+    )
+
+    resp = await client.post("/api/news/refresh", json={}, headers=user_header)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库不可用"
+
+
 async def test_news_refresh_clamps_codes_and_days(client, user_header, monkeypatch):
     monkeypatch.setattr(news_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(news_store, "is_available", lambda: True)
     captured: dict = {}
 
     def fake_refresh(codes=None, days=None):
@@ -140,6 +156,7 @@ async def test_news_refresh_clamps_codes_and_days(client, user_header, monkeypat
 
 async def test_news_refresh_clamps_days_lower_bound(client, user_header, monkeypatch):
     monkeypatch.setattr(news_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(news_store, "is_available", lambda: True)
     captured: dict = {}
 
     def fake_refresh(codes=None, days=None):

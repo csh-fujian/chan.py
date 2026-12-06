@@ -31,6 +31,9 @@ DATA_QUOTE_CACHE_SECONDS = env_float("DATA_QUOTE_CACHE_SECONDS", 30.0)
 DATA_BREAKER_FAILURES = max(1, env_int("DATA_BREAKER_FAILURES", 3))
 DATA_BREAKER_SECONDS = max(0.0, env_float("DATA_BREAKER_SECONDS", 300.0))
 
+# 单次提供者请求的代码上限：与腾讯/新浪批量接口同口径；超限由管理器分块。
+MAX_QUOTE_CODES = 200
+
 _API_ORDER = {
     "quotes": ("tencent", "sina", "akshare"),
     "index_quotes": ("akshare", "tencent"),
@@ -235,7 +238,23 @@ class DataSourceManager:
         if not wanted:
             return {}
 
-        key = _cache_key(wanted)
+        # 保序去重后按单源上限分块：每块独立走提供者回退并各自缓存，
+        # 某块失败不影响其它块（告警引擎一次可能传入数百个代码）。
+        unique = list(dict.fromkeys(wanted))
+        chunks = [
+            unique[index : index + MAX_QUOTE_CODES]
+            for index in range(0, len(unique), MAX_QUOTE_CODES)
+        ]
+        if len(chunks) == 1:
+            return self._get_quote_chunk(chunks[0])
+
+        merged: dict[str, dict] = {}
+        for chunk in chunks:
+            merged.update(self._get_quote_chunk(chunk))
+        return merged
+
+    def _get_quote_chunk(self, codes: list[str]) -> dict[str, dict]:
+        key = _cache_key(codes)
         cached = _QUOTE_CACHE.get(key)
         if (
             cached is not None
@@ -244,7 +263,7 @@ class DataSourceManager:
             return _copy_quotes(cached[1])
 
         # 保序去重：提供者只请求一次，缓存键仍按集合比较。
-        unique = list(dict.fromkeys(wanted))
+        unique = list(dict.fromkeys(codes))
         for _name, result in self._attempts(
             "quotes", lambda provider: provider.get_quotes(unique)
         ):
@@ -309,6 +328,7 @@ __all__ = [
     "DATA_BREAKER_FAILURES",
     "DATA_BREAKER_SECONDS",
     "DATA_QUOTE_CACHE_SECONDS",
+    "MAX_QUOTE_CODES",
     "DataSourceManager",
     "clear_cache",
     "get_manager",

@@ -48,17 +48,70 @@ class StrategySpec:
 # ---------------------------------------------------------------- 公共工具
 
 _BSP_TYPE_LABELS = {
-    "1": "一买",
-    "2": "二买",
-    "2s": "类二买",
-    "3a": "三买(后)",
-    "3b": "三买(内)",
-    "1p": "盘整背驰",
+    "1": {"buy": "一买", "sell": "一卖"},
+    "2": {"buy": "二买", "sell": "二卖"},
+    "2s": {"buy": "类二买", "sell": "类二卖"},
+    "3a": {"buy": "三买(后)", "sell": "三卖(后)"},
+    "3b": {"buy": "三买(内)", "sell": "三卖(内)"},
+    "1p": {"buy": "盘整背驰", "sell": "盘整背驰"},
 }
 
+# 未登记的类型按方向给通用标签（不猜具体类型）。
+_BSP_DIRECTION_FALLBACK = {"buy": "一类买点", "sell": "一类卖点"}
+
+# 类型选项保持方向中立，买/卖标签只在结果理由里按事件方向展示。
 _BSP_TYPE_OPTIONS = [
-    {"label": label, "value": value} for value, label in _BSP_TYPE_LABELS.items()
+    {"label": "一类", "value": "1"},
+    {"label": "二类", "value": "2"},
+    {"label": "类二类", "value": "2s"},
+    {"label": "三类(后)", "value": "3a"},
+    {"label": "三类(内)", "value": "3b"},
+    {"label": "盘整背驰", "value": "1p"},
 ]
+
+# 硬过滤参数：所有策略共用（运行器读取后交给 apply_hard_filters），默认不过滤。
+_HARD_FILTER_SCHEMA = [
+    {
+        "name": "min_price",
+        "label": "最低价格（元）",
+        "type": "float",
+        "default": None,
+        "min": 0,
+    },
+    {
+        "name": "max_price",
+        "label": "最高价格（元）",
+        "type": "float",
+        "default": None,
+        "min": 0,
+    },
+    {
+        "name": "min_mv",
+        "label": "最低总市值（亿元）",
+        "type": "float",
+        "default": None,
+        "min": 0,
+    },
+    {
+        "name": "min_amount",
+        "label": "最低成交额（万元）",
+        "type": "float",
+        "default": None,
+        "min": 0,
+    },
+]
+
+
+def _bsp_direction(event: dict) -> str:
+    """买卖点方向：仅 ``sell`` 视为卖出，其余（buy/缺失/neutral）按买入。"""
+    return "sell" if str(event.get("direction") or "").lower() == "sell" else "buy"
+
+
+def _bsp_label(bsp_type: str, direction: str) -> str:
+    labels = _BSP_TYPE_LABELS.get(str(bsp_type))
+    if labels is None:
+        return _BSP_DIRECTION_FALLBACK[direction]
+    return labels[direction]
 
 
 def _params(schema: list[dict], params: dict | None) -> dict:
@@ -185,9 +238,14 @@ def _eval_bsp_fresh(ctx: StrategyContext, params: dict | None = None) -> list[di
         if (grade if grade is not None else 0.0) < min_score:
             continue
         score = grade if grade is not None else 50.0
-        label = _BSP_TYPE_LABELS.get(bsp_type, bsp_type or "买卖点")
+        direction = _bsp_direction(event)
+        label = _bsp_label(bsp_type, direction)
         event_id = _as_int(event.get("id", event.get("signal_event_id")), 0)
-        reasons = [f"买卖点类型：{label}", f"评分：{score:.0f}"]
+        reasons = [
+            f"买卖点类型：{label}",
+            f"方向：{'买入' if direction == 'buy' else '卖出'}",
+            f"评分：{score:.0f}",
+        ]
         result = _result(code, score, reasons, event_id or None)
         rank = (result["score"], str(event.get("time_key") or ""), event_id)
         ranked.append((rank, result))
@@ -466,35 +524,35 @@ STRATEGIES: dict[str, StrategySpec] = {
         key="bsp_fresh",
         name="新鲜买卖点",
         description="近期出现且仍有效的缠论买卖点，按评级分排序。",
-        params_schema=_BSP_FRESH_SCHEMA,
+        params_schema=_BSP_FRESH_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_bsp_fresh,
     ),
     "pattern_pending": StrategySpec(
         key="pattern_pending",
         name="待确认形态",
         description="已确认形态上仍处于待验证预测状态的标的。",
-        params_schema=_PATTERN_SCHEMA,
+        params_schema=_PATTERN_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_pattern_pending,
     ),
     "strategy_active": StrategySpec(
         key="strategy_active",
         name="策略在途信号",
         description="现有策略任务中仍处于在途状态的信号。",
-        params_schema=_STRATEGY_SCHEMA,
+        params_schema=_STRATEGY_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_strategy_active,
     ),
     "ma_trend": StrategySpec(
         key="ma_trend",
         name="均线多头趋势",
         description="短期均线在长期均线之上且收盘价站上慢线，按慢线上行斜率加分。",
-        params_schema=_MA_TREND_SCHEMA,
+        params_schema=_MA_TREND_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_ma_trend,
     ),
     "volume_breakout": StrategySpec(
         key="volume_breakout",
         name="放量突破",
         description="收盘突破前 N 日最高且成交量显著高于 5 日均量。",
-        params_schema=_VOLUME_BREAKOUT_SCHEMA,
+        params_schema=_VOLUME_BREAKOUT_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_volume_breakout,
     ),
 }

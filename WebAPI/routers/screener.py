@@ -2,19 +2,23 @@
 """选股路由（权限 ``menu:screener``，读写同码；本期不新增权限码）。
 
 - ``GET /strategies``：五个内置策略（代码注册）的元数据与默认参数；
-- ``POST /runs``：建 ``screening_run`` 后提交 ``screening`` 任务；未知策略 422，
-  无 PG 503；
-- ``GET /runs`` / ``GET /runs/{id}``：运行历史与「运行 + 结果明细」；
-- ``POST /runs/{id}/promote``：一键加入自选/监控，返回 ``{added, skipped}``；
-  自选依赖 ``add_stock`` 的幂等返回，监控先查 ``list_monitoring`` 再创建。
+- ``POST /runs``：建 ``screening_run`` 后提交 ``screening`` 任务；未知策略/
+  ``universe`` 422，无 PG 或 PG 不可达 503；
+- ``GET /runs`` / ``GET /runs/{id}``：运行历史与「运行 + 结果明细」；读取前
+  先按任务终态对齐遗留的 queued/running 行；
+- ``POST /runs/{id}/promote``：一键加入自选/监控，返回
+  ``{added, skipped, failed}``；自选依赖 ``add_stock`` 的幂等返回，监控先查
+  ``list_monitoring`` 再创建；单只失败只进 ``failed``，不中断整批。
 
-无 PG 时读接口返回空集合（详情 404），写接口 503 ``{"detail": "数据库未配置"}``。
+无 PG 时读接口返回空集合（详情 404），写接口 503 ``{"detail": "数据库未配置"}``；
+PG 已配置但不可达时写接口 503 ``{"detail": "数据库不可用"}``。
 所有 store/行情调用经 ``asyncio.to_thread``，不阻塞事件循环。
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from datetime import date
 
@@ -27,10 +31,13 @@ from ..screening import factors, runner, screener_store
 from ..screening.strategies import STRATEGIES
 from ..tasks import task_manager
 
+log = logging.getLogger("screener.router")
+
 router = APIRouter(prefix="/api/screener", tags=["screener"])
 
 _READ = require_perm("menu:screener")
 _NO_PG = "数据库未配置"
+_PG_DOWN = "数据库不可用"
 
 # 推广监控是「查重 → 创建」的复合操作：进程内串行化，避免并发两次
 # promote 都通过查重后各建一条同代码监控（PG 侧无唯一约束）。
@@ -40,6 +47,13 @@ _PROMOTE_LOCK = threading.Lock()
 def _require_pg() -> None:
     if not PG_DSN:
         raise HTTPException(status_code=503, detail=_NO_PG)
+
+
+async def _require_pg_available() -> None:
+    """PG 已配置但不可达时 503（写接口不能静默降级）。"""
+    _require_pg()
+    if not await asyncio.to_thread(screener_store.is_available):
+        raise HTTPException(status_code=503, detail=_PG_DOWN)
 
 
 def _run_or_404(run_id: int) -> dict:
@@ -87,9 +101,15 @@ async def screener_create_run(body: dict, _user: dict = Depends(_READ)):
         params = {}
     if not isinstance(params, dict):
         raise HTTPException(status_code=422, detail="params 必须是对象")
-    universe = str(body.get("universe") or "computed")
+    universe = body.get("universe")
+    if universe is None:
+        universe = "computed"
+    elif universe != "computed":
+        raise HTTPException(
+            status_code=422, detail="universe 仅支持 computed"
+        )
 
-    _require_pg()
+    await _require_pg_available()
     run_id = await asyncio.to_thread(
         screener_store.create_run,
         strategy_key,
@@ -112,6 +132,13 @@ async def screener_create_run(body: dict, _user: dict = Depends(_READ)):
         )
         raise HTTPException(status_code=500, detail=f"提交选股任务失败: {e}")
 
+    # 任务 id 回写失败（PG 中途丢失）不阻断响应：run 仍停在 queued，
+    # 由 GET 时的 reconcile_stale_runs 按任务终态对齐。
+    if task_run_id is not None:
+        await asyncio.to_thread(
+            screener_store.set_task_run_id, run_id, task_run_id
+        )
+
     return {"run_id": run_id, "task_run_id": task_run_id}
 
 
@@ -121,12 +148,14 @@ async def screener_list_runs(
     _user: dict = Depends(_READ),
 ):
     """最近运行（created_at DESC, id DESC）；无 PG 返回空列表。"""
+    await asyncio.to_thread(screener_store.reconcile_stale_runs)
     return await asyncio.to_thread(screener_store.list_runs, limit)
 
 
 @router.get("/runs/{run_id}")
 async def screener_get_run(run_id: int, _user: dict = Depends(_READ)):
     """运行详情 + 结果明细；运行不存在 404。"""
+    await asyncio.to_thread(screener_store.reconcile_stale_runs)
     run = await asyncio.to_thread(_run_or_404, run_id)
     items = await asyncio.to_thread(screener_store.list_items, run_id)
     return {**run, "items": items}
@@ -144,7 +173,7 @@ async def screener_promote_run(
         raise HTTPException(
             status_code=422, detail="target 仅支持 watchlist / monitor"
         )
-    _require_pg()
+    await _require_pg_available()
 
     await asyncio.to_thread(_run_or_404, run_id)
     items = await asyncio.to_thread(screener_store.list_items, run_id)
@@ -179,27 +208,36 @@ async def screener_promote_run(
 
 
 def _promote_watchlist(folder_id: int, codes: list[str]) -> dict:
-    """逐只加入自选；``add_stock`` 对重复返回 False，据此计数跳过。"""
+    """逐只加入自选；``add_stock`` 对重复返回 False，据此计数跳过。
+
+    单只失败只记入 ``failed``，不中断整批。
+    """
     added = 0
     skipped = 0
+    failed: list[str] = []
     for code in codes:
-        if watchlist_store.add_stock(folder_id, code):
-            added += 1
-        else:
-            skipped += 1
-    return {"added": added, "skipped": skipped}
+        try:
+            if watchlist_store.add_stock(folder_id, code):
+                added += 1
+            else:
+                skipped += 1
+        except Exception as e:
+            log.warning("加入自选失败 %s: %s", code, e)
+            failed.append(code)
+    return {"added": added, "skipped": skipped, "failed": failed}
 
 
 def _promote_monitor(codes: list[str], group_id: int | None) -> dict:
-    """按最新日线收盘价建监控；已监控/无价格跳过。
+    """按最新日线收盘价建监控；已监控/无价格跳过，单只失败不中断整批。
 
     查重与创建在同一临界区内完成（``_PROMOTE_LOCK``），并发 promote 也
     不会为同一代码创建两条 monitoring 记录。
     """
     added = 0
     skipped = 0
+    failed: list[str] = []
     if not codes:
-        return {"added": added, "skipped": skipped}
+        return {"added": added, "skipped": skipped, "failed": failed}
 
     with _PROMOTE_LOCK:
         bars = factors.load_bars(codes, days=1) or {}
@@ -212,22 +250,26 @@ def _promote_monitor(codes: list[str], group_id: int | None) -> dict:
         today = date.today().isoformat()
 
         for code in codes:
-            if code in existing:
-                skipped += 1
-                continue
-            code_bars = bars.get(code) or []
-            price = None
-            if code_bars:
-                price = code_bars[-1].get("close")
-            if price is None:
-                skipped += 1
-                continue
-            created = monitor_store.create_monitor(
-                code, "K_DAY", float(price), today, group_id
-            )
-            if created:
-                added += 1
-                existing.add(code)
-            else:
-                skipped += 1
-    return {"added": added, "skipped": skipped}
+            try:
+                if code in existing:
+                    skipped += 1
+                    continue
+                code_bars = bars.get(code) or []
+                price = None
+                if code_bars:
+                    price = code_bars[-1].get("close")
+                if price is None:
+                    skipped += 1
+                    continue
+                created = monitor_store.create_monitor(
+                    code, "K_DAY", float(price), today, group_id
+                )
+                if created:
+                    added += 1
+                    existing.add(code)
+                else:
+                    skipped += 1
+            except Exception as e:
+                log.warning("加入监控失败 %s: %s", code, e)
+                failed.append(code)
+    return {"added": added, "skipped": skipped, "failed": failed}

@@ -182,8 +182,32 @@ def test_latest_for_codes_empty_input(pg_conn, monkeypatch):
     assert news_store.latest_for_codes([]) == {}
 
 
-def test_pg_unavailable_is_empty_and_silent(monkeypatch):
+def test_pg_unavailable_reads_are_empty_and_writes_raise(monkeypatch):
     monkeypatch.setattr(news_store, "_get_pg_conn", lambda: None)
-    assert news_store.upsert_items([_item()]) == 0
+    with pytest.raises(news_store.StoreUnavailable):
+        news_store.upsert_items([_item()])
     assert news_store.list_news() == []
     assert news_store.latest_for_codes(["sz.000001"]) == {"sz.000001": []}
+    assert news_store.is_available() is False
+
+
+def test_upsert_without_rows_does_not_touch_pg(monkeypatch):
+    monkeypatch.setattr(
+        news_store, "_get_pg_conn", lambda: pytest.fail("空列表不应触库")
+    )
+    assert news_store.upsert_items([]) == 0
+    assert news_store.upsert_items([{"title": "  "}]) == 0
+
+
+def test_is_available_probes_and_closes(monkeypatch):
+    class FakeConn:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    conn = FakeConn()
+    monkeypatch.setattr(news_store, "_get_pg_conn", lambda: conn)
+
+    assert news_store.is_available() is True
+    assert conn.closed is True

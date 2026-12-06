@@ -280,9 +280,10 @@ class AkshareProvider(Provider):
 
 
 def _quote_from_record(record: dict, code: str, as_of: int) -> dict | None:
-    """把 AkShare 快照行转成统一行情字典；缺现价时返回 ``None``。"""
+    """把 AkShare 快照行转成统一行情字典；缺现价或现价≤0 时返回 ``None``。"""
     price = _to_float(record.get("最新价"))
-    if price is None:
+    # 停牌/未开盘/无成交时快照常给 0：不是有效行情，整条丢弃。
+    if price is None or price <= 0:
         return None
     pre_close = _to_float(record.get("昨收"))
     change_pct = _to_float(record.get("涨跌幅"))

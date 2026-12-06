@@ -366,7 +366,7 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 
 ## Phase 2 验收记录（2026-12-06）
 
-验收对象：worktree `feat/phase2-screener-data` @ `4dee162`；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为 `Data/kl_store.duckdb`（与主工作区硬链接）。后端以 `uvicorn WebAPI.main:app --port 8012` 启动一次，关闭全部后台调度：`SIGNAL_SYNC_ENABLED=0`、`ALERT_QUOTE_ENABLED=0`、`EOD_CHAIN_ENABLED=0`、`NEWS_ENABLED=0`、`WECOM_ENABLED=0`、`BSP_CATCHUP_ENABLED=0`、`STRATEGY_SCAN_ENABLED=0`。仓库内未发现 admin 明文口令，故验收进程临时设置 `CHAN_JWT_SECRET`（值不记录），并按同一算法为既有 admin 账号签发短期令牌完成真实 HTTP 调用；未改动任何认证代码。
+验收对象：worktree `feat/phase2-screener-data` @ `4dee162`（最终复核到 `15dccf3` + 复核修复提交）；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为 `Data/kl_store.duckdb`（与主工作区硬链接）。后端以 `uvicorn WebAPI.main:app --port 8012` 启动一次，关闭全部后台调度：`SIGNAL_SYNC_ENABLED=0`、`ALERT_QUOTE_ENABLED=0`、`EOD_CHAIN_ENABLED=0`、`NEWS_ENABLED=0`、`WECOM_ENABLED=0`、`BSP_CATCHUP_ENABLED=0`、`STRATEGY_SCAN_ENABLED=0`。仓库内未发现 admin 明文口令，故验收进程临时设置 `CHAN_JWT_SECRET`（值不记录），并按同一算法为既有 admin 账号签发短期令牌完成真实 HTTP 调用；未改动任何认证代码。
 
 **样本口径（用户要求）**：不做全市场。本机 DuckDB 共 49 个代码（含指数），验收只取 8–10 只样本：`SCREENING_MAX_UNIVERSE=10`、`SCREENING_TOP_N=10`；行情最多 3 个代码，新闻刷新 2 个代码。以下结论只代表该样本，不代表全市场。
 
@@ -391,6 +391,14 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 - 新建自选分组首次返回 500：`watchlist_folder` 的 id 序列 `watchlist_folder_id_seq1` 落后（`last_value=1`，表内 max id=3），`INSERT` 撞主键。将序列 `setval` 到 max(id) 后恢复。属存量数据/序列漂移，非本次 Phase 2 代码引入，但会让「新建分组」在同类库上 500。
 - `DELETE /api/watchlist/folders/{id}` 在分组仍有 item 时返回 500（外键 `watchlist_item_folder_id_fkey` 无 `ON DELETE CASCADE`，`watchlist_store.delete_folder` 注释写「级联删除 items」但未先删 item）。本次先删股票再删分组完成清理。非本次 Phase 2 代码引入，但影响「删除分组」。
 - `THIRD_PARTY_NOTICES.md` 未改：RSS 用标准库 `xml.etree.ElementTree` 解析，搜索源为通用 HTTP 调用，未移植第三方解析代码。
+
+### 最终复核（复核修复后）
+
+- 代码：`15dccf3` + 复核修复提交（`修复：零价行情、PG降级与选股生命周期`）。
+- 全量门禁（已配置 `TEST_PG_DSN`）：`bash Script/ci_gate.sh` → compileall 无错误；ruff `All checks passed!`（已把 `WebAPI/screening`、`WebAPI/news` 纳入检查目录）；pytest `542 passed in 104.87s`（PG 用例全部实际执行，0 跳过）。
+- 零价行情语义：腾讯/新浪/AkShare 现价 ≤0（停牌/未开盘/无成交）整条行情丢弃；行情类规则对缺失或 ≤0 现价返回 `None`，不判定也不触发（`pre_close ≤0` 时涨跌幅仍为 `None`）。
+- PG 语义：选股/新闻**写接口**在 PG 已配置但不可达时返回 503 `{"detail": "数据库不可用"}`；`news_store.upsert_items` 写入失败抛 `StoreUnavailable`，`news_service.refresh` 把当日计入 `failed_dates` 且不向调用方抛出；读取接口仍静默降级为空集合。
+- 选股运行生命周期：`runner` 先置 `running`，`POST /runs` 回写 `task_run_id`；`GET /runs`、`GET /runs/{id}` 与启动 lifespan 会按 `task_run` 终态对齐遗留 `queued/running` 行（任务记录缺失记 `failed` + `task lost`）。
 
 **待手工验收（以下未作“通过”结论）：**
 1. 真实行情多源与降级：本次 tencent 成功；akshare/baostock 未触发，熔断/冷却/单探针需在网络异常下人工验证。

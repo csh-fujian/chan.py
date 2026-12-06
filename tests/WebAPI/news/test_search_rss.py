@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -87,7 +87,7 @@ def test_search_posts_query_with_bearer_and_maps_results(monkeypatch):
             "title": "平安银行年报",
             "url": "https://example.com/a",
             "summary": "摘要",
-            "published_at": "2026-12-05T10:00:00",
+            "published_at": datetime(2026, 12, 5, 10, 0, 0),
             "raw": {
                 "title": "平安银行年报",
                 "url": "https://example.com/a",
@@ -113,6 +113,46 @@ def test_search_accepts_web_results_shape(monkeypatch):
 
     assert [item["title"] for item in items] == ["标题"]
     assert items[0]["published_at"] is None
+
+
+def test_search_published_at_parses_iso_and_rfc(monkeypatch):
+    monkeypatch.setenv("NEWS_SEARCH_URL", "https://search.example/api")
+    monkeypatch.setenv("NEWS_SEARCH_KEY", "secret-key")
+    monkeypatch.setattr(
+        search.requests,
+        "post",
+        lambda *a, **k: FakeResponse(
+            {
+                "results": [
+                    {
+                        "title": "ISO",
+                        "url": "u1",
+                        "published_at": "2026-12-05T10:00:00Z",
+                    },
+                    {
+                        "title": "RFC",
+                        "url": "u2",
+                        "published_at": "Fri, 05 Dec 2026 10:00:00 GMT",
+                    },
+                    {
+                        "title": "invalid",
+                        "url": "u3",
+                        "published_at": "昨天",
+                    },
+                ]
+            }
+        ),
+    )
+
+    items = search.fetch("q")
+
+    assert items[0]["published_at"] == datetime(
+        2026, 12, 5, 10, 0, tzinfo=timezone.utc
+    )
+    assert items[1]["published_at"].astimezone(timezone.utc) == datetime(
+        2026, 12, 5, 10, 0, tzinfo=timezone.utc
+    )
+    assert items[2]["published_at"] is None
 
 
 def test_search_exception_returns_empty(monkeypatch):

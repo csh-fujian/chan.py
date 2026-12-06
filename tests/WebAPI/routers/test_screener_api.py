@@ -55,13 +55,20 @@ _ITEMS = [
 ]
 
 
-def _use_pg(monkeypatch):
+def _use_pg(monkeypatch, available: bool = True):
     monkeypatch.setattr(screener_router, "PG_DSN", "postgresql://test/db")
+    monkeypatch.setattr(screener_store, "is_available", lambda: available)
+    monkeypatch.setattr(
+        screener_store,
+        "set_task_run_id",
+        lambda run_id, task_run_id: True,
+    )
 
 
 def _run_ready(monkeypatch, run=_RUN, items=_ITEMS):
     monkeypatch.setattr(screener_store, "get_run", lambda run_id: dict(run))
     monkeypatch.setattr(screener_store, "list_items", lambda run_id: list(items))
+    monkeypatch.setattr(screener_store, "reconcile_stale_runs", lambda: 0)
 
 
 async def test_strategies_requires_menu_permission(client, viewer_header):
@@ -119,9 +126,60 @@ async def test_create_run_without_pg_returns_503(client, user_header, monkeypatc
     assert called == []
 
 
+async def test_create_run_pg_unreachable_returns_503(client, user_header, monkeypatch):
+    _use_pg(monkeypatch, available=False)
+    called: list = []
+    monkeypatch.setattr(
+        screener_store,
+        "create_run",
+        lambda *args, **kwargs: called.append(args) or 1,
+    )
+    monkeypatch.setattr(
+        screener_router.task_manager,
+        "submit",
+        lambda *a, **k: called.append("submit"),
+    )
+
+    resp = await client.post(
+        "/api/screener/runs",
+        json={"strategy_key": "ma_trend"},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库不可用"
+    assert called == []
+
+
+async def test_create_run_rejects_unknown_universe(client, user_header, monkeypatch):
+    _use_pg(monkeypatch)
+    called: list = []
+    monkeypatch.setattr(
+        screener_store,
+        "create_run",
+        lambda *args, **kwargs: called.append(args) or 1,
+    )
+
+    resp = await client.post(
+        "/api/screener/runs",
+        json={"strategy_key": "ma_trend", "universe": "all"},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 422
+    assert "universe" in resp.json()["detail"]
+    assert called == []
+
+
 async def test_create_run_creates_run_then_submits(client, user_header, monkeypatch):
     _use_pg(monkeypatch)
     monkeypatch.setattr(screener_store, "create_run", lambda *args, **kwargs: 42)
+    linked: list = []
+    monkeypatch.setattr(
+        screener_store,
+        "set_task_run_id",
+        lambda run_id, task_run_id: linked.append((run_id, task_run_id)) or True,
+    )
     captured: dict = {}
 
     async def fake_submit(kind, fn, params=None):
@@ -141,6 +199,7 @@ async def test_create_run_creates_run_then_submits(client, user_header, monkeypa
     assert captured["kind"] == "screening"
     assert captured["params"]["run_id"] == 42
     assert captured["params"]["fast"] == 5
+    assert linked == [(42, 7)]
 
     ran: list = []
     monkeypatch.setattr(runner, "run_run", lambda run_id: ran.append(run_id) or {})
@@ -148,7 +207,38 @@ async def test_create_run_creates_run_then_submits(client, user_header, monkeypa
     assert ran == [42]
 
 
-async def test_list_runs_passes_limit(client, user_header, monkeypatch):
+async def test_create_run_without_task_id_leaves_run_queued(
+    client, user_header, monkeypatch
+):
+    """submit 返回 None（PG 中途丢失）时不回写 task_run_id，等 reconcile 处理。"""
+    _use_pg(monkeypatch)
+    monkeypatch.setattr(screener_store, "create_run", lambda *args, **kwargs: 42)
+    linked: list = []
+    monkeypatch.setattr(
+        screener_store,
+        "set_task_run_id",
+        lambda run_id, task_run_id: linked.append((run_id, task_run_id)) or True,
+    )
+
+    async def fake_submit(kind, fn, params=None):
+        return None
+
+    monkeypatch.setattr(screener_router.task_manager, "submit", fake_submit)
+
+    resp = await client.post(
+        "/api/screener/runs",
+        json={"strategy_key": "ma_trend"},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"run_id": 42, "task_run_id": None}
+    assert linked == []
+
+
+async def test_list_runs_passes_limit_and_reconciles(
+    client, user_header, monkeypatch
+):
     seen: list = []
 
     def fake_list(limit=50):
@@ -156,12 +246,15 @@ async def test_list_runs_passes_limit(client, user_header, monkeypatch):
         return [dict(_RUN)]
 
     monkeypatch.setattr(screener_store, "list_runs", fake_list)
+    monkeypatch.setattr(
+        screener_store, "reconcile_stale_runs", lambda: seen.append("reconcile") or 0
+    )
 
     resp = await client.get("/api/screener/runs?limit=5", headers=user_header)
 
     assert resp.status_code == 200
     assert resp.json()[0]["id"] == 3
-    assert seen == [5]
+    assert seen == ["reconcile", 5]
 
 
 async def test_get_run_returns_items(client, user_header, monkeypatch):
@@ -177,6 +270,7 @@ async def test_get_run_returns_items(client, user_header, monkeypatch):
 
 async def test_get_run_missing_returns_404(client, user_header, monkeypatch):
     monkeypatch.setattr(screener_store, "get_run", lambda run_id: None)
+    monkeypatch.setattr(screener_store, "reconcile_stale_runs", lambda: 0)
 
     resp = await client.get("/api/screener/runs/999", headers=user_header)
 
@@ -209,9 +303,9 @@ async def test_promote_watchlist_is_idempotent(client, user_header, monkeypatch)
     )
 
     assert first.status_code == 200
-    assert first.json() == {"added": 2, "skipped": 0}
+    assert first.json() == {"added": 2, "skipped": 0, "failed": []}
     assert second.status_code == 200
-    assert second.json() == {"added": 0, "skipped": 2}
+    assert second.json() == {"added": 0, "skipped": 2, "failed": []}
 
 
 async def test_promote_monitor_skips_existing_code(client, user_header, monkeypatch):
@@ -245,7 +339,7 @@ async def test_promote_monitor_skips_existing_code(client, user_header, monkeypa
     )
 
     assert resp.status_code == 200
-    assert resp.json() == {"added": 1, "skipped": 1}
+    assert resp.json() == {"added": 1, "skipped": 1, "failed": []}
     assert created == [
         ("sz.000001", "K_DAY", 20.0, date.today().isoformat(), 3)
     ]
@@ -270,7 +364,7 @@ async def test_promote_skips_code_without_price(client, user_header, monkeypatch
     )
 
     assert resp.status_code == 200
-    assert resp.json() == {"added": 0, "skipped": 2}
+    assert resp.json() == {"added": 0, "skipped": 2, "failed": []}
     assert created == []
 
 
@@ -290,6 +384,51 @@ async def test_promote_without_pg_returns_503(client, user_header, monkeypatch):
     assert resp.status_code == 503
     assert resp.json()["detail"] == "数据库未配置"
     assert called == []
+
+
+async def test_promote_pg_unreachable_returns_503(client, user_header, monkeypatch):
+    _use_pg(monkeypatch, available=False)
+    called: list = []
+    monkeypatch.setattr(
+        watchlist_store, "add_stock", lambda *args: called.append(args) or True
+    )
+
+    resp = await client.post(
+        "/api/screener/runs/3/promote",
+        json={"target": "watchlist", "folder_id": 1},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库不可用"
+    assert called == []
+
+
+async def test_promote_keeps_batch_going_when_one_code_fails(
+    client, user_header, monkeypatch
+):
+    _use_pg(monkeypatch)
+    _run_ready(monkeypatch)
+
+    def fake_add(folder_id, code):
+        if code == "sh.600000":
+            raise RuntimeError("write failed")
+        return True
+
+    monkeypatch.setattr(watchlist_store, "add_stock", fake_add)
+
+    resp = await client.post(
+        "/api/screener/runs/3/promote",
+        json={"target": "watchlist", "folder_id": 1},
+        headers=user_header,
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "added": 1,
+        "skipped": 0,
+        "failed": ["sh.600000"],
+    }
 
 
 async def test_promote_monitor_is_idempotent(client, user_header, monkeypatch):
@@ -326,9 +465,9 @@ async def test_promote_monitor_is_idempotent(client, user_header, monkeypatch):
     )
 
     assert first.status_code == 200
-    assert first.json() == {"added": 2, "skipped": 0}
+    assert first.json() == {"added": 2, "skipped": 0, "failed": []}
     assert second.status_code == 200
-    assert second.json() == {"added": 0, "skipped": 2}
+    assert second.json() == {"added": 0, "skipped": 2, "failed": []}
     assert len(monitoring) == 2
 
 

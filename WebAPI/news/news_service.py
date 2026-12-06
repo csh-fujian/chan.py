@@ -52,7 +52,11 @@ NEWS_LOOKBACK_DAYS = _env_int("NEWS_LOOKBACK_DAYS", 3)
 
 
 def _upsert(items: list[dict]) -> int:
-    """补 ``content_hash`` 后写入；空列表不触库，返回实际插入条数。"""
+    """补 ``content_hash`` 后写入；空列表不触库，返回实际插入条数。
+
+    写入失败（PG 不可达/写失败）统一转 ``StoreUnavailable``：公告按日循环
+    捕获后记入 ``failed_dates``，搜索/RSS 由各自来源的 try/except 隔离。
+    """
     stamped: list[dict] = []
     for item in items or []:
         if not isinstance(item, dict):
@@ -66,7 +70,10 @@ def _upsert(items: list[dict]) -> int:
         stamped.append(item)
     if not stamped:
         return 0
-    return int(news_store.upsert_items(stamped) or 0)
+    written = int(news_store.upsert_items(stamped) or 0)
+    if written < 0:
+        raise news_store.StoreUnavailable("写入新闻失败")
+    return written
 
 
 def _search_codes(codes: list[str] | None) -> list[str]:
@@ -131,6 +138,7 @@ def refresh(
 
     - ``codes is None``：公告抓取全市场；跳过按代码搜索；RSS 仍执行；
     - ``codes == []``：跳过公告与搜索（不触网），**仍执行全局 RSS**；
+    - 单日抓取或**写入**失败只记 ``failed_dates``，不向调用方抛出；
     - 返回 ``{fetched, inserted, failed_dates}``，失败日期按 ``YYYY-MM-DD``。
     """
     try:

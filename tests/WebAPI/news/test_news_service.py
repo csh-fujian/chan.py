@@ -141,6 +141,43 @@ def test_refresh_upsert_failure_marks_day_failed(monkeypatch):
     assert result["failed_dates"] == [today]
 
 
+def test_refresh_negative_write_signal_marks_day_failed(monkeypatch):
+    """upsert 以 -1 表示写失败时，服务层同样把当日记入 failed_dates（不抛出）。"""
+    today = date.today().isoformat()
+    monkeypatch.setattr(
+        news_service.eastmoney,
+        "fetch_announcements",
+        lambda day, codes=None: [_announcement(day)],
+    )
+    monkeypatch.setattr(
+        news_service.news_store,
+        "upsert_items",
+        lambda items: -1,
+    )
+
+    result = news_service.refresh(None, days=1)
+
+    assert result == {"fetched": 0, "inserted": 0, "failed_dates": [today]}
+
+
+def test_refresh_store_unavailable_does_not_raise(monkeypatch):
+    today = date.today().isoformat()
+    monkeypatch.setattr(
+        news_service.eastmoney,
+        "fetch_announcements",
+        lambda day, codes=None: [_announcement(day)],
+    )
+
+    def unavailable(items):
+        raise news_service.news_store.StoreUnavailable("db down")
+
+    monkeypatch.setattr(news_service.news_store, "upsert_items", unavailable)
+
+    result = news_service.refresh(None, days=1)
+
+    assert result == {"fetched": 0, "inserted": 0, "failed_dates": [today]}
+
+
 def test_refresh_days_is_at_least_one(monkeypatch):
     calls: list[str] = []
 
