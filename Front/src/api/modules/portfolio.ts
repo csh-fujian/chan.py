@@ -79,10 +79,11 @@ export function addCash(
   )
 }
 
-/** CSV 导入：dry_run 只校验；任一行失败则整批不写 */
+/** CSV 导入：dry_run 只校验；任一行失败则整批不写（大批量放宽超时） */
 export function importCsv(accountId: number, body: { csv: string; dry_run?: boolean }) {
   return client.post<unknown, PortfolioImportResult>(
     `/portfolio/accounts/${accountId}/import`,
     body,
+    { timeout: 180000 },
   )
 }

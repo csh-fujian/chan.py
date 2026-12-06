@@ -1413,8 +1413,10 @@ export interface PortfolioPosition {
   /** 浮盈百分比（已是百分数单位，如 10 = 10%） */
   pnl_pct: number | null
   day_change_pct: number | null
-  /** 占总资产百分比（0–100） */
-  weight: number
+  /** 持仓权重：market_value / Σ已定价持仓市值 × 100；无有效价格时为 null */
+  weight: number | null
+  /** 占总资产（含现金）百分比；total_assets 为 0 时可能为 null */
+  asset_weight?: number | null
   price_source: 'quote' | 'close' | null
 }
 

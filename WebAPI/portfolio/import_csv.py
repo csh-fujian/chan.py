@@ -9,6 +9,7 @@
 - 方向 ``buy`` / ``sell``（大小写不敏感）或中文 ``买`` / ``卖``，归一为
   ``buy`` / ``sell``；
 - 代码按全包统一规则归一为 ``sh./sz./bj.`` + 6 位；``fee`` / ``note`` 可省略；
+- 使用标准 ``csv.reader`` 解析，支持引号字段（note 内可含分隔符/换行）；
 - 空行跳过；行号按物理行号（1 起，含表头）报告。
 
 返回 ``{"rows": [...], "errors": [{"line", "message"}]}``：合法的行仍会返回，
@@ -17,6 +18,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import math
 from datetime import datetime
 from typing import Any
@@ -55,9 +58,9 @@ def _date(value: Any) -> str:
     raise ValueError(f"date 非法：{text}（应为 YYYY-MM-DD 或 YYYY/MM/DD）")
 
 
-def _parse_row(raw: str, delimiter: str) -> dict:
+def _parse_cells(cells: list[str]) -> dict:
     """解析一行数据；非法行抛 ``ValueError``（消息直接面向用户）。"""
-    cells = [cell.strip() for cell in raw.split(delimiter)]
+    cells = [cell.strip() for cell in cells]
     if len(cells) < _MIN_COLUMNS:
         raise ValueError(
             f"列数不足（至少 {_MIN_COLUMNS} 列：date,code,side,qty,price）"
@@ -117,13 +120,26 @@ def parse(text: str) -> dict:
 
     header_line = lines[header_index]
     delimiter = "\t" if header_line.count("\t") > header_line.count(",") else ","
-    columns = tuple(cell.strip().lower() for cell in header_line.split(delimiter))
+
+    reader = csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter)
+    header: list[str] | None = None
+    previous_line = 0
+    for cells in reader:
+        previous_line = reader.line_num
+        if any(cell.strip() for cell in cells):
+            header = cells
+            break
+    if header is None:
+        return {"rows": [], "errors": [_error(1, "CSV 内容为空")]}
+
+    header_number = previous_line
+    columns = tuple(cell.strip().lower() for cell in header)
     if columns != HEADER:
         return {
             "rows": [],
             "errors": [
                 _error(
-                    header_index + 1,
+                    header_number,
                     f"表头必须是 {','.join(HEADER)}",
                 )
             ],
@@ -131,14 +147,16 @@ def parse(text: str) -> dict:
 
     rows: list[dict] = []
     errors: list[dict] = []
-    for line_number, raw in enumerate(lines[header_index + 1 :], start=header_index + 2):
-        if not raw.strip():
+    for cells in reader:
+        start_line = previous_line + 1
+        previous_line = reader.line_num
+        if not any(cell.strip() for cell in cells):
             continue
         try:
-            row = _parse_row(raw, delimiter)
+            row = _parse_cells(cells)
         except ValueError as exc:
-            errors.append(_error(line_number, str(exc)))
+            errors.append(_error(start_line, str(exc)))
             continue
-        rows.append({"line": line_number, **row})
+        rows.append({"line": start_line, **row})
 
     return {"rows": rows, "errors": errors}

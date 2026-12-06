@@ -109,17 +109,35 @@ watch(csv, () => {
   result.value = null
 })
 
+function decodeCsv(buffer: ArrayBuffer): string | null {
+  // 先按严格 UTF-8 解码（非法字节立即抛错），失败再回退 GB18030（Excel 常见）。
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(buffer)
+    } catch {
+      return null
+    }
+  }
+}
+
 function onFileChange(uploadFile: { name?: string; raw?: File }) {
   const file = uploadFile?.raw
   if (!file) return
   fileName.value = uploadFile.name || file.name
   const reader = new FileReader()
   reader.onload = () => {
-    csv.value = String(reader.result ?? '')
+    const text = decodeCsv(reader.result as ArrayBuffer)
+    if (text == null) {
+      ElMessage.error('无法识别文件编码（支持 UTF-8 / GB18030）')
+      return
+    }
+    csv.value = text
     result.value = null
   }
   reader.onerror = () => ElMessage.error('读取文件失败')
-  reader.readAsText(file, 'utf-8')
+  reader.readAsArrayBuffer(file)
 }
 
 async function run(dryRun: boolean) {

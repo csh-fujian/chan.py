@@ -90,6 +90,20 @@ def test_parse_defaults_fee_and_note_when_optional_columns_missing():
     assert parsed["rows"][1]["fee"] == pytest.approx(2)
 
 
+def test_parse_supports_quoted_fields_with_commas():
+    text = (
+        HEADER
+        + '2026-01-05,600000,buy,100,10,0,"建仓, 含逗号"\n'
+        + '2026-01-06,600000,sell,50,12,2,"备注 ""引号"""\n'
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["errors"] == []
+    assert parsed["rows"][0]["note"] == "建仓, 含逗号"
+    assert parsed["rows"][1]["note"] == '备注 "引号"'
+
+
 def test_parse_reports_each_invalid_row_with_line_number():
     text = (
         HEADER
@@ -201,6 +215,53 @@ def test_import_is_all_or_nothing_when_any_row_invalid(pg_conn, monkeypatch):
 
 
 @requires_pg
+def test_import_header_only_rejected(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+
+    with pytest.raises(ValueError, match="CSV 无数据行"):
+        service.import_csv_text(account["id"], HEADER)
+
+
+@requires_pg
+def test_import_rejects_more_than_1000_rows(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+
+    csv_text = HEADER + "".join(
+        f"2026-01-05,600000,buy,1,10,0,{index}\n" for index in range(1001)
+    )
+
+    with pytest.raises(ValueError, match="最多导入 1000 行"):
+        service.import_csv_text(account["id"], csv_text)
+
+
+@requires_pg
+def test_import_strict_ledger_failure_raises_unavailable_without_write(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    def unavailable(_account_id: int):
+        raise portfolio_store.StoreUnavailable("读取组合成交失败")
+
+    original = portfolio_store.list_all_trades_strict
+    monkeypatch.setattr(portfolio_store, "list_all_trades_strict", unavailable)
+
+    csv_text = HEADER + "2026-01-06,000001,buy,100,20,0,新行\n"
+
+    with pytest.raises(portfolio_store.StoreUnavailable):
+        service.import_csv_text(account["id"], csv_text)
+
+    monkeypatch.setattr(portfolio_store, "list_all_trades_strict", original)
+    assert [trade["code"] for trade in portfolio_store.list_all_trades(account["id"])] == [
+        "sh.600000"
+    ]
+
+
+@requires_pg
 def test_import_oversell_checks_existing_and_prior_rows(pg_conn, monkeypatch):
     use_pg(monkeypatch, portfolio_store, pg_conn)
     account = _account()
@@ -228,13 +289,13 @@ def test_import_success_inserts_in_order_and_rebuilds_once(pg_conn, monkeypatch)
     _buy(account["id"], "600000", 100, 10, "2026-01-05")
 
     rebuild_calls: list[int] = []
-    original_replace = portfolio_store.replace_positions
+    original_replace = portfolio_store._replace_positions_cur
 
-    def counted_replace(account_id: int, rows: list[dict]) -> int:
+    def counted_replace(cur, account_id: int, rows: list[dict]) -> int:
         rebuild_calls.append(len(rows))
-        return original_replace(account_id, rows)
+        return original_replace(cur, account_id, rows)
 
-    monkeypatch.setattr(portfolio_store, "replace_positions", counted_replace)
+    monkeypatch.setattr(portfolio_store, "_replace_positions_cur", counted_replace)
 
     csv_text = (
         HEADER
@@ -265,21 +326,17 @@ def test_import_success_inserts_in_order_and_rebuilds_once(pg_conn, monkeypatch)
 
 
 @requires_pg
-def test_import_compensates_inserted_rows_on_write_failure(pg_conn, monkeypatch):
+def test_import_rolls_back_bulk_insert_when_position_replace_fails(
+    pg_conn, monkeypatch
+):
     use_pg(monkeypatch, portfolio_store, pg_conn)
     account = _account()
     _buy(account["id"], "600000", 100, 10, "2026-01-05")
 
-    original_add = portfolio_store.add_trade
-    calls = {"count": 0}
+    def failing_replace(cur, account_id: int, rows: list[dict]) -> int:
+        raise RuntimeError("模拟持仓覆盖失败")
 
-    def flaky_add(*args, **kwargs):
-        calls["count"] += 1
-        if calls["count"] == 2:
-            raise RuntimeError("模拟写入失败")
-        return original_add(*args, **kwargs)
-
-    monkeypatch.setattr(portfolio_store, "add_trade", flaky_add)
+    monkeypatch.setattr(portfolio_store, "_replace_positions_cur", failing_replace)
 
     csv_text = (
         HEADER
@@ -290,10 +347,13 @@ def test_import_compensates_inserted_rows_on_write_failure(pg_conn, monkeypatch)
     with pytest.raises(RuntimeError):
         service.import_csv_text(account["id"], csv_text)
 
-    # 第一行已插入也必须补偿删除，账本保持原样。
+    # 成交插入与持仓覆盖同一事务：覆盖失败时整批成交回滚。
     assert [trade["code"] for trade in portfolio_store.list_all_trades(account["id"])] == [
         "sh.600000"
     ]
+    positions = portfolio_store.list_positions(account["id"])
+    assert [row["code"] for row in positions] == ["sh.600000"]
+    assert positions[0]["qty"] == pytest.approx(100)
 
 
 # ---- 接口 ----
@@ -315,6 +375,21 @@ def admin_header():
         "status": "active",
         "perms": ["menu:portfolio", "portfolio:manage"],
         "is_admin": True,
+    }
+    yield {"Authorization": "Bearer test-token"}
+    app.dependency_overrides.pop(auth.get_current_user, None)
+
+
+@pytest.fixture
+def viewer_header():
+    app.dependency_overrides[auth.get_current_user] = lambda: {
+        "id": 2,
+        "username": "viewer",
+        "nickname": "Viewer",
+        "role": "viewer",
+        "status": "active",
+        "perms": [],
+        "is_admin": False,
     }
     yield {"Authorization": "Bearer test-token"}
     app.dependency_overrides.pop(auth.get_current_user, None)
@@ -359,3 +434,152 @@ async def test_import_endpoint_returns_shape_and_respects_dry_run(
     assert payload["imported"] == 1
     assert payload["dry_run"] is False
     assert len(portfolio_store.list_all_trades(account["id"])) == 2
+
+
+@pytest.mark.anyio
+async def test_import_endpoint_requires_manage_permission(api_client, viewer_header):
+    resp = await api_client.post(
+        "/api/portfolio/accounts/1/import",
+        json={"csv": HEADER + "2026-01-06,600000,buy,100,10,0,\n"},
+        headers=viewer_header,
+    )
+
+    assert resp.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_import_endpoint_without_pg_returns_503(
+    api_client, admin_header, monkeypatch
+):
+    monkeypatch.setattr(portfolio_store, "is_available", lambda: False)
+
+    resp = await api_client.post(
+        "/api/portfolio/accounts/1/import",
+        json={"csv": HEADER + "2026-01-06,600000,buy,100,10,0,\n"},
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_validates_body_and_data_rows(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    url = f"/api/portfolio/accounts/{account['id']}/import"
+
+    resp = await api_client.post(url, json={"csv": 123}, headers=admin_header)
+    assert resp.status_code == 422
+    assert "csv" in resp.json()["detail"]
+
+    resp = await api_client.post(url, json={"csv": HEADER}, headers=admin_header)
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "CSV 无数据行"
+
+    resp = await api_client.post(
+        url,
+        json={"csv": HEADER + "".join(
+            f"2026-01-05,600000,buy,1,10,0,{index}\n" for index in range(1001)
+        )},
+        headers=admin_header,
+    )
+    assert resp.status_code == 422
+    assert "1000" in resp.json()["detail"]
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_missing_account_returns_404(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+
+    resp = await api_client.post(
+        "/api/portfolio/accounts/999999/import",
+        json={"csv": HEADER + "2026-01-06,600000,buy,100,10,0,\n"},
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 404
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_all_or_nothing_on_parse_error(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    resp = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={
+            "csv": HEADER
+            + "2026-01-06,000001,buy,100,20,0,合法行\n"
+            + "2026-01-06,600000,buy,0,10,0,非法数量\n"
+        },
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["valid"] == 1
+    assert [error["line"] for error in payload["errors"]] == [3]
+    assert payload["imported"] == 0
+    assert [trade["code"] for trade in portfolio_store.list_all_trades(account["id"])] == [
+        "sh.600000"
+    ]
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_bulk_rolls_back_on_replace_failure(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    _buy(account["id"], "600000", 100, 10, "2026-01-05")
+
+    def failing_replace(cur, account_id: int, rows: list[dict]) -> int:
+        raise RuntimeError("模拟持仓覆盖失败")
+
+    monkeypatch.setattr(portfolio_store, "_replace_positions_cur", failing_replace)
+
+    resp = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={"csv": HEADER + "2026-01-06,000001,buy,100,20,0,新行\n"},
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 500
+    assert [trade["code"] for trade in portfolio_store.list_all_trades(account["id"])] == [
+        "sh.600000"
+    ]
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_endpoint_strict_ledger_failure_returns_503(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+
+    def unavailable(_account_id: int):
+        raise portfolio_store.StoreUnavailable("读取组合成交失败")
+
+    monkeypatch.setattr(portfolio_store, "list_all_trades_strict", unavailable)
+
+    resp = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={"csv": HEADER + "2026-01-06,600000,buy,100,10,0,\n"},
+        headers=admin_header,
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库未配置"

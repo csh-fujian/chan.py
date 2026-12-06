@@ -523,6 +523,73 @@ def add_trade(
         conn.close()
 
 
+def add_trades_bulk(
+    account_id: int,
+    rows: list[dict],
+    positions_builder=None,
+) -> list[dict]:
+    """单事务批量插入成交（可同时重算并覆盖持仓）。
+
+    ``rows`` 为已校验的成交字典（``code/side/qty/price/fee/traded_at/
+    signal_event_id/note``），按传入顺序插入。``positions_builder`` 可选：
+    在本事务内以插入后的成交列表调用，返回值（``positions.rebuild`` 输出）
+    在同一事务内覆盖持仓表。任一插入/重算/覆盖失败整体回滚，不会留下部分
+    成交或「成交已写、持仓未更新」的中间态。PG 不可用抛
+    ``StoreUnavailable``。
+    """
+    if not rows:
+        return []
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("组合存储不可用")
+
+    values = [
+        (
+            int(account_id),
+            str(row.get("code") or ""),
+            str(row.get("side") or "").strip().lower(),
+            float(row.get("qty") or 0),
+            float(row.get("price") or 0),
+            float(row.get("fee") or 0),
+            _date_text(row.get("traded_at")),
+            int(row["signal_event_id"])
+            if row.get("signal_event_id") is not None
+            else None,
+            str(row.get("note") or ""),
+        )
+        for row in rows
+    ]
+
+    try:
+        with conn.cursor() as cur:
+            inserted = execute_values(
+                cur,
+                f"""
+                INSERT INTO portfolio_trade
+                    (account_id, code, side, qty, price, fee, traded_at,
+                     signal_event_id, note)
+                VALUES %s
+                RETURNING {_TRADE_COLS}
+                """,
+                values,
+                fetch=True,
+                page_size=max(1, len(values)),
+            )
+            saved = [_row_to_trade(row) for row in inserted]
+            if positions_builder is not None:
+                rebuilt = positions_builder(saved)
+                _replace_positions_cur(cur, account_id, rebuilt)
+        conn.commit()
+        return saved
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def list_trades(account_id: int, limit: int = 500) -> list[dict]:
     """成交列表（按交易日、id 升序，最多 ``limit`` 条）；PG 不可用返回空列表。"""
     _ensure_tables()
@@ -660,17 +727,15 @@ def delete_trade(trade_id: int) -> bool:
 
 # ---- 持仓（由成交推导，整体覆盖） ----
 
-def replace_positions(account_id: int, rows: list[dict]) -> int:
-    """整体替换账户持仓（同事务先删后插，幂等）；返回写入条数。
+_POSITION_INSERT = """
+    INSERT INTO portfolio_position
+        (account_id, code, qty, avg_cost, realized_pnl)
+    VALUES %s
+"""
 
-    ``rows`` 为 ``positions.rebuild`` 的输出（``code/qty/avg_cost/realized_pnl``）；
-    同一代码重复时保留最后一条。PG 不可用抛 ``StoreUnavailable``。
-    """
-    _ensure_tables()
-    conn = _get_pg_conn()
-    if conn is None:
-        raise StoreUnavailable("组合存储不可用")
 
+def _replace_positions_cur(cur, account_id: int, rows: list[dict]) -> int:
+    """在当前事务内整体替换账户持仓（先删后插）；返回写入条数。"""
     deduped: dict[str, dict] = {}
     for row in rows or []:
         code = str(row.get("code") or "").strip()
@@ -688,24 +753,31 @@ def replace_positions(account_id: int, rows: list[dict]) -> int:
         for code, row in deduped.items()
     ]
 
+    cur.execute(
+        "DELETE FROM portfolio_position WHERE account_id = %s",
+        (int(account_id),),
+    )
+    if values:
+        execute_values(cur, _POSITION_INSERT, values)
+    return len(values)
+
+
+def replace_positions(account_id: int, rows: list[dict]) -> int:
+    """整体替换账户持仓（同事务先删后插，幂等）；返回写入条数。
+
+    ``rows`` 为 ``positions.rebuild`` 的输出（``code/qty/avg_cost/realized_pnl``）；
+    同一代码重复时保留最后一条。PG 不可用抛 ``StoreUnavailable``。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("组合存储不可用")
+
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "DELETE FROM portfolio_position WHERE account_id = %s",
-                (int(account_id),),
-            )
-            if values:
-                execute_values(
-                    cur,
-                    """
-                    INSERT INTO portfolio_position
-                        (account_id, code, qty, avg_cost, realized_pnl)
-                    VALUES %s
-                    """,
-                    values,
-                )
+            written = _replace_positions_cur(cur, account_id, rows)
         conn.commit()
-        return len(values)
+        return written
     except Exception:
         conn.rollback()
         raise

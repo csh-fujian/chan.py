@@ -132,7 +132,7 @@
                   <span v-else class="text-disabled">--</span>
                 </template>
               </el-table-column>
-              <el-table-column label="权重" width="100" align="right">
+              <el-table-column label="持仓权重（占持仓市值）" width="180" align="right">
                 <template #default="{ row }">
                   <span class="num">{{ row.weight != null ? `${row.weight.toFixed(2)}%` : '--' }}</span>
                 </template>
