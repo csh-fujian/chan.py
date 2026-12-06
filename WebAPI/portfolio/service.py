@@ -1,0 +1,406 @@
+"""组合业务服务：成交校验、持仓重算与实时估值。
+
+职责边界：
+- 成交写入前先「模拟」：读取完整账本 + 新成交后跑 :func:`positions.rebuild`，
+  卖出超量在写库前抛 ``ValueError``（路由 422），保证无任何部分写入；
+- 写入成功后重算并整体覆盖持仓表；重算失败时补偿删除刚插入的成交；
+- 估值只读，行情缺失按序回退：实时行情 → DuckDB 最新收盘 → 无价格（跳过市值）。
+
+单位：数量股、价格/金额元；持仓表的 ``avg_cost`` 为移动加权平均（买入含费）。
+时间对外为 ``YYYY-MM-DD``。所有函数为同步阻塞实现，路由统一用
+``asyncio.to_thread`` 调用。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from datetime import date, datetime
+
+from .. import stock_store
+from ..data import get_manager
+from ..news.context import normalize_code
+from . import portfolio_store, positions
+
+log = logging.getLogger("portfolio.service")
+
+_SIDES = ("buy", "sell")
+_QTY_EPS = 1e-9
+_DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d")
+
+
+# ---- 参数校验 ----
+
+def _finite_float(value, field: str, *, positive: bool = False) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} 必须是数字") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{field} 必须是有限数字")
+    if positive and number <= 0:
+        raise ValueError(f"{field} 必须大于 0")
+    return number
+
+
+def _trade_date(value, field: str = "traded_at") -> str:
+    """成交日归一为 ``YYYY-MM-DD``；非法日期抛 ``ValueError``。"""
+    if isinstance(value, (date, datetime)):  # datetime 是 date 子类
+        return value.strftime("%Y-%m-%d")
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError(f"{field} 不能为空")
+    text = text[:10]
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    raise ValueError(f"{field} 非法：{value}")
+
+
+def _validate_trade(payload: dict) -> dict:
+    """校验并归一一条新成交；返回可直接传给 ``portfolio_store.add_trade`` 的字典。"""
+    if not isinstance(payload, dict):
+        raise ValueError("成交参数必须是对象")
+
+    side = str(payload.get("side") or "").strip().lower()
+    if side not in _SIDES:
+        raise ValueError("side 必须是 buy 或 sell")
+
+    code = normalize_code(payload.get("code"))
+    if not code:
+        raise ValueError("code 非法，无法归一为 sh./sz./bj. + 6 位")
+
+    qty = round(_finite_float(payload.get("qty"), "qty", positive=True), 4)
+    price = round(_finite_float(payload.get("price"), "price", positive=True), 4)
+    fee = round(_finite_float(payload.get("fee", 0) or 0, "fee"), 2)
+    if fee < 0:
+        raise ValueError("fee 不能为负")
+
+    signal_event_id = payload.get("signal_event_id")
+    if signal_event_id in (None, ""):
+        signal_event_id = None
+    else:
+        try:
+            signal_event_id = int(signal_event_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("signal_event_id 必须是整数") from exc
+
+    return {
+        "code": code,
+        "side": side,
+        "qty": qty,
+        "price": price,
+        "fee": fee,
+        "traded_at": _trade_date(payload.get("traded_at")),
+        "signal_event_id": signal_event_id,
+        "note": str(payload.get("note") or ""),
+    }
+
+
+def _next_trade_id(trades: list[dict]) -> int:
+    ids = [0]
+    for trade in trades:
+        try:
+            ids.append(int(trade.get("id") or 0))
+        except (TypeError, ValueError):
+            continue
+    return max(ids) + 1
+
+
+# ---- 账户 ----
+
+def list_accounts() -> list[dict]:
+    return portfolio_store.list_accounts()
+
+
+def get_account(account_id: int) -> dict | None:
+    return portfolio_store.get_account(account_id)
+
+
+def create_account(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("账户参数必须是对象")
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("name 不能为空")
+    initial_cash = _finite_float(payload.get("initial_cash", 0) or 0, "initial_cash")
+    return portfolio_store.create_account(
+        name,
+        market=str(payload.get("market") or "cn"),
+        base_currency=str(payload.get("base_currency") or "CNY"),
+        initial_cash=initial_cash,
+    )
+
+
+def update_account(account_id: int, patch: dict) -> dict | None:
+    if not isinstance(patch, dict):
+        raise ValueError("账户参数必须是对象")
+    if "name" in patch and not str(patch.get("name") or "").strip():
+        raise ValueError("name 不能为空")
+    if "initial_cash" in patch:
+        patch = {
+            **patch,
+            "initial_cash": _finite_float(
+                patch.get("initial_cash") or 0, "initial_cash"
+            ),
+        }
+    return portfolio_store.update_account(account_id, patch)
+
+
+def delete_account(account_id: int) -> bool:
+    return portfolio_store.delete_account(account_id)
+
+
+# ---- 现金 ----
+
+def list_cash(account_id: int) -> list[dict]:
+    return portfolio_store.list_cash(account_id)
+
+
+def add_cash(account_id: int, payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("资金参数必须是对象")
+    amount = round(_finite_float(payload.get("amount"), "amount"), 2)
+    return portfolio_store.add_cash(
+        account_id,
+        amount,
+        _trade_date(payload.get("occurred_at"), field="occurred_at"),
+        note=str(payload.get("note") or ""),
+    )
+
+
+# ---- 成交 ----
+
+def list_trades(account_id: int) -> list[dict]:
+    return portfolio_store.list_all_trades(account_id)
+
+
+def add_trade(account_id: int, payload: dict) -> dict:
+    """校验 → 模拟 → 插入 → 重算持仓；卖出超量在插入前 ``ValueError``。"""
+    trade = _validate_trade(payload)
+
+    existing = portfolio_store.list_all_trades(account_id)
+    simulated = [*existing, {**trade, "id": _next_trade_id(existing)}]
+    positions.rebuild(account_id, simulated)  # 超量卖出在此抛 ValueError
+
+    saved = portfolio_store.add_trade(account_id, **trade)
+    try:
+        rebuilt = positions.rebuild(account_id, [*existing, saved])
+        portfolio_store.replace_positions(account_id, rebuilt)
+    except Exception:
+        # 成交已写入但持仓未更新：补偿删除，避免账本与持仓不一致。
+        try:
+            portfolio_store.delete_trade(saved["id"])
+        except Exception:
+            log.exception("补偿删除成交失败: trade_id=%s", saved.get("id"))
+        raise
+    return saved
+
+
+def delete_trade(trade_id: int) -> bool:
+    """删除成交并按剩余账本重算持仓；成交不存在返回 False。"""
+    trade = portfolio_store.get_trade(trade_id)
+    if trade is None:
+        return False
+    deleted = portfolio_store.delete_trade(trade_id)
+    if deleted:
+        rebuild_positions(trade["account_id"])
+    return deleted
+
+
+# ---- 持仓与估值 ----
+
+def rebuild_positions(account_id: int) -> list[dict]:
+    """按完整成交流重算并覆盖持仓表；超量卖出抛 ``ValueError``。"""
+    trades = portfolio_store.list_all_trades(account_id)
+    rows = positions.rebuild(account_id, trades)
+    portfolio_store.replace_positions(account_id, rows)
+    return rows
+
+
+def _price(value) -> float | None:
+    """有效价格（有限且 >0）；无效返回 None。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return round(number, 4)
+
+
+def _pct(value) -> float | None:
+    """涨跌幅（有限数字）；无效返回 None。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return round(number, 2)
+
+
+def _trade_sort_key(trade: dict) -> tuple[str, int]:
+    try:
+        trade_id = int(trade.get("id") or 0)
+    except (TypeError, ValueError):
+        trade_id = 0
+    return (str(trade.get("traded_at") or "")[:10], trade_id)
+
+
+def _lifetime_realized(trades: list[dict]) -> float:
+    """完整账本上的生命周期已实现盈亏（含已清仓代码）。
+
+    与 :func:`positions.rebuild` 同一套移动加权平均规则；单独计算是因为
+    ``rebuild`` 会把清仓代码从结果中删除，无法从中还原历史已实现盈亏。
+    """
+    state: dict[str, dict[str, float]] = {}
+    realized = 0.0
+    for trade in sorted(trades or [], key=_trade_sort_key):
+        code = str(trade.get("code") or "").strip()
+        if not code:
+            continue
+        side = str(trade.get("side") or "").strip().lower()
+        try:
+            qty = round(float(trade.get("qty") or 0), 4)
+            price = round(float(trade.get("price") or 0), 4)
+            fee = round(float(trade.get("fee") or 0), 2)
+        except (TypeError, ValueError):
+            continue
+
+        position = state.setdefault(code, {"qty": 0.0, "avg_cost": 0.0})
+        if side == "buy":
+            total_qty = round(position["qty"] + qty, 4)
+            if total_qty <= _QTY_EPS:
+                continue
+            total_cost = position["avg_cost"] * position["qty"] + price * qty + fee
+            position["qty"] = total_qty
+            position["avg_cost"] = round(total_cost / total_qty, 4)
+        elif side == "sell":
+            realized = round(
+                realized + (price - position["avg_cost"]) * qty - fee, 2
+            )
+            position["qty"] = round(position["qty"] - qty, 4)
+        else:
+            continue
+
+        if position["qty"] <= _QTY_EPS:
+            state.pop(code, None)
+    return realized
+
+
+def valuations(account_id: int) -> dict:
+    """持仓 + 行情 → 每行估值与账户汇总（只读，不写任何表）。
+
+    ``weight`` 为占总资产百分比（0–100）；无有效价格的持仓其
+    ``market_value`` / ``unrealized_pnl`` / ``pnl_pct`` 为 ``None``，不计入市值
+    与浮盈汇总（只记一次 warning），``weight`` 记 0。
+    """
+    positions_rows = portfolio_store.list_positions(account_id)
+    codes = [str(row.get("code") or "") for row in positions_rows]
+    codes = [code for code in codes if code]
+
+    quotes: dict[str, dict] = {}
+    if codes:
+        try:
+            quotes = get_manager().get_quotes(codes) or {}
+        except Exception as exc:  # 行情门面契约本不抛，双保险
+            log.warning("组合估值获取行情失败，按缺失处理: %s", exc)
+            quotes = {}
+
+    missing = [code for code in codes if _price((quotes.get(code) or {}).get("price")) is None]
+    closes: dict[str, dict] = {}
+    if missing:
+        try:
+            closes = stock_store._get_latest_close_from_duckdb(missing) or {}
+        except Exception as exc:
+            log.warning("组合估值读取最新收盘失败，按缺失处理: %s", exc)
+            closes = {}
+
+    rows: list[dict] = []
+    unpriced: list[str] = []
+    for position in positions_rows:
+        code = str(position.get("code") or "")
+        qty = float(position.get("qty") or 0)
+        avg_cost = float(position.get("avg_cost") or 0)
+        quote = quotes.get(code) or {}
+
+        price = _price(quote.get("price"))
+        price_source = "quote" if price is not None else None
+        day_change_pct = _pct(quote.get("change_pct")) if price is not None else None
+        if price is None:
+            price = _price((closes.get(code) or {}).get("close"))
+            if price is not None:
+                price_source = "close"
+        if price is None:
+            unpriced.append(code)
+
+        cost_value = round(qty * avg_cost, 2)
+        if price is None:
+            market_value = None
+            unrealized_pnl = None
+            pnl_pct = None
+        else:
+            market_value = round(qty * price, 2)
+            unrealized_pnl = round(market_value - cost_value, 2)
+            pnl_pct = (
+                round(unrealized_pnl / cost_value * 100, 2)
+                if cost_value
+                else None
+            )
+
+        rows.append(
+            {
+                "code": code,
+                "name": quote.get("name") or code,
+                "qty": round(qty, 4),
+                "avg_cost": round(avg_cost, 4),
+                "price": price,
+                "cost_value": cost_value,
+                "market_value": market_value,
+                "unrealized_pnl": unrealized_pnl,
+                "pnl_pct": pnl_pct,
+                "day_change_pct": day_change_pct,
+                "weight": 0.0,
+                "price_source": price_source,
+            }
+        )
+
+    if unpriced:
+        log.warning(
+            "组合估值缺少行情，按无市值处理: account=%s codes=%s",
+            account_id,
+            unpriced,
+        )
+
+    cash = round(portfolio_store.cash_balance(account_id), 2)
+    market_value = round(
+        sum(row["market_value"] for row in rows if row["market_value"] is not None),
+        2,
+    )
+    total_assets = round(cash + market_value, 2)
+    unrealized = round(
+        sum(row["unrealized_pnl"] for row in rows if row["unrealized_pnl"] is not None),
+        2,
+    )
+    realized_total = _lifetime_realized(portfolio_store.list_all_trades(account_id))
+
+    if total_assets > 0:
+        for row in rows:
+            if row["market_value"] is not None:
+                row["weight"] = round(row["market_value"] / total_assets * 100, 2)
+
+    return {
+        "positions": rows,
+        "summary": {
+            "cash": cash,
+            "market_value": market_value,
+            "total_assets": total_assets,
+            "total_pnl": round(realized_total + unrealized, 2),
+            "realized_pnl_total": realized_total,
+            "unrealized_pnl": unrealized,
+            "position_count": len(rows),
+        },
+    }

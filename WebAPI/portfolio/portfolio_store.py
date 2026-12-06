@@ -550,6 +550,57 @@ def list_trades(account_id: int, limit: int = 500) -> list[dict]:
     return [_row_to_trade(row) for row in rows]
 
 
+def list_all_trades(account_id: int) -> list[dict]:
+    """账户全部成交（按交易日、id 升序，不截断）；PG 不可用返回空列表。
+
+    持仓重算与生命周期盈亏必须基于完整账本，不能使用 ``list_trades`` 的
+    默认 500 条上限（长账本会被静默截断）。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_TRADE_COLS}
+                  FROM portfolio_trade
+                 WHERE account_id = %s
+                 ORDER BY traded_at, id
+                """,
+                (int(account_id),),
+            )
+            rows = cur.fetchall()
+    except Exception as e:
+        log.warning("读取组合成交失败: %s", e)
+        return []
+    finally:
+        conn.close()
+    return [_row_to_trade(row) for row in rows]
+
+
+def get_trade(trade_id: int) -> dict | None:
+    """单笔成交；不存在或 PG 不可用返回 None。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_TRADE_COLS} FROM portfolio_trade WHERE id = %s",
+                (int(trade_id),),
+            )
+            row = cur.fetchone()
+    except Exception as e:
+        log.warning("读取组合成交失败: %s", e)
+        return None
+    finally:
+        conn.close()
+    return _row_to_trade(row) if row else None
+
+
 def delete_trade(trade_id: int) -> bool:
     """删除成交；PG 不可用抛 ``StoreUnavailable``。"""
     _ensure_tables()

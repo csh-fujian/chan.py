@@ -1,0 +1,165 @@
+# -*- coding: utf-8 -*-
+"""组合（持仓账本）路由。
+
+权限：读 ``menu:portfolio``，写 ``portfolio:manage``。
+
+- 账户：``GET/POST /accounts``、``PUT/DELETE /accounts/{id}``
+- 成交：``GET/POST /accounts/{id}/trades``、``DELETE /trades/{id}``
+- 持仓：``GET /accounts/{id}/positions`` → ``{positions, summary}``
+- 现金：``GET/POST /accounts/{id}/cash``
+
+无 PG：读接口返回空集合，写接口 503 ``{"detail": "数据库未配置"}``（
+``portfolio_store.is_available()`` 探针）。错误映射：``ValueError`` → 422、
+唯一键冲突 → 409、CHECK 约束 → 400。所有 store/行情调用经
+``asyncio.to_thread``，不阻塞事件循环。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import psycopg2
+from fastapi import APIRouter, Depends, HTTPException
+
+from ..auth import require_perm
+from ..portfolio import portfolio_store, service
+
+router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
+log = logging.getLogger("portfolio.router")
+
+_READ = require_perm("menu:portfolio")
+_WRITE = require_perm("portfolio:manage")
+
+_NO_PG = "数据库未配置"
+
+
+def _map_error(exc: Exception) -> HTTPException:
+    """业务/数据库异常 → HTTP 状态（422 / 409 / 400 / 503）。"""
+    if isinstance(exc, portfolio_store.StoreUnavailable):
+        return HTTPException(status_code=503, detail=_NO_PG)
+    if isinstance(exc, psycopg2.errors.UniqueViolation):
+        return HTTPException(status_code=409, detail="名称已存在")
+    if isinstance(exc, psycopg2.errors.CheckViolation):
+        return HTTPException(status_code=400, detail="数据校验失败")
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=422, detail=str(exc) or "参数非法")
+    return HTTPException(status_code=500, detail="组合服务内部错误")
+
+
+async def _call(fn, *args, **kwargs):
+    """在线程池执行阻塞实现并统一映射异常。"""
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - 统一在边界映射
+        mapped = _map_error(exc)
+        if mapped.status_code >= 500:
+            log.exception("组合接口内部错误: %s", fn.__name__)
+        raise mapped from exc
+
+
+async def _require_available() -> None:
+    """写接口前置：PG 不可用直接 503（不进入业务写入）。"""
+    available = await asyncio.to_thread(portfolio_store.is_available)
+    if not available:
+        raise HTTPException(status_code=503, detail=_NO_PG)
+
+
+async def _require_account(account_id: int) -> dict:
+    account = await _call(service.get_account, account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="账户不存在")
+    return account
+
+
+async def _account_visible(account_id: int) -> bool:
+    """读接口的账户存在性：不存在但 PG 也不可用时按「读空」处理（不 404）。"""
+    account = await _call(service.get_account, account_id)
+    if account is not None:
+        return True
+    if not await asyncio.to_thread(portfolio_store.is_available):
+        return False
+    raise HTTPException(status_code=404, detail="账户不存在")
+
+
+# ---- 账户 ----
+
+@router.get("/accounts")
+async def list_accounts(user: dict = Depends(_READ)):
+    return await _call(service.list_accounts)
+
+
+@router.post("/accounts")
+async def create_account(body: dict, user: dict = Depends(_WRITE)):
+    await _require_available()
+    return await _call(service.create_account, body)
+
+
+@router.put("/accounts/{account_id}")
+async def update_account(
+    account_id: int, body: dict, user: dict = Depends(_WRITE)
+):
+    await _require_available()
+    account = await _call(service.update_account, account_id, body)
+    if account is None:
+        raise HTTPException(status_code=404, detail="账户不存在")
+    return account
+
+
+@router.delete("/accounts/{account_id}")
+async def delete_account(account_id: int, user: dict = Depends(_WRITE)):
+    await _require_available()
+    deleted = await _call(service.delete_account, account_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="账户不存在")
+    return {"success": True}
+
+
+# ---- 成交 ----
+
+@router.get("/accounts/{account_id}/trades")
+async def list_trades(account_id: int, user: dict = Depends(_READ)):
+    if not await _account_visible(account_id):
+        return []
+    return await _call(service.list_trades, account_id)
+
+
+@router.post("/accounts/{account_id}/trades")
+async def create_trade(account_id: int, body: dict, user: dict = Depends(_WRITE)):
+    await _require_available()
+    await _require_account(account_id)
+    return await _call(service.add_trade, account_id, body)
+
+
+@router.delete("/trades/{trade_id}")
+async def delete_trade(trade_id: int, user: dict = Depends(_WRITE)):
+    await _require_available()
+    deleted = await _call(service.delete_trade, trade_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="成交不存在")
+    return {"success": True}
+
+
+# ---- 持仓 ----
+
+@router.get("/accounts/{account_id}/positions")
+async def get_positions(account_id: int, user: dict = Depends(_READ)):
+    # 有 PG 但账户不存在时 _account_visible 抛 404；无 PG 时返回零汇总。
+    await _account_visible(account_id)
+    return await _call(service.valuations, account_id)
+
+
+# ---- 现金 ----
+
+@router.get("/accounts/{account_id}/cash")
+async def list_cash(account_id: int, user: dict = Depends(_READ)):
+    if not await _account_visible(account_id):
+        return []
+    return await _call(service.list_cash, account_id)
+
+
+@router.post("/accounts/{account_id}/cash")
+async def add_cash(account_id: int, body: dict, user: dict = Depends(_WRITE)):
+    await _require_available()
+    await _require_account(account_id)
+    return await _call(service.add_cash, account_id, body)

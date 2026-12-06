@@ -25,6 +25,7 @@ from .routers import (
     notify,
     pattern,
     performance,
+    portfolio,
     qa,
     screener,
     signals,
@@ -392,6 +393,7 @@ app.include_router(monitor.router)
 app.include_router(news.router)
 app.include_router(strategy.router)
 app.include_router(performance.router)
+app.include_router(portfolio.router)
 app.include_router(screener.router)
 app.include_router(signals.router)
 app.include_router(alerts.router)
