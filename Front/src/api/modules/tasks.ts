@@ -35,6 +35,7 @@ export function cancelTask(id: number) {
 export function openTaskStream(
   onEvent: (run: TaskRun) => void,
   onError?: (detail: string) => void,
+  onOpen?: () => void,
 ): () => void {
   const auth = useAuthStore()
   const base = import.meta.env.VITE_API_BASE || '/api'
@@ -64,6 +65,7 @@ export function openTaskStream(
         fail('响应无内容流')
         return
       }
+      if (!closed) onOpen?.()
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
