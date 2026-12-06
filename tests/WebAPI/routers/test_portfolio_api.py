@@ -39,6 +39,7 @@ async def test_write_requires_manage_permission(client, login):
 
 
 async def test_write_without_pg_returns_503(client, login, monkeypatch):
+    monkeypatch.setattr(portfolio_store, "PG_DSN", "")
     monkeypatch.setattr(portfolio_store, "is_available", lambda: False)
     header = login(is_admin=True)
 
@@ -48,6 +49,23 @@ async def test_write_without_pg_returns_503(client, login, monkeypatch):
 
     assert resp.status_code == 503
     assert resp.json()["detail"] == "数据库未配置"
+
+
+async def test_write_with_configured_unreachable_pg_returns_503(
+    client, login, monkeypatch
+):
+    monkeypatch.setattr(
+        portfolio_store, "PG_DSN", "postgresql://configured/db"
+    )
+    monkeypatch.setattr(portfolio_store, "is_available", lambda: False)
+    header = login(is_admin=True)
+
+    resp = await client.post(
+        "/api/portfolio/accounts", json={"name": "不可达"}, headers=header
+    )
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "数据库不可达"
 
 
 async def test_reads_without_pg_return_empty(client, login, monkeypatch):

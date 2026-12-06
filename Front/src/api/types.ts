@@ -1345,3 +1345,110 @@ export interface ChanSyncStatus {
   /** 任务启动后配置又变了 → 结果不代表当前口径 */
   stale: boolean
 }
+
+// ---------------------------------------------------------------------------
+// 组合（portfolio）
+// ---------------------------------------------------------------------------
+
+/** 组合账户 */
+export interface PortfolioAccount {
+  id: number
+  name: string
+  market: string
+  base_currency: string
+  initial_cash: number
+  /** 创建时间（毫秒 epoch） */
+  created_at: number | null
+}
+
+export type PortfolioSide = 'buy' | 'sell'
+
+/** 成交流水 */
+export interface PortfolioTrade {
+  id: number
+  account_id: number
+  code: string
+  side: PortfolioSide
+  qty: number
+  price: number
+  fee: number
+  /** 成交日 YYYY-MM-DD */
+  traded_at: string
+  signal_event_id: number | null
+  note: string
+  created_at: number | null
+}
+
+/** 新增成交请求体 */
+export interface PortfolioTradeInput {
+  code: string
+  side: PortfolioSide
+  qty: number
+  price: number
+  fee?: number
+  traded_at: string
+  note?: string
+}
+
+/** 资金流水（正入负出） */
+export interface PortfolioCashEntry {
+  id: number
+  account_id: number
+  amount: number
+  occurred_at: string
+  note: string
+  created_at: number | null
+}
+
+/** 持仓估值行（无有效价格时 price/market_value/unrealized_pnl/pnl_pct 为 null） */
+export interface PortfolioPosition {
+  code: string
+  name: string
+  qty: number
+  avg_cost: number
+  price: number | null
+  cost_value: number
+  market_value: number | null
+  unrealized_pnl: number | null
+  /** 浮盈百分比（已是百分数单位，如 10 = 10%） */
+  pnl_pct: number | null
+  day_change_pct: number | null
+  /** 持仓权重：market_value / Σ已定价持仓市值 × 100；无有效价格时为 null */
+  weight: number | null
+  /** 占总资产（含现金）百分比；total_assets 为 0 时可能为 null */
+  asset_weight?: number | null
+  price_source: 'quote' | 'close' | null
+}
+
+/** 账户汇总（金额元；百分比已是百分数单位） */
+export interface PortfolioSummary {
+  cash: number
+  market_value: number
+  total_assets: number
+  total_pnl: number
+  realized_pnl_total: number
+  unrealized_pnl: number
+  position_count: number
+}
+
+/** `GET /api/portfolio/accounts/{id}/positions` 响应 */
+export interface PortfolioValuation {
+  positions: PortfolioPosition[]
+  summary: PortfolioSummary
+}
+
+/** CSV 导入错误（line 为物理行号，含表头） */
+export interface PortfolioImportError {
+  line: number
+  message: string
+}
+
+/** `POST /api/portfolio/accounts/{id}/import` 响应 */
+export interface PortfolioImportResult {
+  /** 通过校验的行数 */
+  valid: number
+  errors: PortfolioImportError[]
+  /** 实际写入行数（dry_run 或任一行失败时为 0） */
+  imported: number
+  dry_run: boolean
+}

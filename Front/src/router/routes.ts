@@ -60,6 +60,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: '绩效', perm: 'menu:performance', navKey: 'performance' },
       },
       {
+        path: 'portfolio',
+        name: 'portfolio',
+        component: () => import('@/views/portfolio/PortfolioView.vue'),
+        meta: { title: '持仓', perm: 'menu:portfolio', navKey: 'portfolio' },
+      },
+      {
         path: 'screener',
         name: 'screener',
         component: () => import('@/views/screener/ScreenerView.vue'),

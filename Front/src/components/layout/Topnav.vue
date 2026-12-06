@@ -74,6 +74,7 @@ const allMenus: MenuItem[] = [
   { key: 'strategy', label: '策略信号', to: '/strategy' },
   { key: 'monitor', label: '监控', to: '/monitor' },
   { key: 'performance', label: '绩效', to: '/performance' },
+  { key: 'portfolio', label: '持仓', to: '/portfolio' },
   { key: 'screener', label: '选股', to: '/screener' },
   { key: 'signals', label: '信号中心', to: '/signals' },
   { key: 'data', label: '数据中心', to: '/data' },

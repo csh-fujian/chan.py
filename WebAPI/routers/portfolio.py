@@ -5,6 +5,7 @@
 
 - 账户：``GET/POST /accounts``、``PUT/DELETE /accounts/{id}``
 - 成交：``GET/POST /accounts/{id}/trades``、``DELETE /trades/{id}``
+- 导入：``POST /accounts/{id}/import`` → ``{valid, errors, imported, dry_run}``
 - 持仓：``GET /accounts/{id}/positions`` → ``{positions, summary}``
 - 现金：``GET/POST /accounts/{id}/cash``
 
@@ -32,12 +33,18 @@ _READ = require_perm("menu:portfolio")
 _WRITE = require_perm("portfolio:manage")
 
 _NO_PG = "数据库未配置"
+_DB_UNREACHABLE = "数据库不可达"
+
+
+def _unavailable_detail() -> str:
+    """503 细节：空 DSN 是未配置，已配置 DSN 但连接/读取失败是不可达。"""
+    return _NO_PG if not portfolio_store.PG_DSN else _DB_UNREACHABLE
 
 
 def _map_error(exc: Exception) -> HTTPException:
     """业务/数据库异常 → HTTP 状态（422 / 409 / 400 / 503）。"""
     if isinstance(exc, portfolio_store.StoreUnavailable):
-        return HTTPException(status_code=503, detail=_NO_PG)
+        return HTTPException(status_code=503, detail=_unavailable_detail())
     if isinstance(exc, psycopg2.errors.UniqueViolation):
         return HTTPException(status_code=409, detail="名称已存在")
     if isinstance(exc, psycopg2.errors.CheckViolation):
@@ -62,7 +69,7 @@ async def _require_available() -> None:
     """写接口前置：PG 不可用直接 503（不进入业务写入）。"""
     available = await asyncio.to_thread(portfolio_store.is_available)
     if not available:
-        raise HTTPException(status_code=503, detail=_NO_PG)
+        raise HTTPException(status_code=503, detail=_unavailable_detail())
 
 
 async def _require_account(account_id: int) -> dict:
@@ -147,6 +154,21 @@ async def delete_trade(trade_id: int, user: dict = Depends(_WRITE)):
     if not deleted:
         raise HTTPException(status_code=404, detail="成交不存在")
     return {"success": True}
+
+
+# ---- 导入 ----
+
+@router.post("/accounts/{account_id}/import")
+async def import_trades(account_id: int, body: dict, user: dict = Depends(_WRITE)):
+    """CSV 批量导入：先整批校验（含顺序超卖模拟），任一行失败则一行不写。"""
+    await _require_available()
+    await _require_account(account_id)
+    csv_text = body.get("csv")
+    if not isinstance(csv_text, str):
+        raise HTTPException(status_code=422, detail="csv 必须是文本")
+    return await _call(
+        service.import_csv_text, account_id, csv_text, bool(body.get("dry_run"))
+    )
 
 
 # ---- 持仓 ----
