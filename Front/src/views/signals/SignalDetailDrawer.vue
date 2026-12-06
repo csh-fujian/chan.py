@@ -123,6 +123,33 @@
             </template>
           </el-table-column>
         </el-table>
+
+        <!-- 近期公告与新闻（详情接口附带 news；旧后端缺省时显示空态，不影响抽屉） -->
+        <div class="section-title">近期公告与新闻</div>
+        <div class="signal-card news-card">
+          <div v-if="newsItems.length" class="news-list">
+            <div v-for="item in newsItems" :key="item.id" class="news-item">
+              <a
+                v-if="item.url"
+                class="news-item__title"
+                :href="item.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="item.title"
+              >
+                {{ item.title || '—' }}
+              </a>
+              <span v-else class="news-item__title">{{ item.title || '—' }}</span>
+              <div class="news-item__meta">
+                <span class="num">{{ fmtNewsDate(item.published_at) }}</span>
+                <span v-if="item.source" class="dim">{{ item.source }}</span>
+                <span v-if="item.code" class="mono dim">{{ item.code }}</span>
+              </div>
+              <p v-if="item.summary" class="news-item__summary">{{ item.summary }}</p>
+            </div>
+          </div>
+          <div v-else class="empty-line">暂无相关公告或新闻</div>
+        </div>
       </template>
       <EmptyState v-else-if="!loading" description="信号不存在或已删除" />
     </div>
@@ -177,6 +204,9 @@ const payloadEntries = computed<[string, unknown][]>(() =>
 const outcomes = computed(() =>
   [...(detail.value?.outcomes || [])].sort((a, b) => a.horizon - b.horizon),
 )
+
+/** 详情附带的新闻；旧后端无 news 字段时为空数组（抽屉照常展示） */
+const newsItems = computed(() => detail.value?.news || [])
 
 async function loadDetail(id: number) {
   const seq = ++loadSeq
@@ -387,6 +417,14 @@ function fmtDateTime(ts: number | null): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
+
+/** 新闻发布时间只展示日期（ms → 本地 YYYY-MM-DD） */
+function fmtNewsDate(ts: number | null): string {
+  if (ts == null) return '—'
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
 </script>
 
 <style scoped>
@@ -468,5 +506,55 @@ function fmtDateTime(ts: number | null): string {
 .empty-line {
   color: var(--text-disabled);
   font-size: 12px;
+}
+
+/* 近期公告与新闻 */
+.news-card {
+  margin-top: 0;
+  gap: var(--sp-md);
+}
+.news-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-md);
+}
+.news-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: var(--sp-sm);
+  border-bottom: 1px dashed var(--border-base);
+}
+.news-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.news-item__title {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  text-decoration: none;
+  word-break: break-word;
+}
+a.news-item__title:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+.news-item__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.news-item__summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 </style>

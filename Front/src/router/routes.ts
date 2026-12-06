@@ -72,6 +72,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: '信号中心', perm: 'menu:signals', navKey: 'signals' },
       },
       {
+        path: 'data',
+        name: 'data',
+        component: () => import('@/views/data/DataCenterView.vue'),
+        meta: { title: '数据中心', perm: 'menu:data', navKey: 'data' },
+      },
+      {
         path: 'alerts',
         name: 'alerts',
         component: () => import('@/views/alerts/AlertsView.vue'),
