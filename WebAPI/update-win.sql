@@ -707,3 +707,50 @@ CREATE INDEX IF NOT EXISTS idx_news_item_code_published
 
 CREATE INDEX IF NOT EXISTS idx_news_item_published
     ON news_item (published_at DESC);
+
+-- 2026-12-06 Phase 3 Task 1：组合账户 / 现金 / 成交 / 持仓。
+-- 持仓 portfolio_position 由成交流水推导（移动加权平均），replace_positions
+-- 同事务先删后插；账户删除级联清理现金/成交/持仓。时间对外统一为毫秒 epoch。
+-- 实际建表由 portfolio_store._ensure_tables 惰性 DDL 完成，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS portfolio_account (
+    id            SERIAL PRIMARY KEY,
+    name          VARCHAR UNIQUE NOT NULL,
+    market        VARCHAR DEFAULT 'cn',
+    base_currency VARCHAR DEFAULT 'CNY',
+    initial_cash  DOUBLE PRECISION DEFAULT 0,
+    created_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_cash (
+    id          SERIAL PRIMARY KEY,
+    account_id  INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    amount      DOUBLE PRECISION NOT NULL,
+    occurred_at DATE NOT NULL,
+    note        TEXT DEFAULT '',
+    created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_trade (
+    id              SERIAL PRIMARY KEY,
+    account_id      INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    code            VARCHAR NOT NULL,
+    side            VARCHAR NOT NULL CHECK (side IN ('buy', 'sell')),
+    qty             DOUBLE PRECISION NOT NULL,
+    price           DOUBLE PRECISION NOT NULL,
+    fee             DOUBLE PRECISION DEFAULT 0,
+    traded_at       DATE NOT NULL,
+    signal_event_id INT,
+    note            TEXT DEFAULT '',
+    created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_position (
+    id           SERIAL PRIMARY KEY,
+    account_id   INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    code         VARCHAR NOT NULL,
+    qty          DOUBLE PRECISION NOT NULL,
+    avg_cost     DOUBLE PRECISION NOT NULL,
+    realized_pnl DOUBLE PRECISION DEFAULT 0,
+    updated_at   TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (account_id, code)
+);
