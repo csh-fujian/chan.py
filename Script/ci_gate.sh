@@ -18,7 +18,7 @@ echo "[1/3] 编译检查: compileall"
 
 echo "[2/3] 静态检查: ruff"
 RUFF_TARGETS=()
-for dir in WebAPI/data WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/screening WebAPI/news WebAPI/portfolio WebAPI/routers tests; do
+for dir in WebAPI/data WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/screening WebAPI/news WebAPI/portfolio WebAPI/review WebAPI/routers tests; do
     if [ -d "$dir" ]; then
         RUFF_TARGETS+=("$dir")
     fi

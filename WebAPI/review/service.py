@@ -1,0 +1,420 @@
+"""每日大盘复盘生成：模板优先、LLM 可选、存储与推送（Phase 3 Task 5）。
+
+流程（``generate``）：
+
+1. 采集数据：指数（名称包含匹配五大指数）、市场广度、涨停池（封单资金前
+   10）、板块排行（涨幅前 5 / 后 5）、全局新闻前 10；
+2. 组装 ``payload``，先渲染纯文本模板 ``markdown``（不含 HTML）；
+3. ``REVIEW_LLM_ENABLED`` 且 ``use_llm is not False`` 时调用 LLM 追加摘要；
+   LLM 未配置/失败/预算不足一律保留模板并 ``llm_used=False``；
+4. ``upsert_review`` + ``upsert_sentiment`` 落库；
+5. 推送 ``review.daily``（正文截断 2000 字符），推送失败只降级 ``pushed``。
+
+复盘仅解释数据，不回写结构/信号/形态；数据源门面契约是不抛异常，这里仍逐项
+兜底，避免空数据导致整条日终链路失败。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import date, datetime
+
+from .. import llm_client
+from ..data import get_manager
+from ..llm_prompts import build_review_prompt
+from ..news import news_store
+from ..news.context import format_day
+from ..notify import notifier
+from . import review_store
+
+log = logging.getLogger("review.service")
+
+# REVIEW_LLM_ENABLED=0 全局关闭复盘 LLM 摘要（模板与推送保持不变）。
+REVIEW_LLM_ENABLED = os.environ.get("REVIEW_LLM_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "off",
+    "no",
+)
+REVIEW_LLM_TIMEOUT_SECONDS = float(
+    os.environ.get("REVIEW_LLM_TIMEOUT_SECONDS", "60")
+)
+
+# 指数按此顺序做名称包含匹配；缺失的指数直接省略。
+INDEX_KEYWORDS = ("上证", "深证成指", "创业板", "科创50", "沪深300")
+LIMIT_POOL_SIZE = 10
+SECTOR_LIMIT = 20
+SECTOR_SIDE_SIZE = 5
+NEWS_LIMIT = 10
+PUSH_BODY_LIMIT = 2000
+
+
+# ---------------------------------------------------------------- 采集
+
+
+def _num(value) -> float | None:
+    """容错转 float；``None``/非法/NaN/inf 统一返回 ``None``。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _safe(fn, default, label: str):
+    """门面调用兜底：异常只记日志并返回默认值。"""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001 - 复盘不得因单一数据源失败而中断
+        log.warning("%s获取失败（按空处理）: %s", label, e)
+        return default
+
+
+def _pick_indices(rows) -> list[dict]:
+    """按 ``INDEX_KEYWORDS`` 顺序做名称包含匹配，每个关键字取首个命中。"""
+    valid = [row for row in (rows or []) if isinstance(row, dict)]
+    picked: list[dict] = []
+    used: set[int] = set()
+    for keyword in INDEX_KEYWORDS:
+        for index, row in enumerate(valid):
+            if index in used:
+                continue
+            name = str(row.get("name") or "").strip()
+            if keyword in name:
+                picked.append(
+                    {
+                        "name": name,
+                        "price": _num(row.get("price")),
+                        "change_pct": _num(row.get("change_pct")),
+                    }
+                )
+                used.add(index)
+                break
+    return picked
+
+
+def _pick_limit_pool(rows) -> list[dict]:
+    """涨停池前 10：存在封板资金时按金额倒序，否则保留原始顺序。"""
+    valid = [row for row in (rows or []) if isinstance(row, dict)]
+    has_seal = any(_num(row.get("seal_amount")) is not None for row in valid)
+    if has_seal:
+        valid = sorted(
+            valid,
+            key=lambda row: (
+                _num(row.get("seal_amount")) is None,
+                -(_num(row.get("seal_amount")) or 0.0),
+            ),
+        )
+    return [
+        {
+            "code": str(row.get("code") or ""),
+            "name": str(row.get("name") or ""),
+            "price": _num(row.get("price")),
+            "change_pct": _num(row.get("change_pct")),
+            "seal_amount": _num(row.get("seal_amount")),
+            "streak": _num(row.get("streak")),
+            "industry": str(row.get("industry") or ""),
+        }
+        for row in valid[:LIMIT_POOL_SIZE]
+    ]
+
+
+def _sector_row(row: dict) -> dict:
+    return {
+        "code": str(row.get("code") or ""),
+        "name": str(row.get("name") or ""),
+        "change_pct": _num(row.get("change_pct")),
+        "leader": str(row.get("leader") or ""),
+    }
+
+
+def _pick_sectors(rows) -> dict:
+    """板块涨幅前 5 / 后 5（忽略无涨跌幅的行）。"""
+    valid = [
+        row
+        for row in (rows or [])
+        if isinstance(row, dict) and _num(row.get("change_pct")) is not None
+    ]
+    ordered = sorted(
+        valid, key=lambda row: _num(row.get("change_pct")) or 0.0, reverse=True
+    )
+    bottom = sorted(valid, key=lambda row: _num(row.get("change_pct")) or 0.0)
+    return {
+        "top": [_sector_row(row) for row in ordered[:SECTOR_SIDE_SIZE]],
+        "bottom": [_sector_row(row) for row in bottom[:SECTOR_SIDE_SIZE]],
+    }
+
+
+def _pick_news(rows) -> list[dict]:
+    """全局新闻前 10（标题/来源/发布时间/链接）。"""
+    picked: list[dict] = []
+    for row in (rows or [])[:NEWS_LIMIT]:
+        if not isinstance(row, dict):
+            continue
+        picked.append(
+            {
+                "title": str(row.get("title") or ""),
+                "source": str(row.get("source") or ""),
+                "published_at": row.get("published_at"),
+                "url": str(row.get("url") or ""),
+            }
+        )
+    return picked
+
+
+# ---------------------------------------------------------------- 渲染
+
+
+def _fmt(value, digits: int = 2) -> str:
+    number = _num(value)
+    return "—" if number is None else f"{number:.{digits}f}"
+
+
+def _fmt_pct(value) -> str:
+    number = _num(value)
+    if number is None:
+        return "—"
+    sign = "+" if number > 0 else ""
+    return f"{sign}{number:.2f}%"
+
+
+def _fmt_yi(value) -> str:
+    number = _num(value)
+    return "—" if number is None else f"{number / 1e8:.2f} 亿"
+
+
+def _fmt_ratio(value) -> str:
+    number = _num(value)
+    return "—" if number is None else f"{number * 100:.2f}%"
+
+
+def _index_lines(indices: list[dict]) -> list[str]:
+    if not indices:
+        return ["（暂无数据）"]
+    return [
+        f"- {row['name'] or '未命名指数'} {_fmt(row['price'])}"
+        f"（{_fmt_pct(row['change_pct'])}）"
+        for row in indices
+    ]
+
+
+def _breadth_lines(breadth: dict) -> list[str]:
+    if not breadth:
+        return ["（暂无数据）"]
+    return [
+        "- 上涨 %s / 下跌 %s / 平盘 %s（上涨占比 %s）"
+        % (
+            breadth.get("up", 0),
+            breadth.get("down", 0),
+            breadth.get("flat", 0),
+            _fmt_ratio(breadth.get("up_ratio")),
+        ),
+        "- 涨停 %s / 跌停 %s，中位涨幅 %s，成交额 %s"
+        % (
+            breadth.get("limit_up", 0),
+            breadth.get("limit_down", 0),
+            _fmt_pct(breadth.get("median_change_pct")),
+            _fmt_yi(breadth.get("total_amount")),
+        ),
+    ]
+
+
+def _limit_lines(rows: list[dict]) -> list[str]:
+    if not rows:
+        return ["（暂无数据）"]
+    lines: list[str] = []
+    for row in rows:
+        label = " ".join(part for part in (row["code"], row["name"]) if part)
+        streak = _num(row["streak"])
+        streak_text = f" {int(streak)}连板" if streak else ""
+        lines.append(
+            f"- {label or '—'} {_fmt_pct(row['change_pct'])}"
+            f" 封单 {_fmt_yi(row['seal_amount'])}{streak_text}"
+        )
+    return lines
+
+
+def _sector_lines(rows: list[dict]) -> list[str]:
+    if not rows:
+        return ["（暂无数据）"]
+    lines: list[str] = []
+    for row in rows:
+        leader = f"（领涨 {row['leader']}）" if row["leader"] else ""
+        lines.append(
+            f"- {row['name'] or '—'} {_fmt_pct(row['change_pct'])}{leader}"
+        )
+    return lines
+
+
+def _news_lines(news: list[dict]) -> list[str]:
+    if not news:
+        return ["（暂无数据）"]
+    lines: list[str] = []
+    for item in news:
+        day = format_day(item.get("published_at"))
+        source = f"（{item['source']}）" if item.get("source") else ""
+        prefix = f"{day} " if day else ""
+        lines.append(f"- {prefix}{item['title'] or '—'}{source}")
+    return lines
+
+
+def render_markdown(payload: dict) -> str:
+    """把 payload 渲染为纯文本 markdown（不拼接任何 HTML）。"""
+    day = payload.get("trade_date") or ""
+    lines = [
+        f"# {day} 大盘复盘",
+        "",
+        "## 指数",
+        *_index_lines(payload.get("indices") or []),
+        "",
+        "## 市场广度",
+        *_breadth_lines(payload.get("breadth") or {}),
+        "",
+        "## 涨停池",
+        *_limit_lines(payload.get("limit_pool") or []),
+        "",
+        "## 板块涨幅前 5",
+        *_sector_lines((payload.get("sectors") or {}).get("top") or []),
+        "",
+        "## 板块跌幅前 5",
+        *_sector_lines((payload.get("sectors") or {}).get("bottom") or []),
+        "",
+        "## 新闻",
+        *_news_lines(payload.get("news") or []),
+    ]
+    # 数据源里的名称/标题也按纯文本处理，避免任何尖括号被当成 HTML。
+    return _plain_text("\n".join(lines)).rstrip() + "\n"
+
+
+def _plain_text(value) -> str:
+    """LLM 输出按纯文本处理：去控制字符并把尖括号换成全角，避免 HTML。"""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(
+        ch for ch in text if ch in ("\n", "\t") or ord(ch) >= 32
+    )
+    return text.replace("<", "＜").replace(">", "＞").strip()
+
+
+# ---------------------------------------------------------------- LLM / 推送
+
+
+def _llm_summary(payload: dict) -> str:
+    """调用 LLM 生成摘要；任何失败返回空串（调用方保留模板）。"""
+    system, prompt = build_review_prompt(payload)
+    try:
+        text = llm_client.complete(
+            system, prompt, timeout=REVIEW_LLM_TIMEOUT_SECONDS
+        )
+    except Exception as e:  # noqa: BLE001 - LLM 是可选增强，失败降级
+        log.warning("复盘 LLM 摘要失败（保留模板）: %s", e)
+        return ""
+    return _plain_text(text)
+
+
+def _push(day: str, market: str, markdown: str) -> bool:
+    """推送 ``review.daily``；失败只记日志并返回 False。"""
+    try:
+        records = notifier.notify(
+            notifier.Message(
+                event_type="review.daily",
+                title=f"{day} 大盘复盘",
+                body=markdown[:PUSH_BODY_LIMIT],
+                context={"trade_date": day, "market": market},
+            )
+        )
+    except Exception as e:  # noqa: BLE001 - 推送失败不影响复盘返回
+        log.warning("复盘推送失败（忽略）: %s", e)
+        return False
+    return bool(records)
+
+
+# ---------------------------------------------------------------- 主流程
+
+
+def _normalize_date(value) -> str:
+    """交易日归一为 ``YYYY-MM-DD``；空值取今天，非法格式抛 ``ValueError``。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return date.today().isoformat()
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip().replace("/", "-")
+    if len(text) == 8 and text.isdigit():
+        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date().isoformat()
+    except ValueError as e:
+        raise ValueError(f"日期格式非法: {value}") from e
+
+
+def generate(trade_date=None, market: str = "cn", use_llm=None) -> dict:
+    """生成某交易日复盘（模板优先 + 可选 LLM 摘要），落库并推送。
+
+    返回 ``{trade_date, market, markdown, llm_used, pushed}``；推送失败只让
+    ``pushed=False``，不影响其余结果。PG 写入失败会向上抛出（写接口 503）。
+    """
+    day = _normalize_date(trade_date)
+    market = str(market or "cn").strip() or "cn"
+    manager = get_manager()
+
+    indices = _pick_indices(_safe(manager.get_index_quotes, [], "指数行情"))
+    breadth = _safe(manager.get_breadth, {}, "市场广度")
+    if not isinstance(breadth, dict):
+        breadth = {}
+    limit_pool = _pick_limit_pool(
+        _safe(lambda: manager.get_limit_pool(day), [], "涨停池")
+    )
+    sectors = _pick_sectors(
+        _safe(
+            lambda: manager.get_sector_ranking(limit=SECTOR_LIMIT),
+            [],
+            "板块排行",
+        )
+    )
+    news = _pick_news(
+        _safe(lambda: news_store.list_news(limit=NEWS_LIMIT), [], "新闻")
+    )
+
+    payload = {
+        "trade_date": day,
+        "market": market,
+        "indices": indices,
+        "breadth": breadth,
+        "limit_pool": limit_pool,
+        "sectors": sectors,
+        "news": news,
+    }
+    markdown = render_markdown(payload)
+
+    llm_used = False
+    if REVIEW_LLM_ENABLED and use_llm is not False:
+        summary = _llm_summary(payload)
+        if summary:
+            markdown = f"{markdown.rstrip()}\n\n## 大模型解读\n{summary}\n"
+            llm_used = True
+
+    review_store.upsert_review(day, market, payload, markdown, llm_used)
+    review_store.upsert_sentiment(day, market, breadth)
+
+    pushed = _push(day, market, markdown)
+    return {
+        "trade_date": day,
+        "market": market,
+        "markdown": markdown,
+        "llm_used": llm_used,
+        "pushed": pushed,
+    }
+
+
+__all__ = [
+    "INDEX_KEYWORDS",
+    "REVIEW_LLM_ENABLED",
+    "generate",
+    "render_markdown",
+]

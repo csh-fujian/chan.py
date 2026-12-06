@@ -336,7 +336,7 @@ def test_post_chain_continues_after_one_failure(monkeypatch):
 
     eod.run_post_chain("2026-12-05")
 
-    assert calls == ["signal_sync", "outcome_eval", "alert_eod"]
+    assert calls == ["signal_sync", "outcome_eval", "alert_eod", "market_review"]
     assert len(notes) == 1
     msg = notes[0]
     assert msg.event_type == "task.failed"
@@ -359,7 +359,7 @@ def test_post_chain_notifies_each_failure(monkeypatch):
 
     eod.run_post_chain("2026-12-05")
 
-    assert calls == ["signal_sync", "outcome_eval", "alert_eod"]
+    assert calls == ["signal_sync", "outcome_eval", "alert_eod", "market_review"]
     assert [m.context["kind"] for m in notes] == calls
 
 
