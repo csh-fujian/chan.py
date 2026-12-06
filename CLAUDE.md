@@ -500,3 +500,47 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `LLM_PRICE_OUTPUT_PER_1K` | `0` | 输出 token 单价（每千 token）；`0` 表示不计成本 |
 | `LLM_STREAM_INCLUDE_USAGE` | `1` | 流式请求是否带 `stream_options.include_usage`；`0` 关闭（无 usage 时按 4 字符≈1 token 估算计量） |
 | `REVIEW_LLM_ENABLED` | `1` | 复盘 LLM 摘要总开关；`0` 时只出模板、不调用 LLM |
+
+## Phase 4 验收记录（2026-12-06）
+
+验收对象：worktree `feat/phase4-markets-ops` @ `45ee7f8`（合并 T4 后）；PG 为 `postgresql://…@127.0.0.1:5432/chan`，DuckDB 为 worktree 内 `Data/kl_store.duckdb`（49 个代码）。**不启动 uvicorn、不启动 lifespan 与任何后台调度**；所有接口以进程内 `httpx.ASGITransport` + 覆盖 `auth.get_current_user` 为 admin 调用，未走真实登录/JWT。任务中心 SSE 用**原生 ASGI 协议**读取（`httpx` 的 ASGI 传输会缓冲无限流，不能在进程内验收 SSE）。手动灌数把调度器替换为「只挂起不消费」，任务停在 `queued` 后取消，**不触发真实拉数**。
+
+**样本口径（用户要求）**：不做全市场。行情 3 个代码（`sz.000001,hk.00700,us.MSFT`），手动灌数 2 个代码（`sz.000001,sh.600000`）。以下结论只代表该样本。
+
+| 检查项 | 命令 / 请求 | 实际结果 |
+|--------|-------------|----------|
+| 全量门禁 | `TEST_PG_DSN=… bash Script/ci_gate.sh` | 通过：compileall 无错误；ruff `All checks passed!`；pytest `870 passed in 289.61s`（0 skipped，PG 用例全部执行） |
+| 前端构建 | `cd Front && npm run build` | 成功：`✓ built in 19.42s`；仅既有 chunk >500 kB 警告 |
+| 混合市场行情 | `GET /api/data/quotes?codes=sz.000001,hk.00700,us.MSFT` | 200；`provider=tencent`，仅返回 `sz.000001`（价格 12.19）。港股/美股上游当前返回 `RemoteDisconnected`，提供者按 P4-R1 忽略失败、只回 A 股（fail-safe），未观察到港美 `currency` |
+| 港美关闭 | `HK_US_QUOTE_ENABLED=0`，分别请求 `hk.00700` 与混合 3 代码 | `hk only → {}`；混合 → 仅 `sz.000001`。关闭时完全不调用港美提供者 |
+| 未知代码 | `POST /api/data/ingest {"codes":["sz.999999"]}` | 422 `{"detail":"存在不在 DuckDB K_DAY/QFQ 中的代码","unknown":["sz.999999"]}`，未创建任务 |
+| 手动灌数提交 | `POST /api/data/ingest {"codes":["sz.000001","sh.600000"]}` | 200 `{"task_run_id":6}`；`GET /api/tasks?kind=kl_ingest` 可见 `id=6,status=queued,params.codes=[…]` |
+| 重复灌数 | 再次 `POST /api/data/ingest` | 409 `已有灌数任务在排队或运行，请稍后再试` |
+| 任务 SSE | 原生 ASGI `GET /api/tasks/stream`，读 3 帧 | `status=ok`，`event: task` 6 帧（连接先推最近 50 条），无心跳；读取后主动断开 |
+| 取消任务 | `POST /api/tasks/6/cancel` → 复查 | 200 `{"success":true}`；`task_run.id=6` 状态 `cancelled` |
+| 系统诊断 | `GET /api/system/doctor` | 200；分段 `pg/duckdb/data_sources/notify/tasks` 均 `ok=true`；`llm` 段为 `{configured:false,…}`（无 LLM 配置，未联网探测）、`features` 段为开关字典 |
+| 僵尸任务自愈 | 验收前 `task_store.mark_stale_running_failed()`（模拟进程重启） | 标记 1 条遗留 `running`（上次验收被强杀的灌数）为 `failed`，随后手动灌数恢复可用 |
+
+补充事实与关注点：
+- 上一次验收进程直接 `submit` 后调度器立即消费（`submit` 会惰性启动调度器），2 个代码的真实灌数在受限网络下超过 240 秒未完成，进程被强杀后 `task_run` 留下 `running`。生产进程下次启动会由 `task_manager.start()` → `mark_stale_running_failed()` 自动清理；本次验收按同一语义手工触发并验证。
+- 真实灌数执行（`kl_ingest` 子进程拉数并写 DuckDB）**未验收**：验收只验证到「提交 → 台账可见 → 重复 409 → 取消」；本地网络对港美与部分外网接口不通，实际拉数耗时不可控。
+- 港美日线灌数与缠论结构计算按 P4-R2 **不在本期范围**；本期只交付报价基础（`/api/data/quotes` 支持 `hk./us.` 代码）与市场分流。
+
+**待手工验收（以下未作“通过”结论）：**
+1. 真实港美行情：需在可访问 AkShare 上游的环境复核 `hk.00700` / `us.MSFT` 的 `currency`、价格与 `provider`。
+2. 真实手动灌数：在可联网环境执行一次 `POST /api/data/ingest` 并等待任务 `succeeded`，核对 DuckDB 目标代码日线被更新。
+3. 前端 UI 点击穿透：任务中心（列表/筛选/取消/SSE 重连）、系统诊断面板、数据中心手动灌数按钮的真实登录与交互。
+4. 真实登录/JWT 鉴权链路：本次用依赖覆盖模拟 admin；`menu:data` / `manage` 的 403 由测试覆盖，未走真实令牌。
+
+### Phase 4 环境变量（补充）
+
+| 变量 | 默认 | 作用 |
+|------|------|------|
+| `HK_US_QUOTE_ENABLED` | `1` | 港股/美股报价开关；`0` 时只处理 A 股（P4-R1：上游失败也只回 A 股，不重试） |
+| `DATA_BREADTH_CACHE_SECONDS` | `60` | 市场广度缓存 TTL（秒） |
+
+### Phase 4 已知限制
+
+- 港美日线灌数 + 缠论结构计算未实现（P4-R2）；`kl_ingest` 仍只服务 DuckDB 既有 A 股代码。
+- AkShare 港美快照调用本身无超时（上游断开时快速失败；若上游挂起，请求会一直等待提供者返回）。提供者失败会被熔断与「忽略失败」兜底，但没有请求级硬超时——属既有实现残留。
+- 4 位港股代码（如 `00700` 不带 `hk.` 前缀）会按 A 股规则归一，可能误判；请使用 `hk.00700` 形式。
