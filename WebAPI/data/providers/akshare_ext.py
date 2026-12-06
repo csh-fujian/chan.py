@@ -89,7 +89,9 @@ def _yyyymmdd(value) -> str:
         return value.strftime("%Y%m%d")
     text = str(value).strip().replace("-", "")
     if len(text) != 8 or not text.isdigit():
-        raise ProviderError(f"invalid date: {value}")
+        raise ProviderError(
+            f"invalid date: {value}", counts_for_breaker=False
+        )
     return text
 
 

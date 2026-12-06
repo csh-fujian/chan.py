@@ -128,8 +128,11 @@ def test_network_error_raises_provider_error(monkeypatch):
 def test_unparseable_body_raises_provider_error(monkeypatch):
     _serve(monkeypatch, 'v_sz000001="only~two";')
 
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as excinfo:
         tencent.TencentProvider().get_quotes(["sz.000001"])
+
+    # 结构完整但没有有效行情：记录失败但不算熔断失败。
+    assert excinfo.value.counts_for_breaker is False
 
 
 def test_empty_numeric_fields_are_none_not_zero(monkeypatch):

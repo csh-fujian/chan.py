@@ -73,6 +73,24 @@ class QuoteProvider:
         return self.rows
 
 
+class EmptyProvider:
+    name = "empty"
+
+    def __init__(self):
+        self.calls = 0
+
+    def get_quotes(self, codes):
+        self.calls += 1
+        return {}
+
+
+class InterruptProvider:
+    name = "alpha"
+
+    def get_quotes(self, codes):
+        raise KeyboardInterrupt("simulated escape")
+
+
 @pytest.fixture(autouse=True)
 def _clean_state():
     manager.clear_cache()
@@ -219,3 +237,75 @@ def test_quotes_order_prefers_tencent(pg_conn, monkeypatch):
     assert out["sz.000001"]["provider"] == "tencent"
     assert tencent.calls == 1
     assert akshare.calls == 0
+
+
+def test_empty_results_are_recorded_without_arming_breaker(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, health_store, pg_conn)
+    _configure(monkeypatch, failures=2, seconds=30)
+    provider = EmptyProvider()
+    mgr = manager.DataSourceManager([provider])
+
+    for _ in range(3):
+        assert mgr.get_quotes(["sz.000001"]) == {}
+
+    row = health_store.get_health("empty", "quotes")
+    assert row["consecutive_failures"] >= 1
+    assert row["last_error"] == "empty result"
+    assert row["breaker_open_until"] is None
+
+    # 第四请求仍然触达提供者：没有因「无行情」被熔断跳过。
+    assert mgr.get_quotes(["sz.000001"]) == {}
+    assert provider.calls == 4
+
+
+def test_non_breaker_provider_error_does_not_arm_breaker(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, health_store, pg_conn)
+    _configure(monkeypatch, failures=1, seconds=30)
+
+    class NoQuoteProvider:
+        name = "noquote"
+
+        def __init__(self):
+            self.calls = 0
+
+        def get_quotes(self, codes):
+            self.calls += 1
+            raise ProviderError("no quote", counts_for_breaker=False)
+
+    provider = NoQuoteProvider()
+    mgr = manager.DataSourceManager([provider])
+
+    for _ in range(3):
+        assert mgr.get_quotes(["sz.000001"]) == {}
+
+    row = health_store.get_health("noquote", "quotes")
+    assert row["consecutive_failures"] >= 1
+    assert row["breaker_open_until"] is None
+    assert provider.calls == 3
+
+
+def test_probe_slot_released_when_non_exception_escapes(
+    pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, health_store, pg_conn)
+    _configure(monkeypatch, failures=1, seconds=30)
+    clock = _clock(monkeypatch)
+    health_store.record_failure(
+        "alpha",
+        "quotes",
+        "boom",
+        0,
+        breaker_failures=1,
+        breaker_until_ms=int(BASE * 1000),
+    )
+    clock["t"] = BASE + 1.0  # 冷却已过，允许探测
+    mgr = manager.DataSourceManager([InterruptProvider()])
+
+    with pytest.raises(KeyboardInterrupt):
+        mgr.get_quotes(["sz.000001"])
+
+    assert ("alpha", "quotes") not in manager._PROBE_INFLIGHT

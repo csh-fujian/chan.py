@@ -117,16 +117,26 @@ class DataSourceManager:
         return False
 
     def _record_failure(
-        self, provider: str, api_name: str, error, latency_ms: int
+        self,
+        provider: str,
+        api_name: str,
+        error,
+        latency_ms: int,
+        *,
+        counts_for_breaker: bool = True,
     ) -> None:
-        health_store.record_failure(
-            provider,
-            api_name,
-            error,
-            latency_ms,
-            breaker_failures=DATA_BREAKER_FAILURES,
-            breaker_until_ms=_breaker_until_ms(),
-        )
+        """记录一次失败；仅数据源故障才携带熔断阈值。"""
+        if counts_for_breaker:
+            health_store.record_failure(
+                provider,
+                api_name,
+                error,
+                latency_ms,
+                breaker_failures=DATA_BREAKER_FAILURES,
+                breaker_until_ms=_breaker_until_ms(),
+            )
+            return
+        health_store.record_failure(provider, api_name, error, latency_ms)
 
     def _ordered(self, api_name: str) -> list:
         order = _API_ORDER.get(api_name, ())
@@ -141,46 +151,61 @@ class DataSourceManager:
     def _attempts(self, api_name: str, call):
         """逐个尝试提供者，产出 ``(name, result)``；健康与熔断在此统一处理。
 
-        探测位在写完健康记录后才释放：避免「探测成功但健康尚未落库」的窗口里
-        其他线程再次进入。
+        探测位在 ``finally`` 释放：即使 ``KeyboardInterrupt`` 等非 ``Exception``
+        路径逃逸也不会永久占位；正常路径在写完健康记录后才释放，避免「探测
+        成功但健康尚未落库」的窗口里其他线程再次进入。
         """
         for provider in self._ordered(api_name):
             name = _provider_name(provider)
             if self._is_open(name, api_name):
                 continue
 
-            started = time.monotonic()
             try:
-                result = call(provider)
-            except ProviderError as e:
-                if str(e) == "unsupported":
-                    # 能力不支持：不记成功/失败，也不熔断。
-                    _release_probe(name, api_name)
+                started = time.monotonic()
+                try:
+                    result = call(provider)
+                except ProviderError as e:
+                    if str(e) == "unsupported":
+                        # 能力不支持：不记成功/失败，也不熔断。
+                        continue
+                    self._record_failure(
+                        name,
+                        api_name,
+                        e,
+                        _latency_ms(started),
+                        counts_for_breaker=getattr(
+                            e, "counts_for_breaker", True
+                        ),
+                    )
+                    log.warning(
+                        "%s %s 失败，尝试下一个源: %s", name, api_name, e
+                    )
                     continue
-                self._record_failure(
-                    name, api_name, e, _latency_ms(started)
-                )
-                _release_probe(name, api_name)
-                log.warning("%s %s 失败，尝试下一个源: %s", name, api_name, e)
-                continue
-            except Exception as e:  # noqa: BLE001 - 单个源失败继续回退
-                self._record_failure(
-                    name, api_name, e, _latency_ms(started)
-                )
-                _release_probe(name, api_name)
-                log.warning("%s %s 失败，尝试下一个源: %s", name, api_name, e)
-                continue
+                except Exception as e:  # noqa: BLE001 - 单个源失败继续回退
+                    self._record_failure(
+                        name, api_name, e, _latency_ms(started)
+                    )
+                    log.warning(
+                        "%s %s 失败，尝试下一个源: %s", name, api_name, e
+                    )
+                    continue
 
-            latency = _latency_ms(started)
-            if result:
-                health_store.record_success(name, api_name, latency)
+                latency = _latency_ms(started)
+                if result:
+                    health_store.record_success(name, api_name, latency)
+                    _release_probe(name, api_name)
+                    yield name, result
+                    return
+                # 无行情/无数据是正常结果：记录可观测性，但不计入熔断。
+                self._record_failure(
+                    name,
+                    api_name,
+                    "empty result",
+                    latency,
+                    counts_for_breaker=False,
+                )
+            finally:
                 _release_probe(name, api_name)
-                yield name, result
-                return
-            self._record_failure(
-                name, api_name, "empty result", latency
-            )
-            _release_probe(name, api_name)
 
     # ---- 行情 ----
 

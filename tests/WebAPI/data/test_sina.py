@@ -162,8 +162,10 @@ def test_network_error_raises_provider_error(monkeypatch):
 def test_unparseable_body_raises_provider_error(monkeypatch):
     _serve(monkeypatch, lambda symbol: 'var hq_str_sz000001="only,two";')
 
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as excinfo:
         sina.SinaProvider().get_quotes(["sz.000001"])
+
+    assert excinfo.value.counts_for_breaker is False
 
 
 def test_120_codes_split_into_two_requests_and_merged(monkeypatch):

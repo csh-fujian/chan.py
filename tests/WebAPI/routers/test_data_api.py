@@ -112,10 +112,25 @@ async def test_reset_breaker_requires_pg(client, user_header, monkeypatch):
     assert resp.status_code == 503
 
 
+async def test_reset_breaker_pg_unreachable_returns_503(
+    client, user_header, monkeypatch
+):
+    monkeypatch.setattr(data_router, "PG_DSN", "postgresql://unused")
+    monkeypatch.setattr(data_router.health_store, "is_available", lambda: False)
+
+    resp = await client.post(
+        "/api/data/sources/tencent/quotes/reset-breaker",
+        headers=user_header,
+    )
+
+    assert resp.status_code == 503
+
+
 async def test_reset_breaker_success_and_missing(
     client, user_header, monkeypatch
 ):
     monkeypatch.setattr(data_router, "PG_DSN", "postgresql://unused")
+    monkeypatch.setattr(data_router.health_store, "is_available", lambda: True)
     captured: dict = {}
 
     class FakeManager:
@@ -140,3 +155,41 @@ async def test_reset_breaker_success_and_missing(
         headers=user_header,
     )
     assert missing.status_code == 404
+
+
+async def test_quotes_rejects_more_than_200_codes(
+    client, user_header, monkeypatch
+):
+    class FakeManager:
+        def get_quotes(self, codes):
+            raise AssertionError("超过上限不应调用管理器")
+
+    monkeypatch.setattr(
+        data_router.manager, "get_manager", lambda: FakeManager()
+    )
+    codes = ",".join(f"sz.{index:06d}" for index in range(1, 202))
+
+    resp = await client.get(f"/api/data/quotes?codes={codes}", headers=user_header)
+
+    assert resp.status_code == 422
+
+
+async def test_quotes_accepts_exactly_200_codes(
+    client, user_header, monkeypatch
+):
+    seen: list[int] = []
+
+    class FakeManager:
+        def get_quotes(self, codes):
+            seen.append(len(codes))
+            return {}
+
+    monkeypatch.setattr(
+        data_router.manager, "get_manager", lambda: FakeManager()
+    )
+    codes = ",".join(f"sz.{index:06d}" for index in range(1, 201))
+
+    resp = await client.get(f"/api/data/quotes?codes={codes}", headers=user_header)
+
+    assert resp.status_code == 200
+    assert seen == [200]

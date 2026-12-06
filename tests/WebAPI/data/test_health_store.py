@@ -91,6 +91,7 @@ def test_list_health_sorted_and_reset_breaker(pg_conn, monkeypatch):
     reset = health_store.get_health("sina", "quotes")
     assert reset["breaker_open_until"] is None
     assert reset["consecutive_failures"] == 0
+    assert reset["last_error"] is None
 
     assert health_store.reset_breaker("missing", "quotes") is False
 

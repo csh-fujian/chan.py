@@ -308,7 +308,7 @@ def get_health(provider: str, api_name: str) -> dict | None:
 
 
 def reset_breaker(provider: str, api_name: str) -> bool:
-    """手动恢复：清零连续失败并关闭熔断；行不存在返回 ``False``。"""
+    """手动恢复：清零连续失败、关闭熔断并清空错误文本；行不存在返回 ``False``。"""
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -317,7 +317,8 @@ def reset_breaker(provider: str, api_name: str) -> bool:
         with conn.cursor() as cur:
             cur.execute(
                 "UPDATE data_source_health "
-                "SET consecutive_failures = 0, breaker_open_until = NULL "
+                "SET consecutive_failures = 0, breaker_open_until = NULL, "
+                "last_error = NULL "
                 "WHERE provider = %s AND api_name = %s",
                 (str(provider), str(api_name)),
             )
@@ -335,9 +336,31 @@ def reset_breaker(provider: str, api_name: str) -> bool:
         conn.close()
 
 
+def is_available() -> bool:
+    """探测 PG 与健康表是否可用（重置接口区分 503 与 404 用）。
+
+    与其它函数同口径静默：PG 未配置、不可达或表不可读均返回 ``False``。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM data_source_health LIMIT 1")
+            cur.fetchone()
+        return True
+    except Exception as e:  # noqa: BLE001 - 降级口径
+        log.warning("探测数据源健康表失败: %s", e)
+        return False
+    finally:
+        conn.close()
+
+
 __all__ = [
     "ensure_tables",
     "get_health",
+    "is_available",
     "list_health",
     "record_failure",
     "record_success",

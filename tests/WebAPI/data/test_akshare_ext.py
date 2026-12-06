@@ -247,3 +247,11 @@ def test_get_limit_pool_wraps_error(monkeypatch):
 
     with pytest.raises(ProviderError):
         akshare_ext.AkshareProvider().get_limit_pool()
+
+
+def test_invalid_limit_pool_date_is_non_breaker_error():
+    # 调用方输入校验失败：记录失败但不计入熔断。
+    with pytest.raises(ProviderError) as excinfo:
+        akshare_ext.AkshareProvider().get_limit_pool("2026-13")
+
+    assert excinfo.value.counts_for_breaker is False

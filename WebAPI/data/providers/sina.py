@@ -89,7 +89,10 @@ class SinaProvider(Provider):
                 if quote is not None:
                     parsed[match.group(1).lower()] = quote
         if not parsed:
-            raise ProviderError("sina response has no valid quote")
+            raise ProviderError(
+                "sina response has no valid quote",
+                counts_for_breaker=False,
+            )
 
         as_of = int(time.time() * 1000)
         out: dict[str, dict] = {}
