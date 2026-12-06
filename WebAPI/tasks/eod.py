@@ -166,6 +166,31 @@ def _build_ingest_config(codes: list[str], db_path: str) -> dict:
     }
 
 
+def build_ingest_config(codes: list[str] | None = None) -> str:
+    """写灌数临时配置并返回路径；调用方负责删除。
+
+    ``codes`` 为空（None/[]）时沿用 DuckDB 现有 ``K_DAY/QFQ`` 全量代码；
+    非空时只写这些代码。限频/会话键与例配置同一口径。
+    """
+    if not codes:
+        listed = _list_daily_codes()
+        codes = [] if isinstance(listed, dict) else listed
+
+    config = _build_ingest_config(list(codes or []), _db_path())
+    fd, path = tempfile.mkstemp(prefix="kl_ingest_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False)
+    except Exception:
+        # 写盘失败不留空临时文件
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def _ingest_env() -> dict[str, str]:
     """子进程环境：继承当前环境，并把仓库根放进 PYTHONPATH（已存在则不重复）。
 
@@ -226,23 +251,43 @@ def _run_ingest_script(config_path: str) -> dict:
     return result
 
 
-def run_kl_ingest(run_id: int) -> dict:
-    """灌当日日线；未配置 KL_INGEST_CONFIG 时用 DuckDB 代码表生成临时配置。"""
+def _codes_from_task_params(run_id: int) -> list[str] | None:
+    """从 task_run.params 读 ``codes``（手动灌数）；无/异常时返回 None。"""
+    if not run_id:
+        return None
+    try:
+        run = task_store.get_run(run_id)
+    except Exception:
+        log.exception("读取灌数任务参数失败: id=%s", run_id)
+        return None
+    params = (run or {}).get("params") or {}
+    codes = params.get("codes")
+    if isinstance(codes, (list, tuple)):
+        return [str(code) for code in codes if str(code or "").strip()]
+    return None
+
+
+def run_kl_ingest(run_id: int, codes: list[str] | None = None) -> dict:
+    """灌当日日线；``codes`` 为空时用 DuckDB 代码表，否则只灌指定代码。
+
+    手动灌数由路由提交 ``params={"codes": [...]}``，任务函数在此读取；
+    显式传入 ``codes``（如测试）优先。
+    """
     if KL_INGEST_CONFIG:
         return _run_ingest_script(KL_INGEST_CONFIG)
 
-    codes = _list_daily_codes()
-    if isinstance(codes, dict):
-        return codes
+    if codes is None:
+        codes = _codes_from_task_params(run_id)
+    if not codes:
+        codes = _list_daily_codes()
+        if isinstance(codes, dict):
+            return codes
     if not codes:
         return {"skipped": "无可灌数标的"}
 
-    config = _build_ingest_config(codes, _db_path())
-    fd, path = tempfile.mkstemp(prefix="kl_ingest_", suffix=".json")
+    path = build_ingest_config(codes)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False)
-        log.info("自动灌数：%d 个标的，临时配置 %s", len(codes), path)
+        log.info("灌数：%d 个标的，临时配置 %s", len(codes), path)
         return _run_ingest_script(path)
     finally:
         try:
