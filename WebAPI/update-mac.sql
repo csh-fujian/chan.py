@@ -330,3 +330,41 @@ CREATE TABLE IF NOT EXISTS data_source_health (
     last_error            TEXT,
     PRIMARY KEY (provider, api_name)
 );
+
+-- 2026-12-06 Phase 2 Task 3：选股运行与结果明细。
+-- screening_run 一次运行一行；screening_item 以 (run_id, code) 唯一，
+-- replace_items 同事务先删后插。时间对外统一为毫秒 epoch。
+CREATE TABLE IF NOT EXISTS screening_run (
+    id            SERIAL PRIMARY KEY,
+    strategy_key  VARCHAR NOT NULL,
+    params        JSONB NOT NULL DEFAULT '{}',
+    universe      VARCHAR NOT NULL DEFAULT 'computed',
+    as_of         DATE NOT NULL,
+    status        VARCHAR NOT NULL DEFAULT 'queued',
+    task_run_id   INT,
+    item_count    INT NOT NULL DEFAULT 0,
+    error         TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at   TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_screening_run_created
+    ON screening_run (created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS screening_item (
+    id              BIGSERIAL PRIMARY KEY,
+    run_id          INT NOT NULL
+                    REFERENCES screening_run(id) ON DELETE CASCADE,
+    code            VARCHAR NOT NULL,
+    name            VARCHAR NOT NULL DEFAULT '',
+    industries      JSONB NOT NULL DEFAULT '[]',
+    price           DOUBLE PRECISION,
+    change_pct      DOUBLE PRECISION,
+    score           DOUBLE PRECISION,
+    reasons         JSONB NOT NULL DEFAULT '[]',
+    signal_event_id INT,
+    UNIQUE (run_id, code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_screening_item_score
+    ON screening_item (run_id, score DESC);
