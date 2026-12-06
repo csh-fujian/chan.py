@@ -74,6 +74,7 @@ export async function getQuotes(codes: string[]): Promise<QuoteMap> {
         change_pct: quote.change_pct ?? null,
         provider: quote.provider ?? provider,
         as_of: quote.as_of ?? null,
+        ...(quote.currency ? { currency: quote.currency } : {}),
       }
     }
     return out

@@ -874,6 +874,8 @@ export interface Quote {
   change_pct: number | null
   /** 命中数据的提供者 */
   provider: string | null
+  /** 报价币种：CNY / HKD / USD（缺失时省略） */
+  currency?: string
   /** 快照时间（ms 时间戳） */
   as_of: number | null
 }
