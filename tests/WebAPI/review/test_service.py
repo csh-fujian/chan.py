@@ -11,6 +11,8 @@ import pytest
 from WebAPI.notify import Message
 from WebAPI.review import service
 
+TODAY = date.today().isoformat()
+
 # ---------------------------------------------------------------- 替身
 
 
@@ -207,7 +209,7 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
         lambda *a, **k: pytest.fail("use_llm=False 不应调用 LLM"),
     )
 
-    result = service.generate("2026-12-05", use_llm=False)
+    result = service.generate(TODAY, use_llm=False)
 
     assert set(result) == {
         "trade_date",
@@ -217,14 +219,14 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
         "pushed",
         "attempted",
     }
-    assert result["trade_date"] == "2026-12-05"
+    assert result["trade_date"] == TODAY
     assert result["market"] == "cn"
     assert result["llm_used"] is False
     assert result["pushed"] is True
     assert result["attempted"] == 1
 
     payload = env.stored["payload"]
-    assert payload["trade_date"] == "2026-12-05"
+    assert payload["trade_date"] == TODAY
     assert payload["market"] == "cn"
 
     # 指数按名称包含匹配、保留顺序，未列出的（中证500）剔除。
@@ -262,23 +264,23 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
     assert env.news_calls == [{"limit": 10}]
 
     # 数据源调用契约：涨停池用交易日、板块取 20。
-    assert ("limit_pool", "2026-12-05") in env.manager.calls
+    assert ("limit_pool", TODAY) in env.manager.calls
     assert ("sectors", 20) in env.manager.calls
 
     # 存储：复盘 + 情绪快照。
-    assert env.stored["trade_date"] == "2026-12-05"
+    assert env.stored["trade_date"] == TODAY
     assert env.stored["market"] == "cn"
     assert env.stored["llm_used"] is False
     assert env.stored["markdown"] == result["markdown"]
     assert env.sentiment == {
-        "trade_date": "2026-12-05",
+        "trade_date": TODAY,
         "market": "cn",
         "breadth": BREADTH_CLEAN,
     }
 
     # 模板正文：各区块齐全、纯文本（无 HTML 标签）。
     markdown = result["markdown"]
-    for token in ("2026-12-05", "指数", "上证指数", "市场广度", "涨停池", "板块", "新闻"):
+    for token in (TODAY, "指数", "上证指数", "市场广度", "涨停池", "板块", "新闻"):
         assert token in markdown
     assert "<" not in markdown and ">" not in markdown
 
@@ -286,7 +288,7 @@ def test_generate_without_llm_builds_template_stores_and_pushes(
     assert len(sent) == 1
     message = sent[0]
     assert message.event_type == "review.daily"
-    assert "2026-12-05" in message.title
+    assert TODAY in message.title
     assert message.body == markdown[:2000]
 
 
@@ -300,7 +302,7 @@ def test_generate_disabled_llm_skips_call(env, fake_notifier, monkeypatch):
         lambda *a, **k: pytest.fail("全局关闭时不应调用 LLM"),
     )
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     assert result["llm_used"] is False
     assert "大模型解读" not in result["markdown"]
@@ -315,7 +317,7 @@ def test_generate_degrades_when_llm_raises(env, fake_notifier, monkeypatch):
 
     monkeypatch.setattr(service.llm_client, "complete", boom)
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     assert result["llm_used"] is False
     assert "大模型解读" not in result["markdown"]
@@ -334,7 +336,7 @@ def test_generate_appends_sanitized_llm_summary(env, fake_notifier, monkeypatch)
 
     monkeypatch.setattr(service.llm_client, "complete", fake_complete)
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     assert result["llm_used"] is True
     assert "大模型解读" in result["markdown"]
@@ -348,8 +350,8 @@ def test_generate_appends_sanitized_llm_summary(env, fake_notifier, monkeypatch)
     assert "不提供买卖建议" in seen["system"]
     assert "只解释数据" in seen["prompt"]
     assert "200" in seen["prompt"]
-    assert '"trade_date": "2026-12-05"' in seen["prompt"] or (
-        '"trade_date":"2026-12-05"' in seen["prompt"]
+    assert f'"trade_date": "{TODAY}"' in seen["prompt"] or (
+        f'"trade_date":"{TODAY}"' in seen["prompt"]
     )
     assert seen["timeout"] > 0
 
@@ -360,14 +362,14 @@ def test_push_failure_does_not_fail_generate(env, fake_notifier, monkeypatch):
     notifier, _sent = fake_notifier(fail=True)
     monkeypatch.setattr(service, "notifier", notifier)
 
-    result = service.generate("2026-12-05", use_llm=False)
+    result = service.generate(TODAY, use_llm=False)
 
     assert result["pushed"] is False
     assert result["attempted"] == 0
     assert result["markdown"]
     # 存储仍然完成（推送是最后一步，失败只降级 pushed）。
-    assert env.stored["trade_date"] == "2026-12-05"
-    assert env.sentiment["trade_date"] == "2026-12-05"
+    assert env.stored["trade_date"] == TODAY
+    assert env.sentiment["trade_date"] == TODAY
 
 
 def test_generate_survives_empty_upstream(env, fake_notifier, monkeypatch):
@@ -375,7 +377,7 @@ def test_generate_survives_empty_upstream(env, fake_notifier, monkeypatch):
     monkeypatch.setattr(service, "notifier", notifier)
     env.manager.raises = True
 
-    result = service.generate("2026-12-05", use_llm=False)
+    result = service.generate(TODAY, use_llm=False)
 
     payload = env.stored["payload"]
     assert payload["indices"] == []
@@ -397,11 +399,44 @@ def test_generate_defaults_to_today_and_normalizes_date(
     today_result = service.generate()
     assert today_result["trade_date"] == date.today().isoformat()
 
-    compact = service.generate("20261204")
-    assert compact["trade_date"] == "2026-12-04"
+    # 历史/未来日期只允许查看，生成一律拒绝（C1）。
+    with pytest.raises(ValueError, match="仅支持生成当日复盘"):
+        service.generate("20261204")
+    with pytest.raises(ValueError, match="仅支持生成当日复盘"):
+        service.generate("2999-01-01")
 
     with pytest.raises(ValueError):
         service.generate("not-a-date")
+
+
+def test_pick_indices_prefers_exact_names_over_contains():
+    rows = [
+        {"name": "上证50", "price": 2500},
+        {"name": "上证指数", "price": 3000},
+        {"name": "深证成指", "price": 10000},
+        {"name": "创业板指", "price": 2000},
+        {"name": "科创50", "price": 900},
+        {"name": "沪深300", "price": 3500},
+    ]
+
+    picked = service._pick_indices(rows)
+
+    assert [row["name"] for row in picked] == [
+        "上证指数",
+        "深证成指",
+        "创业板指",
+        "科创50",
+        "沪深300",
+    ]
+    assert picked[0]["price"] == pytest.approx(3000)
+
+
+def test_ms_accepts_iso_strings():
+    assert service._ms("2026-12-05T12:00:00") is not None
+    assert service._ms("2026-12-05T12:00:00Z") is not None
+    assert service._ms("2026-12-05") is not None
+    assert service._ms("not-a-date") is None
+    assert service._ms("1764892800000") == 1764892800000
 
 
 def test_limit_pool_without_seal_amount_keeps_first_ten(
@@ -415,7 +450,7 @@ def test_limit_pool_without_seal_amount_keeps_first_ten(
         for index in range(1, 13)
     ]
 
-    service.generate("2026-12-05")
+    service.generate(TODAY)
 
     codes = [row["code"] for row in env.stored["payload"]["limit_pool"]]
     assert codes == [f"sh.{index:06d}" for index in range(1, 11)]
@@ -435,7 +470,7 @@ def test_pushed_requires_an_ok_delivery_record(env, monkeypatch):
         lambda message: [{"status": "failed"}, {"status": "skipped"}],
     )
 
-    failed = service.generate("2026-12-05")
+    failed = service.generate(TODAY)
     assert failed["pushed"] is False
     assert failed["attempted"] == 2
 
@@ -443,7 +478,7 @@ def test_pushed_requires_an_ok_delivery_record(env, monkeypatch):
         monkeypatch,
         lambda message: [{"status": "failed"}, {"status": "ok"}],
     )
-    ok = service.generate("2026-12-05")
+    ok = service.generate(TODAY)
     assert ok["pushed"] is True
     assert ok["attempted"] == 2
 
@@ -481,7 +516,7 @@ def test_news_text_cannot_inject_markdown_structure(env, fake_notifier, monkeypa
         ],
     )
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     markdown = result["markdown"]
     # 换行被折叠，伪造的「## 大模型解读」只剩行内文字，不能成为独立区块。
@@ -524,7 +559,7 @@ def test_payload_is_json_safe_with_nan_inf_and_datetime(env, fake_notifier, monk
         ],
     )
 
-    service.generate("2026-12-05")
+    service.generate(TODAY)
 
     payload = env.stored["payload"]
     assert payload["breadth"] == {
@@ -554,7 +589,7 @@ def test_prompt_build_failure_degrades_to_template(env, fake_notifier, monkeypat
         lambda *args, **kwargs: pytest.fail("提示组装失败时不应调用 LLM"),
     )
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     assert result["llm_used"] is False
     assert "大模型解读" not in result["markdown"]
@@ -569,7 +604,7 @@ def test_empty_llm_response_keeps_template(env, fake_notifier, monkeypatch):
         service.llm_client, "complete", lambda *args, **kwargs: " \n\t "
     )
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     assert result["llm_used"] is False
     assert "大模型解读" not in result["markdown"]
@@ -592,7 +627,7 @@ def test_push_body_truncated_to_2000_chars(env, fake_notifier, monkeypatch):
         ],
     )
 
-    result = service.generate("2026-12-05")
+    result = service.generate(TODAY)
 
     assert len(result["markdown"]) > 2000
     assert len(sent[0].body) == 2000
@@ -612,7 +647,7 @@ def test_sectors_below_ten_do_not_overlap(env, fake_notifier, monkeypatch):
         for index in range(6)
     ]
 
-    service.generate("2026-12-05")
+    service.generate(TODAY)
 
     sectors = env.stored["payload"]["sectors"]
     top_codes = {row["code"] for row in sectors["top"]}
@@ -637,6 +672,6 @@ def test_store_failure_aborts_before_push(env, fake_notifier, monkeypatch):
     )
 
     with pytest.raises(RuntimeError):
-        service.generate("2026-12-05")
+        service.generate(TODAY)
 
     assert sent == []

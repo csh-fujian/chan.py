@@ -3,6 +3,7 @@ import type {
   PortfolioAccount,
   PortfolioCashEntry,
   PortfolioImportResult,
+  PortfolioSignalPnl,
   PortfolioTrade,
   PortfolioTradeInput,
   PortfolioValuation,
@@ -36,9 +37,12 @@ export function deleteAccount(id: number) {
   return client.delete<unknown, { success: boolean }>(`/portfolio/accounts/${id}`)
 }
 
-/** 成交列表（按成交日、id 升序） */
-export function getTrades(accountId: number) {
-  return client.get<unknown, PortfolioTrade[]>(`/portfolio/accounts/${accountId}/trades`)
+/** 成交列表（按成交日、id 升序；默认最近 500 笔） */
+export function getTrades(accountId: number, limit = 500) {
+  return client.get<unknown, PortfolioTrade[]>(
+    `/portfolio/accounts/${accountId}/trades`,
+    { params: { limit } },
+  )
 }
 
 /** 新增成交（卖出超量 → 422） */
@@ -80,10 +84,24 @@ export function addCash(
 }
 
 /** CSV 导入：dry_run 只校验；任一行失败则整批不写（大批量放宽超时） */
-export function importCsv(accountId: number, body: { csv: string; dry_run?: boolean }) {
+export function importCsv(
+  accountId: number,
+  body: { csv: string; dry_run?: boolean; import_id?: string },
+) {
   return client.post<unknown, PortfolioImportResult>(
     `/portfolio/accounts/${accountId}/import`,
     body,
     { timeout: 180000 },
+  )
+}
+
+/** 逐信号盈亏（仅统计关联 signal_event_id 的成交） */
+export function getSignalPnl(
+  accountId: number,
+  params: { from?: string; to?: string } = {},
+) {
+  return client.get<unknown, PortfolioSignalPnl[]>(
+    `/portfolio/accounts/${accountId}/signals`,
+    { params },
   )
 }

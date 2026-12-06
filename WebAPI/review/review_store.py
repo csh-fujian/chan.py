@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime
 from typing import Any
 
@@ -30,23 +31,35 @@ class StoreUnavailable(RuntimeError):
 
 
 _pg_down = False
+# PG 连接失败后的熔断窗口：期间直接返回 None，避免每个读请求都等连接超时。
+_PG_DOWN_SECONDS = 30.0
+_pg_down_until = 0.0
 
 
 def _get_pg_conn():
-    """获取 PG 连接；PG_DSN 未配置或不可达返回 None（降级）。"""
-    global _pg_down
+    """获取 PG 连接；未配置、不可达或处于熔断窗口返回 None（降级）。"""
+    global _pg_down, _pg_down_until
     if not PG_DSN:
+        return None
+    now = time.monotonic()
+    if _pg_down_until > now:
         return None
     try:
         conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
+        _pg_down_until = now + _PG_DOWN_SECONDS
         if not _pg_down:
-            log.warning("PG 不可达，复盘存储降级为只读空模式: %s", e)
+            log.warning(
+                "PG 不可达，复盘存储降级为只读空模式（%.0fs 内不再重试）: %s",
+                _PG_DOWN_SECONDS,
+                e,
+            )
             _pg_down = True
         return None
     if _pg_down:
         log.info("PG 连接已恢复")
         _pg_down = False
+    _pg_down_until = 0.0
     return conn
 
 
@@ -127,6 +140,16 @@ def _date_text(value) -> str:
     if isinstance(value, (date, datetime)):
         return value.strftime("%Y-%m-%d")
     return str(value)[:10]
+
+
+def _reject_future(day: str) -> None:
+    """拒绝未来交易日写入（历史可以查看，但不能把实时数据写成未来日期）。"""
+    try:
+        parsed = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        return
+    if parsed > date.today():
+        raise ValueError("不支持写入未来日期的复盘")
 
 
 def _clamp_limit(value, default: int, maximum: int = 1000) -> int:
@@ -230,6 +253,7 @@ def upsert_review(
     day = _date_text(trade_date)
     if not day:
         raise ValueError("trade_date 不能为空")
+    _reject_future(day)
 
     try:
         with conn.cursor() as cur:
@@ -267,6 +291,7 @@ def upsert_review_with_sentiment(
     day = _date_text(trade_date)
     if not day:
         raise ValueError("trade_date 不能为空")
+    _reject_future(day)
     market = str(market or "cn")
 
     try:
@@ -380,6 +405,7 @@ def upsert_sentiment(
     day = _date_text(trade_date)
     if not day:
         raise ValueError("trade_date 不能为空")
+    _reject_future(day)
 
     try:
         with conn.cursor() as cur:

@@ -157,3 +157,17 @@ def test_upsert_review_with_sentiment_writes_both_in_one_transaction(
     assert result["sentiment"]["breadth"] == {"up": 1}
     assert review_store.get_review("2026-12-03", "cn") == result["review"]
     assert review_store.get_sentiment("2026-12-03", "cn") == result["sentiment"]
+
+
+def test_upsert_rejects_future_trade_date(pg_conn, monkeypatch):
+    use_pg(monkeypatch, review_store, pg_conn)
+
+    with pytest.raises(ValueError, match="未来日期"):
+        review_store.upsert_review("2999-01-01", "cn", {}, "未来", False)
+
+    with pytest.raises(ValueError, match="未来日期"):
+        review_store.upsert_review_with_sentiment(
+            "2999-01-01", "cn", {}, "未来", False, {}
+        )
+
+    assert review_store.list_reviews() == []

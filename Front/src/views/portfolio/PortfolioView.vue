@@ -143,7 +143,7 @@
           <!-- 成交 -->
           <Panel
             title="成交记录"
-            :sub="`${trades.length} 笔`"
+            :sub="`最近 ${trades.length} 笔`"
             flush
             class="reveal reveal--4"
           >
@@ -244,7 +244,7 @@
             controls-position="right"
             style="width: 100%"
           />
-          <p class="form-hint">正数入金、负数出金</p>
+          <p class="form-hint">正数入金、负数出金；现金随成交自动记账，手工现金仅存取</p>
         </el-form-item>
         <el-form-item label="发生日" required>
           <el-date-picker
@@ -386,7 +386,7 @@ async function loadAccountData() {
   try {
     const [valuation, tradeRows, cashRows] = await Promise.all([
       getPositions(id),
-      getTrades(id),
+      getTrades(id, 500),
       getCash(id),
     ])
     if (id !== accountId.value) return

@@ -664,3 +664,100 @@ async def test_import_endpoint_strict_ledger_failure_returns_503(
 
     assert resp.status_code == 503
     assert resp.json()["detail"] == "数据库不可达"
+
+
+# ---- 可选 signal_event_id / 幂等导入 ----
+
+def test_parse_optional_signal_event_id_column():
+    text = (
+        HEADER.rstrip("\n") + ",signal_event_id\n"
+        "2026-01-05,600000,buy,100,10,0,建仓,42\n"
+        "2026-01-06,600000,sell,40,12,0,减仓,\n"
+    )
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["errors"] == []
+    assert parsed["rows"][0]["signal_event_id"] == 42
+    assert parsed["rows"][1]["signal_event_id"] is None
+
+
+def test_parse_rejects_non_integer_signal_event_id():
+    text = HEADER + "2026-01-05,600000,buy,100,10,0,,abc\n"
+
+    parsed = import_csv.parse(text)
+
+    assert parsed["rows"] == []
+    assert "signal_event_id" in parsed["errors"][0]["message"]
+
+
+@requires_pg
+def test_import_with_import_id_is_idempotent(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    csv_text = HEADER + "2026-01-06,600000,buy,100,10,0,一次\n"
+
+    first = service.import_csv_text(
+        account["id"], csv_text, import_id="upload-1"
+    )
+    second = service.import_csv_text(
+        account["id"], csv_text, import_id="upload-1"
+    )
+
+    assert first["imported"] == 1
+    assert second == {
+        "duplicate": True,
+        "valid": 0,
+        "errors": [],
+        "imported": 0,
+    }
+    assert len(portfolio_store.list_all_trades(account["id"])) == 1
+    # 成交只记一次现金，重放不产生第二条。
+    assert len(portfolio_store.list_cash(account["id"])) == 1
+
+
+@requires_pg
+def test_import_dry_run_does_not_claim_import_id(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+    csv_text = HEADER + "2026-01-06,600000,buy,100,10,0,先预检\n"
+
+    checked = service.import_csv_text(
+        account["id"], csv_text, dry_run=True, import_id="upload-2"
+    )
+    imported = service.import_csv_text(
+        account["id"], csv_text, import_id="upload-2"
+    )
+
+    assert checked["imported"] == 0
+    assert imported["imported"] == 1
+    assert len(portfolio_store.list_all_trades(account["id"])) == 1
+
+
+@requires_pg
+@pytest.mark.anyio
+async def test_import_same_id_different_content_returns_409(
+    api_client, admin_header, pg_conn, monkeypatch
+):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account()
+
+    first = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={
+            "csv": HEADER + "2026-01-06,600000,buy,100,10,0,一\n",
+            "import_id": "same-id",
+        },
+        headers=admin_header,
+    )
+    assert first.status_code == 200
+
+    second = await api_client.post(
+        f"/api/portfolio/accounts/{account['id']}/import",
+        json={
+            "csv": HEADER + "2026-01-06,600000,buy,200,10,0,二\n",
+            "import_id": "same-id",
+        },
+        headers=admin_header,
+    )
+    assert second.status_code == 409

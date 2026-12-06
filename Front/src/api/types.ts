@@ -1452,6 +1452,8 @@ export interface PortfolioTradeInput {
   fee?: number
   traded_at: string
   note?: string
+  /** 可选：关联信号事件，用于逐信号盈亏统计 */
+  signal_event_id?: number | null
 }
 
 /** 资金流水（正入负出） */
@@ -1515,6 +1517,26 @@ export interface PortfolioImportResult {
   /** 实际写入行数（dry_run 或任一行失败时为 0） */
   imported: number
   dry_run: boolean
+  /** true 表示同一 import_id 的重复请求，未写库 */
+  duplicate?: boolean
+}
+
+/** 逐信号盈亏（GET /api/portfolio/accounts/{id}/signals） */
+export interface PortfolioSignalPnl {
+  signal_event_id: number
+  codes: string[]
+  buy_qty: number
+  /** 买入成交额（qty*price，不含费） */
+  buy_amount: number
+  sell_qty: number
+  /** 卖出成交额（qty*price，不含费） */
+  sell_amount: number
+  avg_buy_price: number | null
+  net_qty: number
+  realized_pnl: number | null
+  unrealized_pnl: number | null
+  market_value: number | null
+  price: number | null
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,7 +1642,7 @@ export interface ReviewListQuery {
 
 /** POST /api/review/generate 请求体 */
 export interface ReviewGenerateBody {
-  /** 交易日 YYYY-MM-DD；省略表示最新交易日 */
+  /** 只能省略或传今日；历史/未来日期后端返回 422 */
   date?: string
   /** 是否尝试大模型解读；省略由后端默认策略决定 */
   use_llm?: boolean

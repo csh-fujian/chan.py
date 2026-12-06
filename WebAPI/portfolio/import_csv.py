@@ -4,7 +4,8 @@
 输入约定（与 Phase 3 计划一致）：
 
 - 首行为表头 ``date,code,side,qty,price,fee,note``，顺序固定、大小写不敏感，
-  允许首尾空格；分隔符按表头自动识别逗号或制表符；
+  允许首尾空格；可选第 8 列 ``signal_event_id``（整数，用于逐信号盈亏）；
+  分隔符按表头自动识别逗号或制表符；
 - 日期 ``YYYY-MM-DD`` / ``YYYY/MM/DD``，归一为 ``YYYY-MM-DD``；
 - 方向 ``buy`` / ``sell``（大小写不敏感）或中文 ``买`` / ``卖``，归一为
   ``buy`` / ``sell``；
@@ -27,9 +28,11 @@ from typing import Any
 from ..news.context import normalize_code
 
 HEADER = ("date", "code", "side", "qty", "price", "fee", "note")
+SIGNAL_HEADER = HEADER + ("signal_event_id",)
 _DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d")
 _SIDE_ALIASES = {"buy": "buy", "sell": "sell", "买": "buy", "卖": "sell"}
 _MIN_COLUMNS = 5  # date, code, side, qty, price 必填
+_MAX_COLUMNS = len(SIGNAL_HEADER)
 
 
 def _error(line: int, message: str) -> dict:
@@ -65,12 +68,13 @@ def _parse_cells(cells: list[str]) -> dict:
         raise ValueError(
             f"列数不足（至少 {_MIN_COLUMNS} 列：date,code,side,qty,price）"
         )
-    if len(cells) > len(HEADER):
-        raise ValueError(f"列数过多（最多 {len(HEADER)} 列）")
+    if len(cells) > _MAX_COLUMNS:
+        raise ValueError(f"列数过多（最多 {_MAX_COLUMNS} 列）")
 
     date, code_raw, side_raw, qty_raw, price_raw = cells[:_MIN_COLUMNS]
     fee_raw = cells[5] if len(cells) > 5 else ""
     note = cells[6] if len(cells) > 6 else ""
+    signal_raw = cells[7] if len(cells) > 7 else ""
 
     date_text = _date(date)
 
@@ -82,26 +86,35 @@ def _parse_cells(cells: list[str]) -> dict:
     if side is None:
         raise ValueError("side 必须是 buy/sell 或 买/卖")
 
-    qty = _number(qty_raw, "qty")
+    # 先按落库精度取整再判正，避免 0.00004 这类值取整后变成 0 仍被放行。
+    qty = round(_number(qty_raw, "qty"), 4)
     if qty <= 0:
         raise ValueError("qty 必须大于 0")
 
-    price = _number(price_raw, "price")
+    price = round(_number(price_raw, "price"), 4)
     if price <= 0:
         raise ValueError("price 必须大于 0")
 
-    fee = _number(fee_raw, "fee") if fee_raw else 0.0
+    fee = round(_number(fee_raw, "fee"), 2) if fee_raw else 0.0
     if fee < 0:
         raise ValueError("fee 不能为负")
+
+    signal_event_id = None
+    if signal_raw:
+        try:
+            signal_event_id = int(signal_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("signal_event_id 必须是整数") from exc
 
     return {
         "code": code,
         "side": side,
-        "qty": round(qty, 4),
-        "price": round(price, 4),
-        "fee": round(fee, 2),
+        "qty": qty,
+        "price": price,
+        "fee": fee,
         "date": date_text,
         "note": note,
+        "signal_event_id": signal_event_id,
     }
 
 
@@ -147,13 +160,14 @@ def parse(text: str) -> dict:
 
     header_number = previous_line
     columns = tuple(cell.strip().lower() for cell in header)
-    if columns != HEADER:
+    if columns not in (HEADER, SIGNAL_HEADER):
         return {
             "rows": [],
             "errors": [
                 _error(
                     header_number,
-                    f"表头必须是 {','.join(HEADER)}",
+                    f"表头必须是 {','.join(HEADER)}"
+                    f"（可选第 8 列 {SIGNAL_HEADER[-1]}）",
                 )
             ],
         }

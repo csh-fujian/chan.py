@@ -146,16 +146,18 @@ def test_valuations_with_quotes(pg_conn, monkeypatch):
     assert row["day_change_pct"] == pytest.approx(1.5)
     # weight 是持仓权重：唯一已定价持仓 → 100%；asset_weight 才含现金。
     assert row["weight"] == pytest.approx(100.0)
-    assert row["asset_weight"] == pytest.approx(round(1100 / 101100 * 100, 2))
+    assert row["asset_weight"] == pytest.approx(round(1100 / 100100 * 100, 2))
     assert row["price_source"] == "quote"
 
     summary = data["summary"]
-    assert summary["cash"] == pytest.approx(100000)
+    # 成交自动记现金：买入 100@10 扣 1000，现金 99000；总资产 = 初始 + 盈亏。
+    assert summary["cash"] == pytest.approx(99000)
     assert summary["market_value"] == pytest.approx(1100)
-    assert summary["total_assets"] == pytest.approx(101100)
+    assert summary["total_assets"] == pytest.approx(100100)
     assert summary["unrealized_pnl"] == pytest.approx(100)
     assert summary["realized_pnl_total"] == pytest.approx(0)
     assert summary["total_pnl"] == pytest.approx(100)
+    assert summary["total_assets"] == pytest.approx(100000 + summary["total_pnl"])
     assert summary["position_count"] == 1
 
 
@@ -217,7 +219,9 @@ def test_valuations_falls_back_to_latest_close_and_skips_unknown_price(
 
     summary = data["summary"]
     assert summary["market_value"] == pytest.approx(3100)
-    assert summary["total_assets"] == pytest.approx(103100)
+    # 三次买入共 1000+2000+50=3050 已从现金扣除。
+    assert summary["cash"] == pytest.approx(96950)
+    assert summary["total_assets"] == pytest.approx(100050)
     assert summary["unrealized_pnl"] == pytest.approx(100)
     assert summary["position_count"] == 3
 
@@ -251,9 +255,9 @@ def test_summary_keeps_lifetime_realized_after_full_close_and_reopen(
     assert row["pnl_pct"] == pytest.approx(round(-100 / 1100 * 100, 2))
 
     summary = reopened["summary"]
-    assert summary["cash"] == pytest.approx(100000)
+    assert summary["cash"] == pytest.approx(99100)
     assert summary["market_value"] == pytest.approx(1000)
-    assert summary["total_assets"] == pytest.approx(101000)
+    assert summary["total_assets"] == pytest.approx(100100)
     assert summary["realized_pnl_total"] == pytest.approx(200)
     assert summary["unrealized_pnl"] == pytest.approx(-100)
     assert summary["total_pnl"] == pytest.approx(100)
@@ -299,32 +303,21 @@ def test_strict_ledger_read_failure_blocks_trade_and_keeps_positions(
     assert portfolio_store.list_positions(account["id"]) == before_positions
 
 
-def test_add_trade_compensates_when_replace_positions_fails(pg_conn, monkeypatch):
-    """成交已插入、持仓覆盖失败时，补偿删除该成交，账本/持仓保持一致。"""
+def test_add_trade_is_atomic_when_position_replace_fails(pg_conn, monkeypatch):
+    """成交 + 现金 + 持仓同一事务：覆盖失败时成交与现金行一起回滚。"""
     use_pg(monkeypatch, portfolio_store, pg_conn)
     account = _account()
 
-    order: list[tuple[str, int]] = []
-    real_delete = portfolio_store.delete_trade
-
-    def _delete_spy(trade_id):
-        order.append(("delete", int(trade_id)))
-        return real_delete(trade_id)
-
-    def _replace_boom(account_id, _rows):
-        # 失败时成交已写入（账本应为 1 条），记录调用顺序与状态。
-        order.append(("replace", len(portfolio_store.list_trades(account_id))))
+    def _replace_boom(_cur, _account_id, _rows):
         raise RuntimeError("replace failed")
 
-    monkeypatch.setattr(portfolio_store, "delete_trade", _delete_spy)
-    monkeypatch.setattr(portfolio_store, "replace_positions", _replace_boom)
+    monkeypatch.setattr(portfolio_store, "_replace_positions_cur", _replace_boom)
 
     with pytest.raises(RuntimeError, match="replace failed"):
         _buy(account["id"], "sh.600000", 100, 10, "2026-01-05")
 
-    assert order[0] == ("replace", 1)  # 先插入成交，再尝试覆盖持仓
-    assert order[1][0] == "delete"  # 覆盖失败后补偿删除
     assert portfolio_store.list_trades(account["id"]) == []
+    assert portfolio_store.list_cash(account["id"]) == []
     assert portfolio_store.list_positions(account["id"]) == []
 
 
@@ -361,3 +354,160 @@ def test_weights_sum_to_100_with_one_unpriced(pg_conn, monkeypatch):
             round(row["market_value"] / position_value * 100, 2)
         )
     assert sum(row["weight"] for row in priced) == pytest.approx(100, abs=0.05)
+
+
+def test_cash_ledger_keeps_total_assets_equal_initial_plus_pnl(
+    pg_conn, monkeypatch
+):
+    """成交自平衡：买入扣款、卖出回款，total_assets == initial_cash + total_pnl。"""
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account("自平衡账户", initial_cash=100000)
+
+    _buy(account["id"], "sh.600000", 100, 10, "2026-01-05", fee=5)
+    _buy(account["id"], "sh.600000", 100, 12, "2026-01-06", fee=5)
+    _sell(account["id"], "sh.600000", 150, 13, "2026-01-07", fee=5)
+
+    entries = portfolio_store.list_cash(account["id"])
+    assert [entry["amount"] for entry in entries] == [
+        pytest.approx(-1005),
+        pytest.approx(-1205),
+        pytest.approx(1945),
+    ]
+    assert all(entry["note"] for entry in entries)
+
+    manager = _FakeManager(
+        {"sh.600000": {"name": "浦发银行", "price": 13}}
+    )
+    monkeypatch.setattr(service, "get_manager", lambda: manager)
+
+    data = service.valuations(account["id"])
+    summary = data["summary"]
+    assert summary["cash"] == pytest.approx(99735)
+    assert summary["total_pnl"] == pytest.approx(385)
+    assert summary["total_assets"] == pytest.approx(100385)
+    assert summary["total_assets"] == pytest.approx(
+        account["initial_cash"] + summary["total_pnl"], abs=0.01
+    )
+
+
+def test_delete_trade_reverses_cash_row(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account("冲销账户", initial_cash=100000)
+    _buy(account["id"], "sh.600000", 100, 10, "2026-01-05", fee=5)
+    sold = _sell(account["id"], "sh.600000", 40, 12, "2026-01-06", fee=1)
+
+    assert portfolio_store.cash_balance(account["id"]) == pytest.approx(99474)
+
+    assert service.delete_trade(sold["id"]) is True
+
+    entries = portfolio_store.list_cash(account["id"])
+    assert [entry["amount"] for entry in entries] == [
+        pytest.approx(-1005),
+        pytest.approx(479),
+        pytest.approx(-479),
+    ]
+    assert entries[-1]["note"].startswith("冲销成交")
+    assert portfolio_store.cash_balance(account["id"]) == pytest.approx(98995)
+
+
+def test_signals_group_by_signal_event_id_with_pnl_math(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account("信号账户", initial_cash=100000)
+
+    service.add_trade(
+        account["id"],
+        {
+            "code": "sh.600000",
+            "side": "buy",
+            "qty": 100,
+            "price": 10,
+            "fee": 5,
+            "traded_at": "2026-01-05",
+            "signal_event_id": 7,
+        },
+    )
+    service.add_trade(
+        account["id"],
+        {
+            "code": "sh.600000",
+            "side": "buy",
+            "qty": 50,
+            "price": 11,
+            "fee": 0,
+            "traded_at": "2026-01-06",
+            "signal_event_id": 7,
+        },
+    )
+    service.add_trade(
+        account["id"],
+        {
+            "code": "sh.600000",
+            "side": "sell",
+            "qty": 40,
+            "price": 12,
+            "fee": 0,
+            "traded_at": "2026-01-07",
+            "signal_event_id": 7,
+        },
+    )
+    # 未关联信号的成交不进入逐信号统计。
+    _buy(account["id"], "sz.000001", 10, 20, "2026-01-07")
+
+    manager = _FakeManager(
+        {"sh.600000": {"name": "浦发银行", "price": 12}}
+    )
+    monkeypatch.setattr(service, "get_manager", lambda: manager)
+
+    rows = service.signals(account["id"])
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["signal_event_id"] == 7
+    assert row["codes"] == ["sh.600000"]
+    assert row["buy_qty"] == pytest.approx(150)
+    assert row["buy_amount"] == pytest.approx(1550)
+    assert row["sell_qty"] == pytest.approx(40)
+    assert row["sell_amount"] == pytest.approx(480)
+    assert row["avg_buy_price"] == pytest.approx(round(1550 / 150, 4))
+    assert row["net_qty"] == pytest.approx(110)
+    assert row["realized_pnl"] == pytest.approx(
+        round(480 - 40 * (1550 / 150), 2)
+    )
+    assert row["price"] == pytest.approx(12)
+    assert row["market_value"] == pytest.approx(1320)
+    assert row["unrealized_pnl"] == pytest.approx(
+        round(1320 - 110 * round(1550 / 150, 4), 2)
+    )
+
+
+def test_signals_filters_by_date_and_handles_missing_price(pg_conn, monkeypatch):
+    use_pg(monkeypatch, portfolio_store, pg_conn)
+    account = _account("信号区间账户", initial_cash=100000)
+
+    for day, signal_id in (("2026-01-05", 1), ("2026-02-05", 2)):
+        service.add_trade(
+            account["id"],
+            {
+                "code": "sz.000002",
+                "side": "buy",
+                "qty": 10,
+                "price": 5,
+                "fee": 0,
+                "traded_at": day,
+                "signal_event_id": signal_id,
+            },
+        )
+
+    manager = _FakeManager({})
+    monkeypatch.setattr(service, "get_manager", lambda: manager)
+    monkeypatch.setattr(
+        service.stock_store, "_get_latest_close_from_duckdb", lambda codes: {}
+    )
+
+    rows = service.signals(account["id"], from_="2026-02-01", to="2026-02-28")
+
+    assert [row["signal_event_id"] for row in rows] == [2]
+    assert rows[0]["price"] is None
+    assert rows[0]["market_value"] is None
+    assert rows[0]["unrealized_pnl"] is None
+    assert rows[0]["realized_pnl"] == pytest.approx(0)

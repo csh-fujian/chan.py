@@ -41,7 +41,8 @@ REVIEW_LLM_TIMEOUT_SECONDS = float(
     os.environ.get("REVIEW_LLM_TIMEOUT_SECONDS", "60")
 )
 
-# 指数按此顺序做名称包含匹配；缺失的指数直接省略。
+# 指数优先按精确名称匹配，缺失时再按关键字包含匹配；缺失的直接省略。
+INDEX_NAMES = ("上证指数", "深证成指", "创业板指", "科创50", "沪深300")
 INDEX_KEYWORDS = ("上证", "深证成指", "创业板", "科创50", "沪深300")
 LIMIT_POOL_SIZE = 10
 SECTOR_LIMIT = 20
@@ -72,7 +73,7 @@ def _text(value) -> str:
 
 
 def _ms(value) -> int | None:
-    """发布时间归一为毫秒 epoch（datetime/date/数字），其它返回 ``None``。"""
+    """发布时间归一为毫秒 epoch（datetime/date/ISO 字符串/数字），其它 None。"""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, datetime):
@@ -81,6 +82,16 @@ def _ms(value) -> int | None:
         return int(
             datetime(value.year, value.month, value.day).timestamp() * 1000
         )
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            return int(parsed.timestamp() * 1000)
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -107,25 +118,38 @@ def _safe(fn, default, label: str):
 
 
 def _pick_indices(rows) -> list[dict]:
-    """按 ``INDEX_KEYWORDS`` 顺序做名称包含匹配，每个关键字取首个命中。"""
+    """按目标指数顺序取数：先精确名称匹配，再回退关键字包含匹配。
+
+    每个目标只取一个未用过的行；先扫全文精确匹配（如 ``上证指数``），没有
+    再按关键字包含（如 ``上证``），避免 ``上证50`` 抢占 ``上证指数`` 的位置。
+    """
     valid = [row for row in (rows or []) if isinstance(row, dict)]
     picked: list[dict] = []
     used: set[int] = set()
-    for keyword in INDEX_KEYWORDS:
+    for exact, keyword in zip(INDEX_NAMES, INDEX_KEYWORDS):
+        hit: int | None = None
         for index, row in enumerate(valid):
-            if index in used:
-                continue
-            name = _text(row.get("name"))
-            if keyword in name:
-                picked.append(
-                    {
-                        "name": name,
-                        "price": _num(row.get("price")),
-                        "change_pct": _num(row.get("change_pct")),
-                    }
-                )
-                used.add(index)
+            if index not in used and _text(row.get("name")) == exact:
+                hit = index
                 break
+        if hit is None:
+            for index, row in enumerate(valid):
+                if index in used:
+                    continue
+                if keyword in _text(row.get("name")):
+                    hit = index
+                    break
+        if hit is None:
+            continue
+        row = valid[hit]
+        used.add(hit)
+        picked.append(
+            {
+                "name": _text(row.get("name")),
+                "price": _num(row.get("price")),
+                "change_pct": _num(row.get("change_pct")),
+            }
+        )
     return picked
 
 
@@ -375,7 +399,12 @@ def _push(day: str, market: str, markdown: str) -> tuple[bool, int]:
                 event_type="review.daily",
                 title=f"{day} 大盘复盘",
                 body=markdown[:PUSH_BODY_LIMIT],
-                context={"trade_date": day, "market": market},
+                context={
+                    "trade_date": day,
+                    "market": market,
+                    # 同一交易日重复生成时复用同一事件键，避免重复投递累积。
+                    "event_key": f"review.daily:{market}:{day}",
+                },
             )
         )
     except Exception as e:  # noqa: BLE001 - 推送失败不影响复盘返回
@@ -418,6 +447,13 @@ def generate(trade_date=None, market: str = "cn", use_llm=None) -> dict:
     PG 写入失败会向上抛出（写接口 503）。
     """
     day = _normalize_date(trade_date)
+    # 显式指定日期时只允许今天：历史日期只能查看，不能生成（否则会用实时
+    # 行情/新闻写入历史 trade_date，污染情绪序列）。
+    if trade_date is not None and not (
+        isinstance(trade_date, str) and not trade_date.strip()
+    ):
+        if day != date.today().isoformat():
+            raise ValueError("仅支持生成当日复盘")
     market = str(market or "cn").strip() or "cn"
     manager = get_manager()
 

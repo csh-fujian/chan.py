@@ -463,6 +463,30 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 4. 真实登录/JWT 鉴权链路：本次用依赖覆盖模拟 admin，未验证登录接口与权限种子。
 5. 实时行情估值：本次走 DuckDB 收盘回退，且本地 DuckDB 仅 3 个代码、最新 `2026-09-18`。
 
+### Phase 3 最终修复口径（2026-12-06）
+
+- **复盘只生成当日**：`POST /api/review/generate` 显式传历史/未来日期返回 422
+  `仅支持生成当日复盘`；日期下拉仅用于查看历史。`review_store` 的 upsert 也
+  拒绝未来 `trade_date`，避免把实时数据写成未来日。
+- **现金闭环**：成交在同一事务内自动写配对现金流水（买入 `-(qty*price+fee)`、
+  卖出 `+(qty*price-fee)`），删除成交写反向流水冲销；手工现金仅用于存取。
+  因此正常账本满足 `total_assets == initial_cash + total_pnl`。
+  **迁移注意**：本规则上线前创建的旧账本没有自动现金行，**不做回填**；旧账本
+  的 `total_assets` 与 `total_pnl` 可能不满足上述恒等式，如需修正请人工核对后
+  用「现金存取」补录，不要跑批量回填脚本。
+- **逐信号盈亏** `GET /api/portfolio/accounts/{id}/signals?from=&to=`（仅统计
+  `signal_event_id` 非空的成交）：`avg_buy_price = buy_amount / buy_qty`；
+  `realized_pnl = sell_amount - sell_qty * avg_buy_price`；剩余成本
+  `net_qty * avg_buy_price`；`unrealized_pnl = net_qty * price - 剩余成本`
+  （`price` 取实时行情，缺失回退最新收盘，仍缺失则为 `null`）。金额按
+  `qty*price` 计（不含费）。
+- **CSV 导入幂等**：请求可带 `import_id`；同账户同 id 同内容重放返回
+  `{duplicate: true, valid: 0, errors: [], imported: 0}` 且不写库，同 id 不同
+  内容返回 409。`dry_run` 不认领 id。
+- **PG 故障快速降级**：组合/复盘/LLM 用量三个 store 连接失败后 30 秒内直接
+  返回降级值（不再尝试连接）；组合读接口 `positions/trades/cash/signals` 先做
+  一次 `is_available()` 探针，不可用直接返回空集合。
+
 ### Phase 3 环境变量（补充）
 
 | 变量 | 默认 | 作用 |
@@ -470,4 +494,5 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 | `LLM_MONTHLY_BUDGET` | `0` | LLM 月度预算；`<=0` 表示不限，见 `/api/system/llm/budget` |
 | `LLM_PRICE_INPUT_PER_1K` | `0` | 输入 token 单价（每千 token）；`0` 表示不计成本 |
 | `LLM_PRICE_OUTPUT_PER_1K` | `0` | 输出 token 单价（每千 token）；`0` 表示不计成本 |
+| `LLM_STREAM_INCLUDE_USAGE` | `1` | 流式请求是否带 `stream_options.include_usage`；`0` 关闭（无 usage 时按 4 字符≈1 token 估算计量） |
 | `REVIEW_LLM_ENABLED` | `1` | 复盘 LLM 摘要总开关；`0` 时只出模板、不调用 LLM |

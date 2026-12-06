@@ -18,6 +18,12 @@ echo "[1/3] 编译检查: compileall"
 
 echo "[2/3] 静态检查: ruff"
 RUFF_TARGETS=()
+# Phase 3 顶层文件（不在上述目录内）也必须纳入静态检查。
+for file in WebAPI/llm_client.py WebAPI/llm_usage_store.py WebAPI/llm_store.py WebAPI/llm_prompts.py WebAPI/config.py WebAPI/app.py; do
+    if [ -f "$file" ]; then
+        RUFF_TARGETS+=("$file")
+    fi
+done
 for dir in WebAPI/data WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/screening WebAPI/news WebAPI/portfolio WebAPI/review WebAPI/routers tests; do
     if [ -d "$dir" ]; then
         RUFF_TARGETS+=("$dir")

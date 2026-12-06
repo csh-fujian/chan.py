@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import math
 from datetime import date, datetime
@@ -72,8 +74,14 @@ def _validate_trade(payload: dict) -> dict:
     if not code:
         raise ValueError("code 非法，无法归一为 sh./sz./bj. + 6 位")
 
-    qty = round(_finite_float(payload.get("qty"), "qty", positive=True), 4)
-    price = round(_finite_float(payload.get("price"), "price", positive=True), 4)
+    # 先按落库精度（4 位）取整，再要求 > 0：0.00004 这类小数取整后为 0，
+    # 必须拒绝，避免写入零数量/零价格成交。
+    qty = round(_finite_float(payload.get("qty"), "qty"), 4)
+    if qty <= 0:
+        raise ValueError("qty 必须大于 0")
+    price = round(_finite_float(payload.get("price"), "price"), 4)
+    if price <= 0:
+        raise ValueError("price 必须大于 0")
     fee = round(_finite_float(payload.get("fee", 0) or 0, "fee"), 2)
     if fee < 0:
         raise ValueError("fee 不能为负")
@@ -195,10 +203,12 @@ def list_trades(account_id: int, limit: int = 500) -> list[dict]:
 
 
 def add_trade(account_id: int, payload: dict) -> dict:
-    """校验 → 模拟 → 插入 → 重算持仓；卖出超量在插入前 ``ValueError``。
+    """校验 → 模拟 → 插入成交 + 现金流水 + 重算持仓（单事务）。
 
-    账本读取走严格模式：读取失败抛 ``StoreUnavailable``（路由 503），
-    绝不能在空账本上通过模拟后覆盖持仓。
+    卖出超量在插入前 ``ValueError``；插入、配对现金流水与持仓覆盖由
+    ``portfolio_store.add_trade`` 在同一事务内完成，任一步失败整体回滚，
+    无需补偿删除。账本读取走严格模式：读取失败抛 ``StoreUnavailable``
+    （路由 503），绝不能在空账本上通过模拟后覆盖持仓。
     """
     trade = _validate_trade(payload)
 
@@ -206,22 +216,17 @@ def add_trade(account_id: int, payload: dict) -> dict:
     simulated = [*existing, {**trade, "id": _next_trade_id(existing)}]
     positions.rebuild(account_id, simulated)  # 超量卖出在此抛 ValueError
 
-    saved = portfolio_store.add_trade(account_id, **trade)
-    try:
-        rebuilt = positions.rebuild(account_id, [*existing, saved])
-        portfolio_store.replace_positions(account_id, rebuilt)
-    except Exception:
-        # 成交已写入但持仓未更新：补偿删除，避免账本与持仓不一致。
-        try:
-            portfolio_store.delete_trade(saved["id"])
-        except Exception:
-            log.exception("补偿删除成交失败: trade_id=%s", saved.get("id"))
-        raise
-    return saved
+    return portfolio_store.add_trade(
+        account_id,
+        **trade,
+        positions_builder=lambda saved: positions.rebuild(
+            account_id, [*existing, saved]
+        ),
+    )
 
 
 def delete_trade(trade_id: int) -> bool:
-    """删除成交并按剩余账本重算持仓；成交不存在返回 False。"""
+    """删除成交并冲销现金流水，再按剩余账本重算持仓；不存在返回 False。"""
     trade = portfolio_store.get_trade(trade_id)
     if trade is None:
         return False
@@ -268,7 +273,21 @@ def _apply_trade_state(state: dict[str, dict[str, float]], trade: dict) -> bool:
     return True
 
 
-def import_trades(account_id: int, rows: list[dict], dry_run: bool = False) -> dict:
+def _payload_hash(rows: list[dict]) -> str:
+    """导入内容指纹（与行顺序无关的稳定 JSON），用于 import_id 幂等比对。"""
+    encoded = json.dumps(
+        rows, sort_keys=True, ensure_ascii=False, default=str
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def import_trades(
+    account_id: int,
+    rows: list[dict],
+    dry_run: bool = False,
+    import_id: str | None = None,
+    payload_hash: str = "",
+) -> dict:
     """逐行校验 + 单次顺序模拟超卖，全部合法后才写入（全有或全无）。
 
     ``rows`` 为 :func:`import_csv.parse` 的合法行（含物理行号 ``line``）。
@@ -276,12 +295,16 @@ def import_trades(account_id: int, rows: list[dict], dry_run: bool = False) -> d
     路由 503，不写任何行）。校验为一次按 ``(traded_at, id)`` 排序的顺序模拟：
     已有成交与本次行一起推进持仓状态，卖出超量归属到当前导入行。
 
-    写入使用 ``portfolio_store.add_trades_bulk``：单连接/单事务批量插入，并在
-    同一事务内用 ``positions.rebuild([*existing, *saved])`` 重算后覆盖持仓；
-    任一步失败整体回滚（无补偿删除）。单次最多 1000 行，超出抛 ``ValueError``
-    （路由 422）。
+    写入使用 ``portfolio_store.add_trades_bulk``：单连接/单事务批量插入成交
+    与配对现金流水，并在同一事务内用
+    ``positions.rebuild([*existing, *saved])`` 重算后覆盖持仓；任一步失败整体
+    回滚（无补偿删除）。单次最多 1000 行，超出抛 ``ValueError``（路由 422）。
 
-    返回 ``{"valid", "errors", "imported", "dry_run"}``。
+    ``import_id`` 提供时，实际写入前调用 ``claim_import``：同 id 同内容重放
+    返回 ``{"duplicate": True, "valid": 0, "errors": [], "imported": 0}`` 且不写库；
+    同 id 不同内容抛 ``ImportConflict``（路由 409）。``dry_run`` 不认领。
+
+    返回 ``{"valid", "errors", "imported", "dry_run"}``（重放时为 duplicate 结构）。
     """
     rows = list(rows or [])
     if len(rows) > _MAX_IMPORT_ROWS:
@@ -305,6 +328,7 @@ def import_trades(account_id: int, rows: list[dict], dry_run: bool = False) -> d
                     "fee": row.get("fee", 0),
                     "traded_at": row.get("date") or row.get("traded_at"),
                     "note": row.get("note", ""),
+                    "signal_event_id": row.get("signal_event_id"),
                 }
             )
         except ValueError as exc:
@@ -344,6 +368,19 @@ def import_trades(account_id: int, rows: list[dict], dry_run: bool = False) -> d
     if errors or dry_run or not prepared:
         return result
 
+    text_id = str(import_id or "").strip()
+    if text_id:
+        claimed = portfolio_store.claim_import(
+            account_id, text_id, payload_hash or _payload_hash(prepared)
+        )
+        if not claimed:
+            return {
+                "duplicate": True,
+                "valid": 0,
+                "errors": [],
+                "imported": 0,
+            }
+
     saved = portfolio_store.add_trades_bulk(
         account_id,
         prepared,
@@ -352,19 +389,36 @@ def import_trades(account_id: int, rows: list[dict], dry_run: bool = False) -> d
         ),
     )
     result["imported"] = len(saved)
+    if text_id:
+        portfolio_store.mark_imported(account_id, text_id, result["imported"])
     return result
 
 
-def import_csv_text(account_id: int, text: str, dry_run: bool = False) -> dict:
-    """解析 CSV 文本并导入；解析错误与逐行业务错误合并后一次返回。"""
+def import_csv_text(
+    account_id: int,
+    text: str,
+    dry_run: bool = False,
+    import_id: str | None = None,
+) -> dict:
+    """解析 CSV 文本并导入；解析错误与逐行业务错误合并后一次返回。
+
+    ``import_id`` 用于幂等：同 id 同内容重放直接返回 duplicate，不写库。
+    """
     parsed = import_csv.parse(text)
     if not parsed["rows"] and not parsed["errors"]:
         raise ValueError("CSV 无数据行")
     has_parse_errors = bool(parsed["errors"])
+    fingerprint = hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
     # 解析阶段有过错误时只做业务校验，绝不写入（全有或全无）。
     result = import_trades(
-        account_id, parsed["rows"], dry_run=bool(dry_run) or has_parse_errors
+        account_id,
+        parsed["rows"],
+        dry_run=bool(dry_run) or has_parse_errors,
+        import_id=import_id,
+        payload_hash=fingerprint,
     )
+    if result.get("duplicate"):
+        return result
     errors = sorted(
         [*parsed["errors"], *result["errors"]],
         key=lambda error: int(error.get("line") or 0),
@@ -470,6 +524,137 @@ def _lifetime_realized(trades: list[dict]) -> float:
         if position["qty"] <= _QTY_EPS:
             state.pop(code, None)
     return realized
+
+
+def _optional_date(value, field: str) -> str:
+    """可选日期：空值返回空串，非空按成交日规则归一。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ""
+    return _trade_date(value, field=field)
+
+
+def _prices_for(codes: list[str]) -> dict[str, float | None]:
+    """批量取代码最新价：实时行情优先，缺失回退 DuckDB 收盘；失败按无价。"""
+    if not codes:
+        return {}
+    quotes: dict[str, dict] = {}
+    try:
+        quotes = get_manager().get_quotes(codes) or {}
+    except Exception as exc:  # 行情门面契约本不抛，双保险
+        log.warning("按信号估值获取行情失败，按缺失处理: %s", exc)
+    prices: dict[str, float | None] = {
+        code: _price((quotes.get(code) or {}).get("price")) for code in codes
+    }
+    missing = [code for code in codes if prices.get(code) is None]
+    if missing:
+        try:
+            closes = stock_store._get_latest_close_from_duckdb(missing) or {}
+        except Exception as exc:
+            log.warning("按信号估值读取最新收盘失败，按缺失处理: %s", exc)
+            closes = {}
+        for code in missing:
+            prices[code] = _price((closes.get(code) or {}).get("close"))
+    return prices
+
+
+def signals(account_id: int, from_: str = "", to: str = "") -> list[dict]:
+    """按 ``signal_event_id`` 聚合成交的逐信号盈亏（spec D9）。
+
+    仅统计 ``signal_event_id`` 非空的成交，按 ``traded_at`` 区间（含边界，
+    空表示不限）分组：
+
+    - ``buy_qty/buy_amount``：买入数量与成交额（``qty*price``，不含费）；
+    - ``sell_qty/sell_amount``：卖出数量与成交额（``qty*price``，不含费）；
+    - ``avg_buy_price = buy_amount / buy_qty``（无买入为 ``None``）；
+    - ``net_qty = buy_qty - sell_qty``；
+    - ``realized_pnl = sell_amount - sell_qty * avg_buy_price``；
+    - 剩余成本 ``net_qty * avg_buy_price``；
+    - ``market_value = net_qty * price``，``unrealized_pnl = market_value -
+      剩余成本``；``price`` 取实时行情，缺失回退最新收盘，仍缺失则为 ``None``
+      （此时 ``market_value``/``unrealized_pnl`` 同为 ``None``）。
+
+    ``codes`` 为该信号涉及的代码列表（升序）。返回按 ``signal_event_id`` 升序。
+    """
+    start = _optional_date(from_, "from")
+    end = _optional_date(to, "to")
+    if start and end and start > end:
+        raise ValueError("from 不能晚于 to")
+
+    groups: dict[int, dict] = {}
+    for trade in portfolio_store.list_trades_between(account_id, start, end):
+        signal_event_id = trade.get("signal_event_id")
+        if signal_event_id is None:
+            continue
+        try:
+            qty = round(float(trade.get("qty") or 0), 4)
+            price = round(float(trade.get("price") or 0), 4)
+        except (TypeError, ValueError):
+            continue
+        code = str(trade.get("code") or "")
+        group = groups.setdefault(
+            int(signal_event_id),
+            {"buy_qty": 0.0, "buy_amount": 0.0, "sell_qty": 0.0,
+             "sell_amount": 0.0, "codes": set()},
+        )
+        if code:
+            group["codes"].add(code)
+        if str(trade.get("side") or "").strip().lower() == "buy":
+            group["buy_qty"] = round(group["buy_qty"] + qty, 4)
+            group["buy_amount"] = round(group["buy_amount"] + qty * price, 2)
+        elif str(trade.get("side") or "").strip().lower() == "sell":
+            group["sell_qty"] = round(group["sell_qty"] + qty, 4)
+            group["sell_amount"] = round(group["sell_amount"] + qty * price, 2)
+
+    all_codes = sorted(
+        {code for group in groups.values() for code in group["codes"] if code}
+    )
+    prices = _prices_for(all_codes)
+
+    rows: list[dict] = []
+    for signal_event_id in sorted(groups):
+        group = groups[signal_event_id]
+        buy_qty = round(group["buy_qty"], 4)
+        sell_qty = round(group["sell_qty"], 4)
+        buy_amount = round(group["buy_amount"], 2)
+        sell_amount = round(group["sell_amount"], 2)
+        avg_buy = round(buy_amount / buy_qty, 4) if buy_qty > 0 else None
+        net_qty = round(buy_qty - sell_qty, 4)
+        realized = (
+            round(sell_amount - sell_qty * avg_buy, 2)
+            if avg_buy is not None
+            else None
+        )
+        remaining_cost = (
+            round(net_qty * avg_buy, 2) if avg_buy is not None else 0.0
+        )
+
+        codes = sorted(code for code in group["codes"] if code)
+        # 逐信号行按单一价格口径展示：有多代码时取排序后的首个代码价格。
+        price = prices.get(codes[0]) if codes else None
+        if price is not None:
+            market_value = round(net_qty * price, 2)
+            unrealized = round(market_value - remaining_cost, 2)
+        else:
+            market_value = None
+            unrealized = None
+
+        rows.append(
+            {
+                "signal_event_id": int(signal_event_id),
+                "codes": codes,
+                "buy_qty": buy_qty,
+                "buy_amount": buy_amount,
+                "sell_qty": sell_qty,
+                "sell_amount": sell_amount,
+                "avg_buy_price": avg_buy,
+                "net_qty": net_qty,
+                "realized_pnl": realized,
+                "unrealized_pnl": unrealized,
+                "market_value": market_value,
+                "price": price,
+            }
+        )
+    return rows
 
 
 def valuations(account_id: int) -> dict:

@@ -21,6 +21,7 @@ timeout 用 requests 的 timeout=(5, N) 传入，N 为读超时（流式时即�
 
 import json
 import logging
+import os
 import time
 from typing import Any, Iterator, Optional
 
@@ -107,6 +108,64 @@ def _usage_dict(raw: Any) -> dict[str, Optional[int]]:
 
 def _empty_usage() -> dict[str, Optional[int]]:
     return {"prompt_tokens": None, "completion_tokens": None}
+
+
+def _stream_include_usage() -> bool:
+    """流式请求是否显式索要 usage（``LLM_STREAM_INCLUDE_USAGE``，默认开）。"""
+    value = os.environ.get("LLM_STREAM_INCLUDE_USAGE", "1")
+    return str(value).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _stream_options_unsupported(exc: "LLMError") -> bool:
+    """供应商 400 且提示不认识 stream_options 时，降级重试一次。"""
+    text = str(exc or "").lower()
+    return "http 400" in text and (
+        "stream_options" in text or "unknown" in text
+    )
+
+
+def _estimate_usage(
+    prompt_text: str, completion_text: str
+) -> dict[str, Optional[int]]:
+    """无 usage 时的保守估算：4 字符≈1 token，至少 1，保证成本可计。"""
+    return {
+        "prompt_tokens": max(1, len(str(prompt_text or "")) // 4),
+        "completion_tokens": max(1, len(str(completion_text or "")) // 4),
+    }
+
+
+def _fill_missing_usage(
+    usage: dict[str, Optional[int]], prompt_text: str, completion_text: str
+) -> dict[str, Optional[int]]:
+    """缺失的 tokens 用估算补齐；已有精确值保持不变。"""
+    estimate = _estimate_usage(prompt_text, completion_text)
+    return {
+        "prompt_tokens": (
+            usage.get("prompt_tokens")
+            if usage.get("prompt_tokens") is not None
+            else estimate["prompt_tokens"]
+        ),
+        "completion_tokens": (
+            usage.get("completion_tokens")
+            if usage.get("completion_tokens") is not None
+            else estimate["completion_tokens"]
+        ),
+    }
+
+
+def _post_stream(cfg: dict[str, Any], payload: dict[str, Any], timeout: float):
+    """发起流式请求；默认带 ``stream_options.include_usage``，不支持时重试一次。"""
+    include = _stream_include_usage()
+    body = payload
+    if include:
+        body = {**payload, "stream_options": {"include_usage": True}}
+    try:
+        return _post(cfg, body, timeout, stream=True)
+    except LLMError as exc:
+        if include and _stream_options_unsupported(exc):
+            log.info("供应商不支持 stream_options，去掉后重试一次")
+            return _post(cfg, payload, timeout, stream=True)
+        raise
 
 
 def _provider_name(cfg: dict[str, Any]) -> str:
@@ -269,10 +328,16 @@ def chat_stream(
     tool_calls: dict[int, dict[str, str]] = {}
     finish_reason = ""
     usage_raw: Any = None
+    collected: list[str] = []
+    prompt_text = "".join(
+        str(message.get("content") or "")
+        for message in (messages or [])
+        if isinstance(message, dict)
+    )
     try:
         if blocked:
             raise LLMError("LLM 月度预算已用尽")
-        resp = _post(cfg, payload, timeout, stream=True)
+        resp = _post_stream(cfg, payload, timeout)
         try:
             for line in resp.iter_lines(chunk_size=1, decode_unicode=True):
                 if not line or not line.startswith("data:"):
@@ -296,6 +361,7 @@ def chat_stream(
 
                 text = delta.get("content")
                 if text:
+                    collected.append(text)
                     yield {"type": "text", "text": text}
 
                 for tc in delta.get("tool_calls") or []:
@@ -326,7 +392,12 @@ def chat_stream(
             "usage": _usage_dict(usage_raw),
         }
     finally:
-        _record_usage(scene, cfg, _usage_dict(usage_raw), started, blocked=blocked)
+        final_usage = _usage_dict(usage_raw)
+        if not blocked:
+            final_usage = _fill_missing_usage(
+                final_usage, prompt_text, "".join(collected)
+            )
+        _record_usage(scene, cfg, final_usage, started, blocked=blocked)
 
 
 def complete(
@@ -371,8 +442,10 @@ def complete_stream(
 ) -> Iterator[str]:
     """流式补全，逐段 yield 增量文本（OpenAI 兼容 SSE：data: {...} / data: [DONE]）。
 
-    不主动添加 ``stream_options``；若供应商在末块返回 ``usage`` 则据此计量，
-    否则记为 tokens=None。
+    默认请求 ``stream_options={"include_usage": true}`` 以拿到末块 usage；供应
+    商返回 400 且提示不认识该参数时自动去掉重试一次。若最终仍无 usage，按
+    ``max(1, len(prompt)//4)`` 与 ``max(1, len(回答)//4)`` 估算后计量，保证
+    流式调用也计入预算。
     """
     cfg = _require_config(config)
     payload = {
@@ -383,10 +456,11 @@ def complete_stream(
     started = time.monotonic()
     blocked = scene != "test" and _budget_blocked()
     usage_raw: Any = None
+    collected: list[str] = []
     try:
         if blocked:
             raise LLMError("LLM 月度预算已用尽")
-        resp = _post(cfg, payload, timeout, stream=True)
+        resp = _post_stream(cfg, payload, timeout)
         try:
             # chunk_size=1：小增量不被 512 默认缓冲卡住（close-delimited 响应下 read(amt)
             # 会阻塞到攒满 amt 字节），保证「边生成边发」的实时性
@@ -409,6 +483,7 @@ def complete_stream(
                 delta = choices[0].get("delta") or {}
                 text = delta.get("content")
                 if text:
+                    collected.append(text)
                     yield text
         except requests.RequestException as e:
             # 读超时/连接中断：视为生成中断，交给上层发 error
@@ -416,4 +491,9 @@ def complete_stream(
         finally:
             resp.close()
     finally:
-        _record_usage(scene, cfg, _usage_dict(usage_raw), started, blocked=blocked)
+        final_usage = _usage_dict(usage_raw)
+        if not blocked:
+            final_usage = _fill_missing_usage(
+                final_usage, prompt, "".join(collected)
+            )
+        _record_usage(scene, cfg, final_usage, started, blocked=blocked)

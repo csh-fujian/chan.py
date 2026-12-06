@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 from typing import Any, Optional
 
@@ -24,6 +25,9 @@ from .config import PG_DSN, get_llm_usage_config
 log = logging.getLogger("llm.usage_store")
 
 _pg_down = False
+# 连接失败后的熔断窗口：期间直接返回 None，避免 LLM 计量把每个调用拖慢。
+_PG_DOWN_SECONDS = 30.0
+_pg_down_until = 0.0
 
 # 月份年份上限：保证「次月初」仍落在 datetime 支持的 1..9999 年。
 _MAX_MONTH_YEAR = 9998
@@ -59,22 +63,31 @@ _DDL = (
 
 
 def _get_pg_conn():
-    """获取 PG 连接；未配置/不可达/DSN 非法返回 ``None``（静默降级，仅首次告警）。"""
-    global _pg_down
+    """获取 PG 连接；未配置/不可达/DSN 非法/熔断期返回 ``None``（静默降级）。"""
+    global _pg_down, _pg_down_until
     if not PG_DSN:
+        return None
+    now = time.monotonic()
+    if _pg_down_until > now:
         return None
     try:
         conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.Error as e:
         # 包含 OperationalError（不可达）与 ProgrammingError（DSN 非法）等，
         # 一律静默降级，避免用量读接口因配置错误 500。
+        _pg_down_until = now + _PG_DOWN_SECONDS
         if not _pg_down:
-            log.warning("PG 不可达/配置非法，LLM 用量记录降级: %s", e)
+            log.warning(
+                "PG 不可达/配置非法，LLM 用量记录降级（%.0fs 内不再重试）: %s",
+                _PG_DOWN_SECONDS,
+                e,
+            )
             _pg_down = True
         return None
     if _pg_down:
         log.info("PG 连接已恢复（LLM 用量）")
         _pg_down = False
+    _pg_down_until = 0.0
     return conn
 
 

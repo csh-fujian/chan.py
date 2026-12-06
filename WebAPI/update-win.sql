@@ -793,3 +793,15 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_created_at
     ON llm_usage (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_scene_created_at
     ON llm_usage (scene, created_at DESC);
+
+-- 2026-12-06 Phase 3 最终修复：CSV 导入幂等（同 account_id + import_id 只写一次）
+-- 同 id 不同 payload_hash 由应用层映射 409；旧账本无自动现金行，不做回填。
+CREATE TABLE IF NOT EXISTS portfolio_import (
+    id           SERIAL PRIMARY KEY,
+    account_id   INT REFERENCES portfolio_account(id) ON DELETE CASCADE,
+    import_id    VARCHAR NOT NULL,
+    payload_hash VARCHAR NOT NULL,
+    imported     INT DEFAULT 0,
+    created_at   TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (account_id, import_id)
+);

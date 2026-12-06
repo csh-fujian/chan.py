@@ -49,6 +49,17 @@
           style="width: 100%"
         />
       </el-form-item>
+      <el-form-item label="信号ID">
+        <el-input-number
+          v-model="form.signal_event_id"
+          :min="1"
+          :step="1"
+          :precision="0"
+          controls-position="right"
+          placeholder="可选，用于逐信号盈亏"
+          style="width: 100%"
+        />
+      </el-form-item>
       <el-form-item label="备注">
         <el-input v-model="form.note" placeholder="可选" clearable />
       </el-form-item>
@@ -94,6 +105,7 @@ function blankForm() {
     price: 10,
     fee: 0,
     note: '',
+    signal_event_id: undefined as number | undefined,
   }
 }
 
@@ -141,6 +153,7 @@ async function onSubmit() {
       fee: form.value.fee ?? 0,
       traded_at: form.value.traded_at,
       note: form.value.note,
+      signal_event_id: form.value.signal_event_id ?? null,
     })
     ElMessage.success('成交已保存')
     visibleRef.value = false

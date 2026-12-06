@@ -19,7 +19,7 @@
             :value="row.trade_date"
           />
         </el-select>
-        <span class="toolbar__hint">不选日期 = 生成最新交易日（今天）</span>
+        <span class="toolbar__hint">日期仅用于查看历史；生成始终为今日复盘</span>
         <span
           v-if="current"
           class="badge"
@@ -44,7 +44,7 @@
           @click="onGenerate"
         >
           <el-icon><MagicStick /></el-icon>
-          {{ generating ? '生成中…' : '生成复盘' }}
+          {{ generating ? '生成中…' : '生成今日复盘' }}
         </button>
       </div>
 
@@ -333,7 +333,7 @@ const sectorsBottomRows = computed(() =>
 )
 
 const emptyText = computed(() =>
-  loading.value ? '加载中…' : '暂无复盘数据，点击右上角「生成复盘」开始',
+  loading.value ? '加载中…' : '暂无复盘数据，点击右上角「生成今日复盘」开始',
 )
 
 const breadthSub = computed(() => {
@@ -414,12 +414,11 @@ function onDateChange(date: string) {
 
 // ---- 生成 ----
 async function onGenerate() {
-  const date = selectedDate.value || undefined
-  const target = date ? `交易日 ${date}` : '最新交易日（今天）'
+  // 日期下拉只用于查看历史；生成永远请求「今日」，不把当前查看日期带上去。
   try {
     await ElMessageBox.confirm(
-      `将生成${target}的大盘复盘并推送通知，是否继续？`,
-      '生成复盘',
+      '将生成今日大盘复盘并推送通知，是否继续？',
+      '生成今日复盘',
       { confirmButtonText: '开始生成', cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
@@ -428,7 +427,7 @@ async function onGenerate() {
 
   generating.value = true
   try {
-    const result = await generateReview({ date, use_llm: useLlm.value })
+    const result = await generateReview({ use_llm: useLlm.value })
     const pushHint =
       result.attempted > 0 ? (result.pushed ? '，通知已推送' : '，通知推送失败') : ''
     ElMessage.success(

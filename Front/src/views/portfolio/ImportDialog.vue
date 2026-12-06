@@ -2,8 +2,9 @@
   <el-dialog v-model="visibleRef" title="导入成交 CSV" width="640px" append-to-body>
     <p class="import-hint">
       表头固定为 <code>date,code,side,qty,price,fee,note</code>（逗号或制表符），
-      side 支持 buy/sell 或 买/卖；日期支持 YYYY-MM-DD / YYYY/MM/DD。
-      任一行有误则整批不导入。
+      可选第 8 列 <code>signal_event_id</code>；side 支持 buy/sell 或 买/卖；
+      日期支持 YYYY-MM-DD / YYYY/MM/DD。任一行有误则整批不导入；
+      成交会自动记现金流水。
     </p>
 
     <div class="import-toolbar">
@@ -84,6 +85,17 @@ const fileName = ref('')
 const result = ref<PortfolioImportResult | null>(null)
 const checking = ref(false)
 const importing = ref(false)
+// 同一次内容（文件/粘贴）复用同一 import_id：预校验后重试导入不会重复写库；
+// 内容变化（重新选择文件或编辑文本）时生成新 id。
+const importId = ref('')
+let importIdContent = ''
+
+function newImportId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
 
 const lineCount = computed(() => csv.value.split(/\r?\n/).filter((l) => l.trim()).length)
 const canSubmit = computed(() => !!props.accountId && lineCount.value > 1)
@@ -101,12 +113,18 @@ watch(
       result.value = null
       checking.value = false
       importing.value = false
+      importId.value = ''
+      importIdContent = ''
     }
   },
 )
 
-watch(csv, () => {
+watch(csv, (value) => {
   result.value = null
+  if (value !== importIdContent) {
+    importId.value = newImportId()
+    importIdContent = value
+  }
 })
 
 function decodeCsv(buffer: ArrayBuffer): string | null {
@@ -145,7 +163,11 @@ async function run(dryRun: boolean) {
   const network = dryRun ? checking : importing
   network.value = true
   try {
-    const res = await importCsv(props.accountId, { csv: csv.value, dry_run: dryRun })
+    const res = await importCsv(props.accountId, {
+      csv: csv.value,
+      dry_run: dryRun,
+      import_id: importId.value || undefined,
+    })
     result.value = res
     if (dryRun) {
       if (res.errors.length) {
@@ -153,6 +175,12 @@ async function run(dryRun: boolean) {
       } else {
         ElMessage.success(`校验通过：${res.valid} 行`)
       }
+      return
+    }
+    if (res.duplicate) {
+      ElMessage.info('该内容已导入过，本次未重复写入')
+      visibleRef.value = false
+      emit('done')
       return
     }
     if (res.errors.length) {

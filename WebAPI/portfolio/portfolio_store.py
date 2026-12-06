@@ -4,10 +4,18 @@
 - ``portfolio_cash``：资金流水（正数入金、负数出金），发生日为 ``DATE``；
 - ``portfolio_trade``：成交流水，``side`` 仅 ``buy`` / ``sell``（DDL CHECK）；
 - ``portfolio_position``：由成交推导出的当前持仓（``replace_positions`` 整体
-  覆盖，``UNIQUE(account_id, code)``），不手工维护。
+  覆盖，``UNIQUE(account_id, code)``），不手工维护；
+- ``portfolio_import``：CSV 导入幂等记录（``UNIQUE(account_id, import_id)``）。
+
+资金闭环：成交与现金流水在同一事务内自动配对记账（买入扣
+``qty*price+fee``、卖出加 ``qty*price-fee``）；删除成交时插入反向流水冲销。
+手工现金接口（存取）仍可单独记账。因此正常账本满足
+``total_assets == initial_cash + total_pnl``。该规则上线前创建的旧账本没有
+自动现金行，不做回填（见 CLAUDE.md）。
 
 口径与其它 store 一致：惰性建表；``_get_pg_conn`` 探测失败时读取返回空值并
-记一次 warning；写入（创建/更新/删除）在 PG 不可用时抛
+记一次 warning，且 30 秒内不再重试连接（``_pg_down_until``）避免 PG 故障时
+每个读请求都卡在连接超时；写入（创建/更新/删除）在 PG 不可用时抛
 ``StoreUnavailable``，由路由映射为 503。时间对外统一为毫秒 epoch，日期为
 ``YYYY-MM-DD``。所有写入与 ``replace_positions`` 的「先删后插」都在单事务内
 完成，失败整体回滚。
@@ -16,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime
 from typing import Any
 
@@ -31,24 +40,40 @@ class StoreUnavailable(RuntimeError):
     """PG 未配置/不可达（写接口据此 503）。"""
 
 
+class ImportConflict(RuntimeError):
+    """同一 import_id 对应不同内容（路由映射 409）。"""
+
+
 _pg_down = False
+# PG 连接失败后的熔断窗口：期间直接返回 None，不再尝试连接（monotonic 秒）。
+_PG_DOWN_SECONDS = 30.0
+_pg_down_until = 0.0
 
 
 def _get_pg_conn():
-    """获取 PG 连接；PG_DSN 未配置或不可达返回 None（降级）。"""
-    global _pg_down
+    """获取 PG 连接；未配置、不可达或处于熔断窗口返回 None（降级）。"""
+    global _pg_down, _pg_down_until
     if not PG_DSN:
+        return None
+    now = time.monotonic()
+    if _pg_down_until > now:
         return None
     try:
         conn = psycopg2.connect(PG_DSN, connect_timeout=2)
     except psycopg2.OperationalError as e:
+        _pg_down_until = now + _PG_DOWN_SECONDS
         if not _pg_down:
-            log.warning("PG 不可达，组合存储降级为只读空模式: %s", e)
+            log.warning(
+                "PG 不可达，组合存储降级为只读空模式（%.0fs 内不再重试）: %s",
+                _PG_DOWN_SECONDS,
+                e,
+            )
             _pg_down = True
         return None
     if _pg_down:
         log.info("PG 连接已恢复")
         _pg_down = False
+    _pg_down_until = 0.0
     return conn
 
 
@@ -131,6 +156,20 @@ def _ensure_tables() -> None:
                     realized_pnl DOUBLE PRECISION DEFAULT 0,
                     updated_at   TIMESTAMPTZ DEFAULT NOW(),
                     UNIQUE (account_id, code)
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS portfolio_import (
+                    id           SERIAL PRIMARY KEY,
+                    account_id   INT REFERENCES portfolio_account(id)
+                                 ON DELETE CASCADE,
+                    import_id    VARCHAR NOT NULL,
+                    payload_hash VARCHAR NOT NULL,
+                    imported     INT DEFAULT 0,
+                    created_at   TIMESTAMPTZ DEFAULT NOW(),
+                    UNIQUE (account_id, import_id)
                 )
                 """
             )
@@ -475,6 +514,39 @@ def cash_balance(account_id: int) -> float:
 
 # ---- 成交 ----
 
+def _cash_amount(side: str, qty: float, price: float, fee: float) -> float:
+    """成交对应的现金变动：买入为负（含费），卖出为正（扣费）。"""
+    gross = float(qty) * float(price)
+    if str(side or "").strip().lower() == "buy":
+        return -round(gross + float(fee or 0), 2)
+    return round(gross - float(fee or 0), 2)
+
+
+def _cash_note(trade: dict, prefix: str = "成交") -> str:
+    return (
+        f"{prefix}#{trade['id']} {trade['side']} {trade['code']} "
+        f"{trade['qty']:g}@{trade['price']:g}"
+    )
+
+
+def _insert_cash_cur(cur, account_id: int, trade: dict, amount: float, note: str):
+    """在当前事务内写一条与成交配对的现金流水。"""
+    cur.execute(
+        f"""
+        INSERT INTO portfolio_cash (account_id, amount, occurred_at, note)
+        VALUES (%s, %s, %s, %s)
+        RETURNING {_CASH_COLS}
+        """,
+        (
+            int(account_id),
+            float(amount),
+            _date_text(trade.get("traded_at")),
+            str(note or ""),
+        ),
+    )
+    return cur.fetchone()
+
+
 def add_trade(
     account_id: int,
     code: str,
@@ -485,8 +557,14 @@ def add_trade(
     traded_at,
     signal_event_id: int | None = None,
     note: str = "",
+    positions_builder=None,
 ) -> dict:
-    """新增成交；PG 不可用抛 ``StoreUnavailable``。"""
+    """新增成交并在**同一事务**内写配对现金流水（可选同时重算持仓）。
+
+    买入现金 ``-(qty*price+fee)``，卖出 ``+(qty*price-fee)``。``positions_builder``
+    可选：以刚插入的成交调用，返回值覆盖持仓表；任一步失败整体回滚，不会留下
+    「成交已写、现金/持仓未更新」的中间态。PG 不可用抛 ``StoreUnavailable``。
+    """
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -513,9 +591,19 @@ def add_trade(
                     str(note or ""),
                 ),
             )
-            row = cur.fetchone()
+            saved = _row_to_trade(cur.fetchone())
+            _insert_cash_cur(
+                cur,
+                account_id,
+                saved,
+                _cash_amount(saved["side"], saved["qty"], saved["price"], saved["fee"]),
+                _cash_note(saved),
+            )
+            if positions_builder is not None:
+                rebuilt = positions_builder(saved)
+                _replace_positions_cur(cur, account_id, rebuilt)
         conn.commit()
-        return _row_to_trade(row)
+        return saved
     except Exception:
         conn.rollback()
         raise
@@ -528,14 +616,14 @@ def add_trades_bulk(
     rows: list[dict],
     positions_builder=None,
 ) -> list[dict]:
-    """单事务批量插入成交（可同时重算并覆盖持仓）。
+    """单事务批量插入成交 + 配对现金流水（可同时重算并覆盖持仓）。
 
     ``rows`` 为已校验的成交字典（``code/side/qty/price/fee/traded_at/
-    signal_event_id/note``），按传入顺序插入。``positions_builder`` 可选：
-    在本事务内以插入后的成交列表调用，返回值（``positions.rebuild`` 输出）
-    在同一事务内覆盖持仓表。任一插入/重算/覆盖失败整体回滚，不会留下部分
-    成交或「成交已写、持仓未更新」的中间态。PG 不可用抛
-    ``StoreUnavailable``。
+    signal_event_id/note``），按传入顺序插入；每条成交同时写一条现金流水
+    （买入负数、卖出正数）。``positions_builder`` 可选：在本事务内以插入后的
+    成交列表调用，返回值（``positions.rebuild`` 输出）在同一事务内覆盖持仓表。
+    任一插入/重算/覆盖失败整体回滚，不会留下部分成交、现金行或「成交已写、
+    持仓未更新」的中间态。PG 不可用抛 ``StoreUnavailable``。
     """
     if not rows:
         return []
@@ -579,6 +667,30 @@ def add_trades_bulk(
                 page_size=max(1, len(values)),
             )
             saved = [_row_to_trade(row) for row in inserted]
+            if saved:
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO portfolio_cash
+                        (account_id, amount, occurred_at, note)
+                    VALUES %s
+                    """,
+                    [
+                        (
+                            int(account_id),
+                            _cash_amount(
+                                trade["side"],
+                                trade["qty"],
+                                trade["price"],
+                                trade["fee"],
+                            ),
+                            _date_text(trade["traded_at"]),
+                            _cash_note(trade),
+                        )
+                        for trade in saved
+                    ],
+                    page_size=max(1, len(saved)),
+                )
             if positions_builder is not None:
                 rebuilt = positions_builder(saved)
                 _replace_positions_cur(cur, account_id, rebuilt)
@@ -689,6 +801,49 @@ def list_all_trades_strict(account_id: int) -> list[dict]:
     return [_row_to_trade(row) for row in rows]
 
 
+def list_trades_between(
+    account_id: int, from_: str = "", to: str = ""
+) -> list[dict]:
+    """按成交日区间读取账户全部成交（含边界，升序，不截断）。
+
+    ``from_``/``to`` 为 ``YYYY-MM-DD``，空表示不限。只读接口：PG 不可用
+    返回空列表。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+
+    where = ["account_id = %s"]
+    values: list[Any] = [int(account_id)]
+    start = _date_text(from_)
+    if start:
+        where.append("traded_at >= %s")
+        values.append(start)
+    end = _date_text(to)
+    if end:
+        where.append("traded_at <= %s")
+        values.append(end)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_TRADE_COLS}
+                  FROM portfolio_trade
+                 WHERE {' AND '.join(where)}
+                 ORDER BY traded_at, id
+                """,
+                tuple(values),
+            )
+            rows = cur.fetchall()
+    except Exception as e:
+        log.warning("读取组合成交区间失败: %s", e)
+        return []
+    finally:
+        conn.close()
+    return [_row_to_trade(row) for row in rows]
+
+
 def get_trade(trade_id: int) -> dict | None:
     """单笔成交；不存在或 PG 不可用返回 None。"""
     _ensure_tables()
@@ -711,10 +866,11 @@ def get_trade(trade_id: int) -> dict | None:
 
 
 def delete_trade(trade_id: int) -> bool:
-    """删除成交；PG 不可用抛 ``StoreUnavailable``。
+    """删除成交并在**同一事务**内写反向现金流水冲销；PG 不可用抛 503 语义。
 
-    注意：删除成交与调用方的持仓重算是两个独立事务（非原子）。若删除已提交
-    而随后的重算失败，持仓表会短暂滞后于账本；下一次任意写入/重算会自愈。
+    买过（现金为负）的成交删除后现金加回，卖过（现金为正）的删除后扣回，
+    保证账本现金始终与成交配对。成交不存在返回 ``False``。持仓重算由调用方
+    在删除提交后执行（与删除不是同一事务；下次任意写入会自愈）。
     """
     _ensure_tables()
     conn = _get_pg_conn()
@@ -723,14 +879,115 @@ def delete_trade(trade_id: int) -> bool:
     try:
         with conn.cursor() as cur:
             cur.execute(
+                f"SELECT {_TRADE_COLS} FROM portfolio_trade WHERE id = %s"
+                " FOR UPDATE",
+                (int(trade_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                conn.commit()
+                return False
+            trade = _row_to_trade(row)
+            cur.execute(
                 "DELETE FROM portfolio_trade WHERE id = %s", (int(trade_id),)
             )
-            deleted = cur.rowcount > 0
+            _insert_cash_cur(
+                cur,
+                trade["account_id"],
+                trade,
+                -_cash_amount(
+                    trade["side"], trade["qty"], trade["price"], trade["fee"]
+                ),
+                _cash_note(trade, prefix="冲销成交"),
+            )
         conn.commit()
-        return deleted
+        return True
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+# ---- CSV 导入幂等 ----
+
+def claim_import(account_id: int, import_id: str, payload_hash: str) -> bool:
+    """认领一次导入请求；返回 ``True`` 表示首次、``False`` 表示同内容重放。
+
+    - 首次 ``(account_id, import_id)``：插入一行并返回 ``True``；
+    - 同 ``import_id`` 且 ``payload_hash`` 相同：返回 ``False``（调用方不再写入）；
+    - 同 ``import_id`` 但内容不同：抛 :class:`ImportConflict`（路由 409）。
+
+    PG 不可用抛 ``StoreUnavailable``。
+    """
+    text_id = str(import_id or "").strip()
+    if not text_id:
+        raise ValueError("import_id 不能为空")
+    digest = str(payload_hash or "")
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        raise StoreUnavailable("组合存储不可用")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO portfolio_import
+                    (account_id, import_id, payload_hash, imported)
+                VALUES (%s, %s, %s, 0)
+                ON CONFLICT (account_id, import_id) DO NOTHING
+                RETURNING id
+                """,
+                (int(account_id), text_id, digest),
+            )
+            inserted = cur.fetchone()
+            if inserted is not None:
+                conn.commit()
+                return True
+            cur.execute(
+                """
+                SELECT payload_hash
+                  FROM portfolio_import
+                 WHERE account_id = %s AND import_id = %s
+                """,
+                (int(account_id), text_id),
+            )
+            existing = cur.fetchone()
+        conn.commit()
+        if existing is not None and str(existing[0] or "") == digest:
+            return False
+        raise ImportConflict("import_id 已存在且内容不一致")
+    except ImportConflict:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def mark_imported(account_id: int, import_id: str, imported: int) -> None:
+    """回填导入行数（尽力而为；失败静默，不影响已提交的成交）。"""
+    text_id = str(import_id or "").strip()
+    if not text_id:
+        return
+    conn = _get_pg_conn()
+    if conn is None:
+        return
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE portfolio_import
+                   SET imported = %s
+                 WHERE account_id = %s AND import_id = %s
+                """,
+                (int(imported or 0), int(account_id), text_id),
+            )
+        conn.commit()
+    except Exception as e:  # noqa: BLE001 - 统计字段失败不影响导入
+        conn.rollback()
+        log.warning("回填导入行数失败（忽略）: %s", e)
     finally:
         conn.close()
 

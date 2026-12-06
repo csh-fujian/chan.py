@@ -202,3 +202,28 @@ async def test_review_generate_store_unavailable_returns_503(
 
     assert resp.status_code == 503
     assert resp.json()["detail"] == "数据库不可用"
+
+
+async def test_review_generate_past_or_future_returns_422(
+    client, user_header, monkeypatch
+):
+    monkeypatch.setattr(
+        review_router.review_store, "is_available", lambda: True
+    )
+
+    def fake_generate(trade_date=None, market="cn", use_llm=None):
+        raise ValueError("仅支持生成当日复盘")
+
+    monkeypatch.setattr(review_router.service, "generate", fake_generate)
+    monkeypatch.setattr(
+        review_router.task_manager,
+        "record",
+        lambda kind, fn, params=None: fn(0),
+    )
+
+    for day in ("2026-12-05", "2999-01-01"):
+        resp = await client.post(
+            "/api/review/generate", json={"date": day}, headers=user_header
+        )
+        assert resp.status_code == 422
+        assert resp.json()["detail"] == "仅支持生成当日复盘"

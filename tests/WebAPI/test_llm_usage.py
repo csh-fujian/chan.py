@@ -159,8 +159,8 @@ def test_complete_stream_captures_usage_from_final_chunk(monkeypatch, recorded):
     )
 
     assert chunks == ["你", "好"]
-    # 不主动添加 stream_options（供应商未承诺支持）。
-    assert "stream_options" not in posts[0]["json"]
+    # 默认显式索要 usage 末块。
+    assert posts[0]["json"]["stream_options"] == {"include_usage": True}
     assert len(recorded) == 1
     record = recorded[0]
     assert record["prompt_tokens"] == 10
@@ -170,14 +170,49 @@ def test_complete_stream_captures_usage_from_final_chunk(monkeypatch, recorded):
     assert response.closed is True
 
 
-def test_complete_stream_without_usage_records_none_tokens(monkeypatch, recorded):
+def test_complete_stream_without_usage_records_estimates(monkeypatch, recorded):
     response = FakeResponse(lines=_sse({"choices": [{"delta": {"content": "a"}}]}))
     _install_post(monkeypatch, response)
 
     assert list(llm_client.complete_stream("", "p", 5, config=CFG)) == ["a"]
 
-    assert recorded[0]["prompt_tokens"] is None
-    assert recorded[0]["cost"] is None
+    # 无 usage 时按 4 字符≈1 token 估算，成本非空（预算可计入）。
+    assert recorded[0]["prompt_tokens"] == 1
+    assert recorded[0]["completion_tokens"] == 1
+    assert recorded[0]["cost"] == pytest.approx(1 / 1000 * 2 + 1 / 1000 * 4)
+
+
+def test_stream_retries_once_without_stream_options_on_400(monkeypatch, recorded):
+    """供应商 400 且提示不认识 stream_options 时，去掉参数重试一次。"""
+    first = FakeResponse(
+        {"error": "unknown field: stream_options"}, status_code=400
+    )
+    second = FakeResponse(lines=_sse({"choices": [{"delta": {"content": "a"}}]}))
+    payloads: list[dict] = []
+
+    def fake_post(url, **kwargs):
+        payloads.append(kwargs["json"])
+        return first if len(payloads) == 1 else second
+
+    monkeypatch.setattr(llm_client.requests, "post", fake_post)
+
+    assert list(llm_client.complete_stream("", "p", 5, config=CFG)) == ["a"]
+
+    assert "stream_options" in payloads[0]
+    assert "stream_options" not in payloads[1]
+    assert len(recorded) == 1
+    assert recorded[0]["cost"] is not None
+
+
+def test_stream_include_usage_can_be_disabled(monkeypatch, recorded):
+    monkeypatch.setenv("LLM_STREAM_INCLUDE_USAGE", "0")
+    response = FakeResponse(lines=_sse({"choices": [{"delta": {"content": "a"}}]}))
+    posts = _install_post(monkeypatch, response)
+
+    assert list(llm_client.complete_stream("", "p", 5, config=CFG)) == ["a"]
+
+    assert "stream_options" not in posts[0]["json"]
+    assert recorded[0]["completion_tokens"] == 1
 
 
 # ---------------------------------------------------------------- Agent 多轮
@@ -382,8 +417,10 @@ def test_stream_interruption_records_exactly_once(monkeypatch, recorded):
 
     assert len(recorded) == 1
     assert recorded[0]["scene"] == "qa"
-    assert recorded[0]["prompt_tokens"] is None
-    assert recorded[0]["cost"] is None
+    # 中断也是无 usage 的流：按已收到内容估算并计量。
+    assert recorded[0]["prompt_tokens"] >= 1
+    assert recorded[0]["completion_tokens"] >= 1
+    assert recorded[0]["cost"] is not None
     assert response.closed is True
 
 
@@ -412,6 +449,7 @@ def test_chat_stream_payload_stays_minimal(monkeypatch, recorded):
         "stream": True,
         "tools": tools,
         "tool_choice": choice,
+        "stream_options": {"include_usage": True},
     }
 
 
