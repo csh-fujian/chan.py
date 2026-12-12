@@ -29,7 +29,7 @@ import pandas as pd
 
 from ChanAnalyse.Common.CEnum import DATA_FIELD, KL_TYPE
 from ChanAnalyse.DataAPI.IngestUtil import iter_ingest_jobs, klu_to_row, load_config, validate
-from ChanAnalyse.DataAPI.KLineStore import KLineStore, DEFAULT_DB_PATH
+from ChanAnalyse.DataAPI.KLineStore import KLineStore, DEFAULT_DB_PATH, ctime_to_str
 from ChanAnalyse.DataAPI.RecomputeCursor import MemoryCursor, RecomputeCursor
 
 log = logging.getLogger("intraday_poll")
@@ -63,12 +63,14 @@ class CMairuiToday:
     请求返回该股**当日全部**分钟 bar，盘中轮询不必按 ``begin`` 分段回补，请求数
     比逐 bar 轮询省一个量级。
 
-    - ``begin_date`` / ``end_date`` 只为与其他分钟源保持同一构造签名而接收，
-      实际不使用；未收盘 bar 由 :func:`poll_once` 的 ``filter_closed_bars`` 剔除。
+    - 请求仍是「一次拿全当日」，但会丢弃 ``time_key <= begin_date``（库内水位）的行，
+      只 yield 新 bar，避免每分钟把当日全部 bar 重复 upsert（写放大）；已收盘分钟
+      bar 视为最终值，放弃「同日修订自愈」。
+    - 本来源**不负责跨日回补**：漏掉的交易日由外部 cron 调 ``CMairui`` 历史端点补齐。
     - 空数组（盘前/非交易日/无成交）是正常返回：yield 空、不报错，``run_once``
       因此不推进游标、不触发退避。
-    - 网络/接口错误失败开放（yield 空）；证书缺失属配置错误，直接抛出（与
-      ``CMairui`` 一致）。证书只从环境变量 ``MAIRUI_LICENCE`` 读取。
+    - 网络/接口错误失败开放（yield 空）；证书缺失属配置错误，由 :meth:`do_init`
+      在启动期抛出（与 ``CMairui`` 一致）。证书只从环境变量 ``MAIRUI_LICENCE`` 读取。
     """
 
     def __init__(self, code, k_type=KL_TYPE.K_5M, begin_date=None,
@@ -131,8 +133,29 @@ class CMairuiToday:
             item[DATA_FIELD.FIELD_TIME].minute,
             item[DATA_FIELD.FIELD_TIME].second,
         ))
+        # 同端点一次拿全当日，但只 yield 晚于库内水位（begin_date）的行：
+        # 省掉每分钟对当日已落库 bar 的重复 upsert，跨日回补交给外部 cron。
+        begin = str(self.begin_date) if self.begin_date else ""
+        if begin:
+            items = [it for it in items
+                     if ctime_to_str(it[DATA_FIELD.FIELD_TIME]) > begin]
         for item in items:
             yield CKLine_Unit(item)
+
+    # ------------------------------------------------------------------ 生命周期
+    @classmethod
+    def do_init(cls):
+        """启动期校验证书并建立共享客户端（委托 ``CMairui``；缺证书抛 ``RuntimeError``）。"""
+        from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+        CMairui.do_init()
+
+    @classmethod
+    def do_close(cls):
+        """释放与 ``CMairui`` 共享的客户端。"""
+        from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+        CMairui.do_close()
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +366,13 @@ def main(argv=None):
 
     # 分钟数据源：默认麦蕊「当日分钟增量」，akshare 为原东财路径（延迟导入）
     minute_cls = resolve_minute_source(args.source)
+    # 启动期校验（失败关闭）：缺证书/配置错误直接非零退出，避免每只股票每轮
+    # 打一条 ERROR、无限退避、零落库而 --once 仍返回 0。akshare 的 do_init 为空操作。
+    try:
+        minute_cls.do_init()
+    except RuntimeError as e:
+        log.error("分钟数据源初始化失败：%s", e)
+        return 1
 
     cursor = RecomputeCursor(args.pg_dsn) if args.pg_dsn else MemoryCursor()
     recompute_fn = None if args.no_recompute else make_recompute(db_path)

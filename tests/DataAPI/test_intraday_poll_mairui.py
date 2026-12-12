@@ -25,7 +25,7 @@ from ChanAnalyse.DataAPI.KLineStore import KLineStore, ctime_to_str
 from ChanAnalyse.DataAPI.MairuiAPI import CMairui
 from ChanAnalyse.DataAPI.MinuteAPI import CMinute
 from ChanAnalyse.DataAPI.RecomputeCursor import MemoryCursor
-from ChanAnalyse.DataAPI.mairui_client import MairuiClient
+from ChanAnalyse.DataAPI.mairui_client import MairuiClient, MairuiError
 
 import Data.intraday_poll as ip
 
@@ -41,11 +41,13 @@ def _minute_row(t, o, h, l, c, v=1000, a=10000.0, pc=None, sf=0):
 
 @pytest.fixture
 def mairui_client(monkeypatch):
-    """返回可配置响应行的麦蕊调用记录夹具。"""
-    holder = {"rows": [], "calls": []}
+    """返回可配置响应行/异常的麦蕊调用记录夹具。"""
+    holder = {"rows": [], "calls": [], "error": None}
 
     def fake_get(self, path, params=None, *, pro=False):
         holder["calls"].append({"path": path, "params": params or {}, "pro": pro})
+        if holder["error"] is not None:
+            raise holder["error"]
         return holder["rows"]
 
     monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
@@ -68,13 +70,13 @@ def test_mairui_source_uses_today_endpoint(mairui_client):
         source(
             code="sz.000001",
             k_type=KL_TYPE.K_5M,
-            begin_date="2026-12-11 09:30:00",
+            begin_date=None,
             end_date="2026-12-11 09:36:00",
             autype=AUTYPE.QFQ,
         ).get_kl_data()
     )
 
-    # 只调当日增量端点，不带 st/et（一次拿全当日，不按 begin 过滤）
+    # 只调当日增量端点，不带 st/et（一次拿全当日）
     assert mairui_client["calls"] == [
         {"path": f"/hsstock/today/000001.SZ/5/{LICENCE}", "params": {}, "pro": False}
     ]
@@ -83,6 +85,20 @@ def test_mairui_source_uses_today_endpoint(mairui_client):
         "2026-12-11 09:30:00",
         "2026-12-11 09:35:00",
     ]
+
+    # 已落库水位（begin_date）之前的 bar 在内存丢弃：仍只调一次端点，但不重复写
+    klus = list(
+        source(
+            code="sz.000001",
+            k_type=KL_TYPE.K_5M,
+            begin_date="2026-12-11 09:30:00",
+            end_date="2026-12-11 09:36:00",
+            autype=AUTYPE.QFQ,
+        ).get_kl_data()
+    )
+    assert [ctime_to_str(k.time) for k in klus] == ["2026-12-11 09:35:00"]
+    assert len(mairui_client["calls"]) == 2
+
     # CLI 默认走麦蕊
     assert ip.build_arg_parser().parse_args(["--config", "cfg.json"]).source == "mairui"
 
@@ -169,3 +185,74 @@ def test_closed_bar_filter_still_applies(mairui_client):
 
     assert wm == "2026-12-11 09:35:00"
     assert list(df["time_key"]) == ["2026-12-11 09:30:00", "2026-12-11 09:35:00"]
+
+
+# ---------------------------------------------------------------- 失败开放 / 参数校验
+def test_mairui_error_fails_open(mairui_client):
+    mairui_client["error"] = MairuiError("fake 503", code=503, retryable=True)
+
+    klus = list(
+        ip.CMairuiToday("sz.000001", k_type=KL_TYPE.K_5M).get_kl_data()
+    )
+
+    assert klus == []
+    assert len(mairui_client["calls"]) == 1
+
+
+def test_non_list_response_fails_open(mairui_client):
+    mairui_client["rows"] = {"error": "unexpected"}
+
+    assert list(
+        ip.CMairuiToday("sz.000001", k_type=KL_TYPE.K_5M).get_kl_data()
+    ) == []
+
+
+def test_non_minute_level_rejected(mairui_client):
+    with pytest.raises(ValueError):
+        list(ip.CMairuiToday("sz.000001", k_type=KL_TYPE.K_DAY).get_kl_data())
+
+
+# ---------------------------------------------------------------- main 装配
+def test_missing_licence_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.delenv("MAIRUI_LICENCE", raising=False)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text('{"stocks": []}', encoding="utf-8")
+
+    rc = ip.main([
+        "--config", str(cfg),
+        "--db-path", str(tmp_path / "t.duckdb"),
+        "--once", "--no-recompute",
+    ])
+
+    assert rc == 1
+
+
+def test_main_passes_selected_source_to_run_once(tmp_path, monkeypatch):
+    class DummySource:
+        init_calls = 0
+
+        @classmethod
+        def do_init(cls):
+            cls.init_calls += 1
+
+    captured = {}
+
+    monkeypatch.setattr(ip, "resolve_minute_source", lambda source: DummySource)
+    monkeypatch.setattr(
+        ip, "run_once",
+        lambda cfg, store, minute_cls, cursor, rec, now: captured.update(
+            minute_cls=minute_cls
+        ),
+    )
+
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text('{"stocks": []}', encoding="utf-8")
+    rc = ip.main([
+        "--config", str(cfg),
+        "--db-path", str(tmp_path / "t.duckdb"),
+        "--once", "--no-recompute",
+    ])
+
+    assert rc == 0
+    assert captured["minute_cls"] is DummySource
+    assert DummySource.init_calls == 1  # 启动期 do_init 被调用
