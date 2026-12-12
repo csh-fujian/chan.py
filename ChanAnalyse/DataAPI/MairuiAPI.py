@@ -138,13 +138,20 @@ def _parse_time(raw, *, auto: bool) -> CTime:
 _CALENDAR_NAME = "XSHG"
 _calendar = None
 _calendar_loaded = False
+_calendar_error: str | None = None
 #: 已告警过的失败开放原因（避免逐行刷屏）。
 _warned_fail_open: set = set()
+#: ``(id(日历), freq) → {Period: 该周期最后一个交易日}``，避免逐根 bar 全量扫描 sessions。
+_period_last_cache: dict = {}
 
 
 def _get_calendar():
-    """懒加载并缓存 XSHG 交易日历；不可用时返回 ``None``（失败开放）。"""
-    global _calendar, _calendar_loaded
+    """懒加载并缓存 XSHG 交易日历；不可用时返回 ``None``（失败开放）。
+
+    加载失败的详细原因留给 :func:`normalize_bar_time` 在真正需要归一时告警，
+    这样没有周/月线请求的进程不会产生无关 warning。
+    """
+    global _calendar, _calendar_loaded, _calendar_error
     if not _calendar_loaded:
         _calendar_loaded = True
         try:
@@ -152,41 +159,78 @@ def _get_calendar():
 
             _calendar = xcals.get_calendar(_CALENDAR_NAME)
         except Exception as exc:  # 缺少可选依赖或日历加载失败
-            log.warning("交易日历 %s 不可用，周/月线保留原始日期：%s", _CALENDAR_NAME, exc)
             _calendar = None
+            _calendar_error = f"{type(exc).__name__}: {exc}"
     return _calendar
 
 
-def _last_trading_day(day: datetime.date, freq: str) -> datetime.date | None:
-    """``day`` 所在自然周/月（``freq`` 为 ``"W"``/``"M"``）的最后一个交易日。
+def _period_of(day: datetime.date, freq: str):
+    """``datetime.date`` → pandas ``Period``（``freq`` 为 ``"W"`` 周一至周日 / ``"M"``）。"""
+    import pandas as pd
 
-    返回 ``None`` 表示日历不可用或日期超出日历覆盖范围，由调用方失败开放。
-    """
-    cal = _get_calendar()
-    if cal is None:
-        return None
+    return pd.Timestamp(day).to_period(freq)
+
+
+def _period_last_sessions(cal, freq: str) -> dict:
+    """``freq`` 的自然周期 → 该周期最后一个交易日；日历首次使用时算一次并缓存。"""
+    key = (id(cal), freq)
+    cached = _period_last_cache.get(key)
+    if cached is not None:
+        return cached
+
+    sessions = cal.sessions
+    periods = sessions.to_period(freq)
+    cached = {}
+    # sessions 升序，后写入的即为该周期的最后一个交易日
+    for session, period in zip(sessions, periods):
+        cached[period] = session.date()
+    _period_last_cache[key] = cached
+    return cached
+
+
+def _coverage_bounds(cal) -> tuple[datetime.date | None, datetime.date | None]:
+    """日历覆盖区间 ``(首个交易日, 最后一个交易日)``；取不到时返回 ``(None, None)``。"""
     try:
-        import pandas as pd
+        return cal.first_session.date(), cal.last_session.date()
+    except Exception:
+        try:
+            sessions = cal.sessions
+            return sessions[0].date(), sessions[-1].date()
+        except Exception:
+            return None, None
 
-        sessions = cal.sessions
-        periods = sessions.to_period(freq)
-        target = pd.Timestamp(day).to_period(freq)
-        same = sessions[periods == target]
-        if len(same) == 0:  # 超出日历覆盖范围
-            return None
-        return same[-1].date()
+
+def _last_trading_day(cal, period, freq: str) -> datetime.date | None:
+    """``period`` 所在自然周/月的最后一个交易日在日历内存在时返回其日期，否则 ``None``。
+
+    与 ``IngestUtil._last_period_session`` 的差异：那边用于推算「此刻应有的最新
+    time_key」，周期尚未走完时回退上一周期；这里只做历史 bar 的时间归一，
+    麦蕊只返回已走完的周/月，因此总是取原始日期所在周期的最后一个交易日，
+    周期是否走完由调用方（T6 的未走完过滤）负责。
+    """
+    try:
+        return _period_last_sessions(cal, freq).get(period)
     except Exception as exc:
-        log.warning("交易日历归一失败（%s %s）：%s", freq, day, exc)
+        log.warning("交易日历归一失败（%s %s）：%s", freq, period, exc)
         return None
 
 
-def normalize_bar_time(t_raw, k_type: KL_TYPE) -> CTime:
+def _warn_once(key, msg, *args) -> None:
+    """同一失败原因只告警一次，避免整段历史逐根 bar 刷屏。"""
+    if key in _warned_fail_open:
+        return
+    _warned_fail_open.add(key)
+    log.warning(msg, *args)
+
+
+def normalize_bar_time(t_raw: str, k_type: KL_TYPE) -> CTime:
     """把麦蕊 ``t`` 归一为项目约定的 time_key 语义。
 
     - 日线及以上：``00:00:00`` + ``auto=True``（读回落在当日 23:59，成为分钟线父级）；
     - 分钟线：保留原始收盘时刻，``auto=False``；
     - 周线/月线：麦蕊标自然周周日 / 自然月末，统一映射到该周/月最后一个交易日。
-      日历不可用或日期超出覆盖范围时保留原日期（失败开放，只告警一次）。
+      日历不可用、日期超出日历覆盖范围（如 XSHG 仅预计算到某年年底）或该周期
+      内无交易日时保留原日期（失败开放），并给出带覆盖边界的 warning。
     """
     auto = k_type.value >= KL_TYPE.K_DAY.value
     time = _parse_time(t_raw, auto=auto)
@@ -195,19 +239,43 @@ def normalize_bar_time(t_raw, k_type: KL_TYPE) -> CTime:
 
     freq = "W" if k_type is KL_TYPE.K_WEEK else "M"
     day = datetime.date(time.year, time.month, time.day)
-    last = _last_trading_day(day, freq)
-    if last is None:
-        key = (k_type, "calendar")
-        if key not in _warned_fail_open:
-            _warned_fail_open.add(key)
-            log.warning(
-                "交易日历不可用或超出覆盖范围，%s 线保留原始日期 %s（失败开放）",
-                k_type.name, day,
-            )
+
+    cal = _get_calendar()
+    if cal is None:
+        _warn_once(
+            ("calendar_unavailable", k_type),
+            "交易日历不可用（%s），%s 线保留原始日期 %s（失败开放）",
+            _calendar_error or "未知原因", k_type.name, day,
+        )
         return time
-    if last == day:
-        return time
-    return CTime(last.year, last.month, last.day, 0, 0, auto=True)
+
+    period = _period_of(day, freq)
+    last = _last_trading_day(cal, period, freq)
+    if last is not None:
+        if last == day:
+            return time
+        return CTime(last.year, last.month, last.day, 0, 0, auto=True)
+
+    first, covered_until = _coverage_bounds(cal)
+    if covered_until is not None and period.start_time.date() > covered_until:
+        _warn_once(
+            ("calendar_coverage_after", k_type),
+            "%s 交易日历仅覆盖到 %s，%s 线 %s 及之后未归一（失败开放，保留原始日期）",
+            _CALENDAR_NAME, covered_until, k_type.name, day,
+        )
+    elif first is not None and period.end_time.date() < first:
+        _warn_once(
+            ("calendar_coverage_before", k_type),
+            "%s 交易日历仅覆盖自 %s，%s 线 %s 及之前未归一（失败开放，保留原始日期）",
+            _CALENDAR_NAME, first, k_type.name, day,
+        )
+    else:
+        _warn_once(
+            ("calendar_empty_period", k_type, period),
+            "%s 周期内无交易日，%s 线保留原始日期 %s（失败开放）",
+            period, k_type.name, day,
+        )
+    return time
 
 
 def _format_bound(value) -> str | None:

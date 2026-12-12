@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 
+import pandas as pd
 import pytest
 
 from ChanAnalyse.Common.CEnum import KL_TYPE
@@ -96,3 +97,59 @@ def test_get_kl_data_weekly_uses_last_trading_day(monkeypatch):
 
     assert (klu.time.year, klu.time.month, klu.time.day) == (2026, 12, 11)
     assert (klu.time.hour, klu.time.minute) == (0, 0)
+
+
+# ------------------------------------------------------------ 日历覆盖边界
+class _FakeCalendar:
+    """只提供归一逻辑用到的字段，模拟「日历只覆盖到某一天」。"""
+
+    def __init__(self, sessions):
+        self.sessions = pd.DatetimeIndex(sessions)
+        self.first_session = self.sessions[0]
+        self.last_session = self.sessions[-1]
+
+
+@pytest.fixture
+def short_calendar(monkeypatch):
+    """把日历替换成仅覆盖 2026-12-28 … 2026-12-31 的假日历。"""
+    cal = _FakeCalendar(["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"])
+    monkeypatch.setattr(mairui_mod, "_get_calendar", lambda: cal)
+    monkeypatch.setattr(mairui_mod, "_warned_fail_open", set())
+    monkeypatch.setattr(mairui_mod, "_period_last_cache", {})
+    return cal
+
+
+def test_week_beyond_calendar_coverage_warns_with_cutoff(short_calendar, caplog):
+    """超出日历覆盖：保留原日期，warning 必须带覆盖截止日，便于运维发现。"""
+    with caplog.at_level(logging.WARNING, logger="mairui"):
+        ct = normalize_bar_time("2027-01-10", KL_TYPE.K_WEEK)
+
+    assert _ymdhms(ct) == (2027, 1, 10, 0, 0, 0)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("2026-12-31" in msg and "未归一" in msg for msg in messages)
+
+
+def test_partial_week_at_calendar_boundary_still_maps(short_calendar):
+    """跨覆盖截止日的那一周仍有交易日：照常归一到截止日，而不是失败开放。"""
+    # 2027-01-03（周日）属于 2026-12-28 起的那一周，最后交易日 2026-12-31
+    ct = normalize_bar_time("2027-01-03", KL_TYPE.K_WEEK)
+
+    assert _ymdhms(ct) == (2026, 12, 31, 0, 0, 0)
+
+
+def test_out_of_coverage_warns_only_once(short_calendar, caplog):
+    """整段历史逐根 bar 不刷屏：同一失败原因只告警一次。"""
+    with caplog.at_level(logging.WARNING, logger="mairui"):
+        normalize_bar_time("2027-01-10", KL_TYPE.K_WEEK)
+        normalize_bar_time("2027-01-17", KL_TYPE.K_WEEK)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert len([msg for msg in messages if "未归一" in msg]) == 1
+
+
+def test_weekly_cross_year_week_stays_in_one_period():
+    """跨年周：2026-01-04（周日）属于 2025-12-29 起的那一周，归一到 2025-12-31。"""
+    ct = normalize_bar_time("2026-01-04", KL_TYPE.K_WEEK)
+
+    assert _ymdhms(ct) == (2025, 12, 31, 0, 0, 0)
+
