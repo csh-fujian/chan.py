@@ -45,7 +45,7 @@ Phase 1 只完成了 Task 1–3，以下产物是本阶段的前提，**执行�
 4. **历史深度（✅ 2.0 已实测定量）**：
    - 5 个股池**≥ 1500 自然日**（`ztgc/2022-11-02/` 仍 200）→ `market_daily` **可回补数年**（旧稿「约 30 天」被实测推翻）；注意 2024 前 `dm` 带 `sh/sz` 前缀且缺 `fbt/lbt/zbc/tj/lbc`；
    - 板块资金三接口**只有当日快照**（实测 `t` 全为同一时间戳）→ `sector_daily` **不能回补，只能从今天起积累**（**优先级最高，越早开跑越好**）；
-   - `/higg/*` 资金排名**只有当日截面** → 主力/散户净流入的历史必须用 `/hsstock/history/transaction/` 自算（实测 **105 字段**，非 73），`st`/`et` 必须成对（单侧 422），单次 ≤365 自然日；主力净额 = `jlrddcjzl + jlrcddcjzl`（**无裸 `jlrdd` 键**）。
+   - `/higg/*` 资金排名**只有当日截面** → 主力/散户净流入的历史必须用 `/hsstock/history/transaction/` 自算（实测 **105 字段**，非 73），`st`/`et` 必须成对（单侧 422），单次 ≤365 自然日；主力净额 = **`(zmbddcjzl+zmbtdcjzl) − (zmsddcjzl+zmstdcjzl)`**（`bdm*` 与 `zm*` 是同一笔两侧，不能相加；`jlr*` 系列实测不可用）。
 5. **因子计次与历史**：`/factor/batch`（≤50 股 × ≤20 因子，可指定 `trade_date`，**计 10 次**，`_raw/factordata.txt:3956-3959`）是唯一可行的落库路径；`/factor/history` 单股单因子 ≤365 点、计 5 次（`_raw/factordata.txt:4636`）→ 回补 200×85 不可行。**2.0 实测 `/factor/list` = 85 个、11 分类、tier ∈ {free,plus,pro}，pro 档实测可用**；仍须动态拉清单，不硬编码。`/factor/screen` **只认 `>` `<`**，且 `pe_ttm>5` 返回空 items → 5.x 前必须再验。
 6. **调用量**：封成比均值要逐股调 `lup/limit`（单股接口）→ 200 只股池可控，全市场不可；板块内涨停聚集要用涨停池 `hy` 或 `sector_map` 聚合，不能逐股取。
 7. **`stock_industry` 写入语义冲突**：现有 `upsert_industries(code, industries)` 先 `DELETE FROM stock_industry WHERE code=%s` 再逐条插入（`WebAPI/stock_store.py:741-766`），主键是 `(code, industry_name)`——**多类型（申万/概念/证监会）写入会互相删除**，必须先改语义。
@@ -107,7 +107,7 @@ Expected: 每组都有结果或明确错误；**无 503/429 风暴**（若出现
 4. `lup/limit` 的 `vr` 量纲？→ **百分数原值**；不能用涨停池 `zj/cje` 近似（`zj` 是封单额但无成交额分母的可靠对账），单股重试后稳定。§2.7
 5. 全市场涨跌家数？→ **用 `/hsrl/ssjy/all/` 的 `p` vs `yc` 自算**，剔除 `dm` 首位 5/1（ETF/转债，占 28%）。§2.9
 6. `/hizj/lxlr/` 的 `ts`？→ **可用，= 连续净流入天数**，但有脏值（max 5562），>1000 置 NULL。§2.11
-7. `transaction` 主力净流入口径？→ 105 字段，无裸 `jlrdd`；**主力净额 = `jlrddcjzl + jlrcddcjzl`**。§2.8
+7. `transaction` 主力净流入口径？→ **`(zmbdd+zmbtd)−(zmsdd+zmstd)`（cjzl）**；`bdm*≡zm*` 两侧不可相加，`jlr*` 不可用。§2.8
 8. 因子：实际数与 tier？→ **85 个 / 11 分类 / tier free+plus+pro 全可用**；`trade_date` 历史截面可用；`batch`/`screen` 计 10 次；**`screen` 只认 `>` `<` 且返回可疑**。§2.10
 
 - [x] **Step 4: 提交** ✅ 2026-12-13
@@ -724,6 +724,19 @@ git commit -m "重构：DuckDB 读取收敛到统一 reader（清零剩余 4 处
 ---
 
 ### Task 2.9: `kline` 索引
+
+> **执行状态（2026-12-13）**：✅ **已实测并裁定「建索引」**（`KLineStore._LAZY_INDEXES`，提交 `2a1f1da`）。
+>
+> **结论经过一次推翻**：先在小库（10 万行）测得「零收益 + 写入退化 14%」，另一轮据此回滚；随后在**生产规模**复现并区分「索引本身」与「ANALYZE 统计信息」：
+>
+> | 场景 | 无索引 | 有索引 | 有索引+ANALYZE |
+> |---|---|---|---|
+> | **1205 万行**（200 只 × 250 天日线+分钟）水位 | 2.10 ms | 1.34 ms | 1.48 ms |
+> | 　200 只 × 90 天取数 | 25.6 ms | 10.8 ms | 10.3 ms |
+> | 　upsert 1 万行 | 102.4 ms | 36.1 ms | 31.4 ms |
+> | **1375 万行**（7000 只）水位 | 7.66 ms | 7.02 ms | 7.01 ms |
+>
+> **裁定**：两种规模下都不劣化，生产规模收益最大 → **保留索引**；「写入退化」只在 10 万行小库出现（毫秒级差异，生产无意义）。完整数据见 `_raw/实测记录-phase2接口.md` §2.13/§2.13.1。小库实测的 `EXPLAIN` 结论不能外推到生产规模。
 
 **Files:**
 - Modify: `ChanAnalyse/DataAPI/KLineStore.py`（惰性 DDL 加索引）
