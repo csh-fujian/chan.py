@@ -18,6 +18,10 @@ HTTP 错误码、退避重试与限速由 :class:`MairuiClient` 处理。
 - 构造 ``CKLine_Unit`` 前先修正 OHLC，避免脏数据触发 ``KL_DATA_INVALID``；
 - 周线/月线 ``t`` 是自然周周日 / 自然月末，归一到该周/月最后一个交易日；
   日历不可用时失败开放（保留原始日期 + warning）；
+- 周线/月线只在所属周期走完后才 yield：麦蕊在周期未走完时就返回该 bar，
+  这里用「周期最后交易日 vs 截至当前已收盘的最后一个交易日」判定并跳过；
+- 停牌 bar（``sf=1`` 或 ``v=0`` 且 ``a=0``）默认丢弃，与 BaoStock 路径下
+  「停牌日是缺口」一致；``keep_suspended=True`` 时保留（供后续改为打标）；
 - ``SetBasciInfo`` 绝不联网（基类 ``__init__`` 末尾无条件调用，且每个级别一个实例）。
 """
 
@@ -55,6 +59,11 @@ _DIVIDEND_MAP = {
 }
 
 _MARKETS = frozenset({"SH", "SZ", "BJ"})
+
+#: A 股收盘时刻（自 00:00 起的分钟数）：15:00 之后当日交易日才算完整收盘。
+_CLOSE_MINUTES = 15 * 60
+#: 固定东八区：不依赖系统时区与 tzdata，避免判定「当前交易日」时出现时区漂移。
+_BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
 #: 证书只从环境变量读取，绝不落代码/日志。
 _LICENCE_ENV = "MAIRUI_LICENCE"
@@ -278,6 +287,84 @@ def normalize_bar_time(t_raw: str, k_type: KL_TYPE) -> CTime:
     return time
 
 
+def _beijing_now() -> datetime.datetime:
+    """当前北京时间；独立成函数便于测试冻结时间（monkeypatch）。"""
+    return datetime.datetime.now(_BEIJING_TZ)
+
+
+def _completed_session(cal, now: datetime.datetime | None = None) -> datetime.date | None:
+    """截至 ``now`` 已经完整收盘的最后一个交易日；无法判定时返回 ``None``（失败开放）。
+
+    - 交易日：15:00 收盘后才算走完，否则退回上一交易日（周五盘中不含当日）；
+    - 非交易日（周末/节假日）：退回此前最近的交易日。
+
+    与 ``IngestUtil._visible_session(..., intraday=False)`` 语义一致，这里本地实现
+    以避免为过滤逻辑引入 ``IngestUtil``（其依赖 DuckDB 等较重模块）。
+    """
+    import pandas as pd
+
+    if now is None:
+        now = _beijing_now()
+    day = now.date()
+    minutes = now.hour * 60 + now.minute
+    try:
+        today = pd.Timestamp(day)
+        if cal.is_session(today):
+            if minutes >= _CLOSE_MINUTES:
+                return day
+            return cal.previous_session(today).date()
+        return cal.date_to_session(today, direction="previous").date()
+    except Exception as exc:
+        _warn_once(
+            ("session_asof",),
+            "交易日历判定当前交易日失败（%s），跳过未走完过滤（失败开放）：%s", day, exc,
+        )
+        return None
+
+
+def _is_unfinished_period_bar(t_raw, k_type: KL_TYPE, as_of: datetime.date) -> bool:
+    """周/月 bar 所属周期在 ``as_of`` 时是否尚未走完（未走完 → 应跳过）。
+
+    ``as_of`` 是「截至当前已完整收盘的最后一个交易日」。日历不可用、日期超出
+    覆盖范围或 ``t`` 无法解析时返回 ``False``（失败开放：保留该 bar；解析错误
+    仍由 :func:`_create_item_dict` 抛出带上下文的 ``ValueError``）。
+    """
+    if k_type not in (KL_TYPE.K_WEEK, KL_TYPE.K_MON) or t_raw is None:
+        return False
+    cal = _get_calendar()
+    if cal is None:
+        return False
+    try:
+        time = _parse_time(t_raw, auto=True)
+    except ValueError:
+        return False
+    day = datetime.date(time.year, time.month, time.day)
+    freq = "W" if k_type is KL_TYPE.K_WEEK else "M"
+    last = _last_trading_day(cal, _period_of(day, freq), freq)
+    return last is not None and last > as_of
+
+
+def _is_suspended_row(row: dict) -> bool:
+    """判定停牌 bar：``sf=1``，或 ``v``/``a`` 均为 0（麦蕊停牌行实测为后者）。
+
+    仅在 ``v``、``a`` 两个字段都存在时才按「双 0」判定，避免数据源未提供
+    成交量字段时把整段历史误判为停牌。
+    """
+    sf = row.get("sf")
+    if sf is not None and sf != "":
+        try:
+            if float(sf) == 1:
+                return True
+        except (TypeError, ValueError):
+            pass
+    if "v" not in row or "a" not in row:
+        return False
+    try:
+        return _num(row["v"]) == 0 and _num(row["a"]) == 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _format_bound(value) -> str | None:
     """把 begin/end 日期转成麦蕊要求的 ``YYYYMMDD`` / ``YYYYMMDDhhmmss``。"""
     if value is None or value == "":
@@ -374,12 +461,22 @@ class CMairui(CCommonStockApi):
         begin_date=None,
         end_date=None,
         autype=AUTYPE.QFQ,
+        keep_suspended: bool = False,
     ):
         super(CMairui, self).__init__(code, k_type, begin_date, end_date, autype)
+        #: 停牌 bar 是否保留。默认丢弃（停牌日是缺口）；置 True 时保留并入库，
+        #: 供后续改为「保留 + 打标」使用（需同步核对量能判据对 volume=0 的假设）。
+        self.keep_suspended = keep_suspended
 
     # ------------------------------------------------------------------ 数据
     def get_kl_data(self):
-        """按时间升序 yield ``CKLine_Unit``；取数失败时失败开放（yield 空）。"""
+        """按时间升序 yield ``CKLine_Unit``；取数失败时失败开放（yield 空）。
+
+        过滤规则：
+
+        - 停牌 bar（``sf=1`` 或 ``v=0`` 且 ``a=0``）默认丢弃，``keep_suspended=True`` 时保留；
+        - 周线/月线在所属周期最后一个交易日收盘前不 yield（麦蕊会提前返回未走完的 bar）。
+        """
         period = _PERIOD_MAP.get(self.k_type)
         if period is None:
             raise ValueError(f"MairuiAPI 不支持该级别：{self.k_type}")
@@ -409,8 +506,22 @@ class CMairui(CCommonStockApi):
             log.warning("麦蕊返回不是数组，失败开放：type=%s", type(rows).__name__)
             return
 
+        # 周/月未走完过滤的基准交易日：只算一次；日历不可用时为 None（失败开放，不过滤）。
+        as_of = None
+        if self.k_type in (KL_TYPE.K_WEEK, KL_TYPE.K_MON):
+            cal = _get_calendar()
+            if cal is not None:
+                as_of = _completed_session(cal)
+
         items = []
         for row in rows:
+            if not self.keep_suspended and _is_suspended_row(row):
+                log.debug("麦蕊停牌 bar 丢弃：code=%s time=%s", self.code, row.get("t"))
+                continue
+            if as_of is not None and _is_unfinished_period_bar(row.get("t"), self.k_type, as_of):
+                log.debug("麦蕊 %s 线未走完，跳过：code=%s time=%s as_of=%s",
+                          self.k_type.name, self.code, row.get("t"), as_of)
+                continue
             item = _create_item_dict(row, self.code, k_type=self.k_type)
             if item is not None:
                 items.append(item)

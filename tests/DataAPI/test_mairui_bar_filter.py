@@ -1,0 +1,165 @@
+# -*- coding: utf-8 -*-
+"""麦蕊「未走完的周/月 bar」与「停牌 bar」过滤测试。
+
+项目约定（与 ``IngestUtil.expected_latest_time_key`` 一致）：
+
+- 周线/月线 bar 只在所属周/月**走完**后才出现。麦蕊会在周期未走完时就返回
+  该 bar（例如周三返回 ``t=<本周周日>``），因此 ``get_kl_data`` 必须比较
+  「该 bar 所属周/月的最后交易日」与「截至当前已完整收盘的最后一个交易日」，
+  未走完则跳过。
+- 停牌 bar（``sf=1`` 或 ``v=0`` 且 ``a=0``）默认丢弃，与 BaoStock 路径下
+  「停牌日是缺口」一致；构造参数 ``keep_suspended=True`` 时保留。
+
+全部不触网、不连库；交易日历为本地 ``exchange_calendars`` 的 XSHG，
+「当前时间」由 monkeypatch ``_beijing_now`` 冻结，避免依赖运行机器的时钟。
+"""
+
+from __future__ import annotations
+
+import datetime
+
+import pytest
+
+from ChanAnalyse.Common.CEnum import DATA_FIELD, KL_TYPE
+from ChanAnalyse.DataAPI import MairuiAPI as mairui_mod
+from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+from ChanAnalyse.DataAPI.mairui_client import MairuiClient
+
+LICENCE = "TEST-LICENCE-FAKE-0000"
+BEIJING = datetime.timezone(datetime.timedelta(hours=8))
+
+
+@pytest.fixture
+def fake_rows(monkeypatch):
+    """替换 MairuiClient.get：证书用假值，返回行由测试通过 ``fake_rows`` 设置。"""
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    state = {"rows": []}
+
+    def fake_get(self, path, params=None, *, pro=False):
+        return state["rows"]
+
+    monkeypatch.setattr(MairuiClient, "get", fake_get)
+    return state
+
+
+def _freeze_now(monkeypatch, *args):
+    """冻结当前北京时间（``_beijing_now`` 为模块级函数，便于替换）。"""
+    frozen = datetime.datetime(*args, tzinfo=BEIJING)
+    monkeypatch.setattr(mairui_mod, "_beijing_now", lambda: frozen)
+
+
+def _row(t, *, o=10.0, h=10.2, l=9.9, c=10.1, v=1000, a=10000.0, pc=10.0, sf=0):
+    return {"t": t, "o": o, "h": h, "l": l, "c": c, "v": v, "a": a, "pc": pc, "sf": sf}
+
+
+def _consume(k_type, **kwargs):
+    return list(CMairui("sz.000001", k_type=k_type, **kwargs).get_kl_data())
+
+
+def _ymd(klu):
+    return (klu.time.year, klu.time.month, klu.time.day)
+
+
+# ------------------------------------------------------------ 未走完的周/月
+def test_unfinished_week_bar_is_not_yielded(fake_rows, monkeypatch):
+    """周三收盘后，本周（12-07…12-13）最后交易日 12-11 尚未到 → 不 yield。"""
+    _freeze_now(monkeypatch, 2026, 12, 9, 15, 30)
+    fake_rows["rows"] = [_row("2026-12-13")]
+
+    assert _consume(KL_TYPE.K_WEEK) == []
+
+
+def test_finished_week_bar_is_yielded(fake_rows, monkeypatch):
+    """周六：本周最后一个交易日（周五 12-11）已过去 → 本周 bar 照常 yield。"""
+    _freeze_now(monkeypatch, 2026, 12, 12, 10, 0)
+    fake_rows["rows"] = [
+        _row("2026-12-06"),   # 上一周 → 最后交易日 12-04
+        _row("2026-12-13"),   # 本周 → 最后交易日 12-11
+    ]
+
+    klus = _consume(KL_TYPE.K_WEEK)
+
+    assert [_ymd(k) for k in klus] == [(2026, 12, 4), (2026, 12, 11)]
+
+
+def test_unfinished_month_bar_is_not_yielded(fake_rows, monkeypatch):
+    """12-09 时 12 月尚未走完（最后交易日 12-31）→ 只保留已走完的 11 月 bar。"""
+    _freeze_now(monkeypatch, 2026, 12, 9, 15, 30)
+    fake_rows["rows"] = [
+        _row("2026-11-30"),   # 11 月已走完 → 最后交易日 11-30
+        _row("2026-12-31"),   # 12 月未走完 → 丢弃
+    ]
+
+    klus = _consume(KL_TYPE.K_MON)
+
+    assert [_ymd(k) for k in klus] == [(2026, 11, 30)]
+
+
+def test_week_bar_on_last_session_before_close_is_not_yielded(fake_rows, monkeypatch):
+    """周五盘中（13:00）虽已是本周最后一个交易日，但尚未收盘 → 本周 bar 仍不 yield。"""
+    _freeze_now(monkeypatch, 2026, 12, 11, 10, 0)
+    fake_rows["rows"] = [_row("2026-12-13")]
+
+    assert _consume(KL_TYPE.K_WEEK) == []
+
+
+def test_week_bar_on_last_session_after_close_is_yielded(fake_rows, monkeypatch):
+    """周五收盘后（15:00）本周已走完 → 本周 bar yield。"""
+    _freeze_now(monkeypatch, 2026, 12, 11, 15, 0)
+    fake_rows["rows"] = [_row("2026-12-13")]
+
+    [klu] = _consume(KL_TYPE.K_WEEK)
+
+    assert _ymd(klu) == (2026, 12, 11)
+
+
+def test_unfinished_filter_fails_open_without_calendar(fake_rows, monkeypatch):
+    """日历不可用无法判定是否走完 → 失败开放：保留 bar（时间退回麦蕊原始日期）。"""
+    _freeze_now(monkeypatch, 2026, 12, 9, 15, 30)
+    monkeypatch.setattr(mairui_mod, "_get_calendar", lambda: None)
+    monkeypatch.setattr(mairui_mod, "_warned_fail_open", set())
+    fake_rows["rows"] = [_row("2026-12-13")]
+
+    [klu] = _consume(KL_TYPE.K_WEEK)
+
+    assert _ymd(klu) == (2026, 12, 13)
+
+
+# ---------------------------------------------------------------- 停牌 bar
+def _suspended_row(t="2026-12-10"):
+    # 停牌：sf=1、v=0、a=0、OHLC 全等于前收，是合法 K 线
+    return _row(t, o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, pc=10.0, sf=1)
+
+
+def test_suspended_bar_is_dropped_by_default(fake_rows):
+    fake_rows["rows"] = [
+        _row("2026-12-09", c=10.1),
+        _suspended_row(),
+        _row("2026-12-11", c=10.3),
+    ]
+
+    klus = _consume(KL_TYPE.K_DAY)
+
+    assert [_ymd(k) for k in klus] == [(2026, 12, 9), (2026, 12, 11)]
+
+
+def test_zero_volume_bar_dropped_even_without_sf_flag(fake_rows):
+    """``sf`` 未置位但成交量为 0 且成交额为 0，同样视为停牌缺口。"""
+    fake_rows["rows"] = [
+        _row("2026-12-09"),
+        _row("2026-12-10", o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, sf=0),
+    ]
+
+    assert [_ymd(k) for k in _consume(KL_TYPE.K_DAY)] == [(2026, 12, 9)]
+
+
+def test_suspended_bar_kept_when_configured(fake_rows):
+    """``keep_suspended=True``：停牌 bar 保留（OHLC 合法、volume=0）。"""
+    fake_rows["rows"] = [_row("2026-12-09", c=10.1), _suspended_row()]
+
+    klus = _consume(KL_TYPE.K_DAY, keep_suspended=True)
+
+    assert [_ymd(k) for k in klus] == [(2026, 12, 9), (2026, 12, 10)]
+    suspended = klus[-1]
+    assert (suspended.open, suspended.high, suspended.low, suspended.close) == (10.0, 10.0, 10.0, 10.0)
+    assert suspended.trade_info.metric[DATA_FIELD.FIELD_VOLUME] == 0
