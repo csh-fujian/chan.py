@@ -25,6 +25,11 @@ PER_KIND_CONCURRENCY: dict[str, int] = {
     "signal_sync": 1,
     "outcome_eval": 1,
     "alert_eod": 1,
+    # Phase 2 日频底座快照：各自串行（单次采集即可，不与自身并发）。
+    "market_snapshot": 1,
+    "sector_snapshot": 1,
+    "money_flow_snapshot": 1,
+    "factor_snapshot": 1,
 }
 
 # 模块级运行时状态：事件循环、队列、调度协程、每类型信号量、在飞任务

@@ -43,6 +43,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 KL_INGEST_AT = os.environ.get("KL_INGEST_AT", "15:35")
 EOD_POST_AT = os.environ.get("EOD_POST_AT", "17:00")
 KL_INGEST_TIMEOUT_SECONDS = int(os.environ.get("KL_INGEST_TIMEOUT_SECONDS", "1800"))
+# 单个快照脚本超时（Phase 2）：板块 576+496 行、因子 17 次 batch，600s 充裕。
+SNAPSHOT_TIMEOUT_SECONDS = int(os.environ.get("SNAPSHOT_TIMEOUT_SECONDS", "600"))
 KL_INGEST_CONFIG = os.environ.get("KL_INGEST_CONFIG", "")
 # EOD_CHAIN_ENABLED=0 关闭整条日终链路（回滚手段：关调度即可）；
 # 兼容 0/false/off/no（大小写不敏感）。
@@ -74,6 +76,15 @@ POST_STEPS = (
     ("signal_sync", lambda today: _run_signal_sync()),
     ("outcome_eval", lambda today: outcome.evaluate_due(today)),
     ("alert_eod", lambda today: alert_engine.run_eod()),
+    # Phase 2 日频底座快照（各自独立子进程；单步失败不中断后续）。
+    # 顺序：市场 → 板块 → 资金 → 因子；复盘要读这些表，故在 market_review 之前。
+    ("market_snapshot", lambda today: _run_snapshot_script("snapshot_market.py", today)),
+    ("sector_snapshot", lambda today: _run_snapshot_script("snapshot_sector.py", today)),
+    (
+        "money_flow_snapshot",
+        lambda today: _run_snapshot_script("snapshot_money_flow.py", today),
+    ),
+    ("factor_snapshot", lambda today: _run_snapshot_script("snapshot_factor.py", today)),
     # 大盘复盘（模板 + 可选 LLM 摘要 + 推送）；失败只记日志，不中断链路。
     ("market_review", lambda today: review_service.generate(today)),
 )
@@ -246,6 +257,54 @@ def _run_ingest_script(config_path: str) -> dict:
     if proc.returncode != 0:
         raise RuntimeError(
             "灌数脚本退出码 %s: %s"
+            % (proc.returncode, result["stderr_tail"] or result["stdout_tail"])
+        )
+    return result
+
+
+def _run_snapshot_script(script: str, trade_date: date) -> dict:
+    """以子进程跑 ``Data/snapshot_*.py``（Phase 2 日频底座快照）。
+
+    脚本缺失时返回 ``{"skipped": ...}``（部署容错：快照脚本先于日终链路
+    上线是常态，不能让 EOD 因缺脚本而整段失败）。脚本自身退出码非零则抛
+    ``RuntimeError``，由 ``_run_post_steps`` 记日志 + 发 ``task.failed``，
+    后续步骤继续。
+    """
+    path = REPO_ROOT / "Data" / script
+    if not path.exists():
+        log.warning("快照脚本缺失，跳过: %s", path)
+        return {"skipped": f"{script} 不存在"}
+
+    cmd = [sys.executable, str(path), "--date", trade_date.isoformat()]
+    db_path = _db_path()
+    if db_path:
+        cmd += ["--db-path", db_path]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=SNAPSHOT_TIMEOUT_SECONDS,
+            env=_ingest_env(),
+        )
+    except subprocess.TimeoutExpired as e:
+        tail = _decode_tail(e.stderr) or _decode_tail(e.stdout)
+        raise RuntimeError(
+            "快照脚本超时（%ss）: %s%s"
+            % (SNAPSHOT_TIMEOUT_SECONDS, script, (": " + tail) if tail else "")
+        ) from e
+
+    result = {
+        "returncode": proc.returncode,
+        "stdout_tail": (proc.stdout or "")[-2000:],
+        "stderr_tail": (proc.stderr or "")[-2000:],
+    }
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "快照脚本退出码 %s: %s"
             % (proc.returncode, result["stderr_tail"] or result["stdout_tail"])
         )
     return result

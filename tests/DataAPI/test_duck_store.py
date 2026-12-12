@@ -4,8 +4,8 @@
 全部用例只写 ``tmp_path`` 下的临时库：不触网、不连 PG、不碰默认库
 ``Data/kl_store.duckdb``。
 
-本任务（Phase 2 Task 2.1）的 ``DuckStore._TABLES`` 故意留空（真实表由
-后续 Task 2.2/2.3/2.4/2.6 注册）。因此这里用
+Phase 2 Task 2.2/2.3/2.4/2.6 已注册真实表；这里用
+monkeypatch 注册演示表，避免依赖生产表结构：
 ``monkeypatch.setitem(DuckStore._TABLES, "t_demo", <DDL>)`` 注册演示表，
 退出用例时由 monkeypatch 自动移除。这是本测试文件唯一对生产约定的偏离。
 """
@@ -17,7 +17,7 @@ import os
 import pandas as pd
 import pytest
 
-from ChanAnalyse.DataAPI.DuckStore import DuckStore
+from ChanAnalyse.DataAPI.DuckStore import DuckStore, _normalize_ddl, _parse_columns
 
 _DEMO_COLUMNS = ["trade_date", "code", "amount"]
 
@@ -50,13 +50,24 @@ def _register_demo(monkeypatch) -> None:
     monkeypatch.setitem(DuckStore._TABLES, "t_demo", _DEMO_DDL)
 
 
+def _only_demo_tables(monkeypatch) -> None:
+    """把白名单临时收窄为演示表。
+
+    Phase 2 已注册生产表（market_daily 等），凡是断言「库里只有几张表」
+    的用例都先调用本函数隔离，避免被生产表数量影响。
+    """
+    monkeypatch.setattr(
+        DuckStore, "_TABLES", {"t_demo": _DEMO_DDL}
+    )
+
+
 def _frame(rows: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(rows).reindex(columns=_DEMO_COLUMNS)
 
 
 def test_ensure_tables_is_idempotent(tmp_db_path, monkeypatch):
     """连续两次 ensure_tables（含跨实例重开）不报错且只建一张表。"""
-    _register_demo(monkeypatch)
+    _only_demo_tables(monkeypatch)
 
     with DuckStore(tmp_db_path) as store:
         store.ensure_tables()
@@ -127,11 +138,13 @@ def test_upsert_is_idempotent_on_primary_key(tmp_db_path, monkeypatch):
 
 def test_read_only_does_not_create_tables(tmp_db_path, monkeypatch):
     """写模式先建一个不含目标表的库；只读打开不建目标表，query 返回空。"""
-    monkeypatch.setitem(DuckStore._TABLES, "t_seed", _SEED_DDL)
+    monkeypatch.setattr(DuckStore, "_TABLES", {"t_seed": _SEED_DDL})
     with DuckStore(tmp_db_path) as store:
         store.ensure_tables()
 
-    _register_demo(monkeypatch)
+    monkeypatch.setattr(
+        DuckStore, "_TABLES", {"t_seed": _SEED_DDL, "t_demo": _DEMO_DDL}
+    )
     with DuckStore(tmp_db_path, read_only=True) as store:
         tables = [row[0] for row in store.execute("SHOW TABLES")]
         got = store.query("t_demo")
@@ -231,3 +244,54 @@ def test_read_only_upsert_rejected(tmp_db_path, monkeypatch):
     with DuckStore(tmp_db_path, read_only=True) as store:
         with pytest.raises(RuntimeError):
             store.upsert("t_demo", _frame([]))
+
+
+# ---------------------------------------------------------------- schema 解析
+# Task 2.2/2.3/2.4/2.6 用「裸列定义」注册真实表（不写 CREATE TABLE 前缀），
+# 由 _normalize_ddl 包装。_parse_columns 必须两种写法都能解析出全部列，
+# 否则 query 的 SELECT 列会退化成只含主键（Phase 2 实测踩过）。
+
+_BARE_DDL = (
+    "trade_date VARCHAR, code VARCHAR, amount DOUBLE, "
+    "PRIMARY KEY (trade_date, code)"
+)
+
+
+def test_parse_columns_accepts_bare_column_definitions():
+    """裸列定义：列序完整、表级 PRIMARY KEY 不混入列名。"""
+    columns = _parse_columns(_BARE_DDL)
+    assert columns == ["trade_date", "code", "amount"]
+
+
+def test_parse_columns_bare_ddl_roundtrips_through_normalize():
+    """裸列定义经 _normalize_ddl 包装后，两种解析路径结果一致。"""
+    wrapped = _normalize_ddl("t_bare", _BARE_DDL)
+    assert wrapped.startswith("CREATE TABLE IF NOT EXISTS")
+    assert _parse_columns(wrapped) == _parse_columns(_BARE_DDL)
+
+
+def test_every_registered_table_parses_all_columns(tmp_db_path):
+    """生产注册的每张表都能解析出全部列，且不含约束关键字。
+
+    这是一条防退化护栏：DDL 写错（漏逗号、主键写成列）会在这里红，
+    而不是在采集脚本运行时表现为「整行读不出来」。
+    """
+    assert DuckStore._TABLES, "Phase 2 应已注册日频底座表"
+    with DuckStore(tmp_db_path) as store:
+        store.ensure_tables()
+        for table, ddl in DuckStore._TABLES.items():
+            columns = _parse_columns(ddl)
+            assert columns, f"{table} 未解析出列"
+            for word in ("PRIMARY", "KEY", "UNIQUE", "CHECK"):
+                assert word not in columns, f"{table} 把约束混进了列名"
+
+            # 建表后 DuckDB 的真实列序必须与解析结果一致（多一列少一列都红）。
+            actual = [
+                row[0]
+                for row in store.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = ? ORDER BY ordinal_position",
+                    [table],
+                )
+            ]
+            assert actual == columns, f"{table} 解析列与真实列不一致"

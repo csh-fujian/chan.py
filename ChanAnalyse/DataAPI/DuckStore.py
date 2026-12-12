@@ -33,10 +33,77 @@ from .KLineStore import KLineStore
 
 log = logging.getLogger("DuckStore")
 
-#: 表名 → 建表 DDL（表名白名单）。后续 Task 在此注册真实表：
-#: ``_TABLES["market_daily"] = "CREATE TABLE IF NOT EXISTS market_daily (...)"``。
-#: 本任务（Task 2.1）只提供机制，先留空。
-_TABLES: dict[str, str] = {}
+#: 表名 → 建表 DDL（表名白名单）。
+#: Task 2.2/2.3/2.4/2.6 的日频底座表在此注册；列语义以
+#: ``调研与需求分析/_raw/实测记录-phase2接口.md``（Task 2.0 口径裁定）为准。
+_TABLES: dict[str, str] = {
+    # 市场级每日快照（Task 2.2）：股池计数、连板高度、封成比均值、涨跌家数。
+    # 注意 seal_ratio_mean 的口径是「股池内涨停股封成比均值」，不是全市场。
+    "market_daily": (
+        "trade_date VARCHAR, "
+        "limit_up_count INTEGER, "
+        "limit_down_count INTEGER, "
+        "broken_count INTEGER, "
+        "broken_rate DOUBLE, "
+        "max_streak INTEGER, "
+        "seal_ratio_mean DOUBLE, "
+        "turnover_total DOUBLE, "
+        "up_count INTEGER, "
+        "down_count INTEGER, "
+        "flat_count INTEGER, "
+        "source VARCHAR, "
+        "collected_at VARCHAR, "
+        "PRIMARY KEY (trade_date)"
+    ),
+    # 板块每日快照（Task 2.3）：当日 + 3/5/10 日涨跌与净流入。
+    # sector_code 为 BK####（概念/证监会行业）或 sw_*/sw2_*（申万，来自板块树）。
+    "sector_daily": (
+        "trade_date VARCHAR, "
+        "sector_type VARCHAR, "
+        "sector_code VARCHAR, "
+        "sector_name VARCHAR, "
+        "change_pct DOUBLE, "
+        "net_inflow DOUBLE, "
+        "net_inflow_rate DOUBLE, "
+        "leader_code VARCHAR, "
+        "leader_name VARCHAR, "
+        "leader_rate DOUBLE, "
+        "ac3 DOUBLE, net3 DOUBLE, ra3 DOUBLE, "
+        "ac5 DOUBLE, net5 DOUBLE, ra5 DOUBLE, "
+        "ac10 DOUBLE, net10 DOUBLE, ra10 DOUBLE, "
+        "source VARCHAR, "
+        "collected_at VARCHAR, "
+        "PRIMARY KEY (trade_date, sector_type, sector_code)"
+    ),
+    # 个股资金日序列（Task 2.4）：当日截面 + transaction 历史回补。
+    # main_net_inflow = transaction 的 jlrddcjzl + jlrcddcjzl（大单 + 特大单净额）。
+    "money_flow_daily": (
+        "trade_date VARCHAR, "
+        "code VARCHAR, "
+        "main_net_inflow DOUBLE, "
+        "main_net_inflow_rate DOUBLE, "
+        "retail_net_inflow DOUBLE, "
+        "retail_net_inflow_rate DOUBLE, "
+        "main_streak_days INTEGER, "
+        "raw_main_buy DOUBLE, "
+        "raw_main_sell DOUBLE, "
+        "source VARCHAR, "
+        "collected_at VARCHAR, "
+        "PRIMARY KEY (trade_date, code)"
+    ),
+    # 因子日快照（Task 2.6）：长表，因子清单动态（不硬编码数量）。
+    "factor_daily": (
+        "trade_date VARCHAR, "
+        "code VARCHAR, "
+        "factor_id VARCHAR, "
+        "value DOUBLE, "
+        "category VARCHAR, "
+        "tier VARCHAR, "
+        "source VARCHAR, "
+        "collected_at VARCHAR, "
+        "PRIMARY KEY (trade_date, code, factor_id)"
+    ),
+}
 
 #: 合法标识符（表名 / 列名）。表名来自白名单，列名来自开发者注册的 DDL；
 #: 此校验用于挡住「已注册但含分号/空格」的异常 DDL 拼进 SQL。
@@ -77,19 +144,32 @@ def _normalize_ddl(table: str, schema: str) -> str:
     return f"CREATE TABLE IF NOT EXISTS {_quote_ident(table)} ({text})"
 
 
+#: 完整 DDL 的头部：``CREATE TABLE [IF NOT EXISTS] <name|"name"> (``。
+_CREATE_HEAD_RE = re.compile(
+    r"(?is)^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\('
+)
+
+
 def _parse_columns(schema: str) -> list[str]:
     """从 DDL / 列定义中解析列名（按声明顺序）。
 
-    只做本模块所需的最小解析：取最外层括号内容，按顶层逗号切分，
-    去掉 ``PRIMARY KEY`` 等表级约束。真正的类型与约束交给 DuckDB。
+    支持 ``_normalize_ddl`` 的两种写法：完整 DDL 取表名后的最外层括号；
+    裸列定义（``trade_date VARCHAR, ..., PRIMARY KEY (...)`）整体即括号内容。
+    只做本模块所需的最小解析：按顶层逗号切分，去掉 ``PRIMARY KEY`` 等表级
+    约束。真正的类型与约束交给 DuckDB。
     """
     text = schema or ""
-    left = text.find("(")
-    right = text.rfind(")")
-    if left < 0 or right <= left:
-        return []
+    head = _CREATE_HEAD_RE.match(text)
+    if head:
+        body = text[head.end() :]
+        close = body.rfind(")")
+        if close < 0:
+            return []
+        body = body[:close]
+    else:
+        body = text
 
-    body = text[left + 1 : right]
     parts: list[str] = []
     depth = 0
     start = 0
