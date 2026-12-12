@@ -30,6 +30,19 @@ LICENCE = "TEST-LICENCE-FAKE-0000"
 BEIJING = datetime.timezone(datetime.timedelta(hours=8))
 
 
+@pytest.fixture(autouse=True)
+def _isolate_calendar(monkeypatch):
+    """本文件的用例使用本地 XSHG 日历（不连 PG），并清空进程级日历缓存。"""
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    monkeypatch.setattr(mairui_mod, "_calendar", None)
+    monkeypatch.setattr(mairui_mod, "_calendar_loaded", False)
+    monkeypatch.setattr(mairui_mod, "_calendar_error", None)
+    monkeypatch.setattr(mairui_mod, "_warned_fail_open", set())
+    monkeypatch.setattr(mairui_mod, "_period_last_cache", {})
+    monkeypatch.setattr(tc, "get_mairui_calendar", lambda now=None: None)
+
+
 @pytest.fixture
 def fake_rows(monkeypatch):
     """替换 MairuiClient.get：证书用假值，返回行由测试通过 ``fake_rows`` 设置。"""
@@ -136,15 +149,58 @@ def test_cross_year_week_normalized_to_year_end(fake_rows, monkeypatch):
     assert _ymd(klu) == (2026, 12, 31)
 
 
-def test_holiday_week_without_sessions_fails_open(fake_rows, monkeypatch):
-    """春节整周无交易日（2026-02-16…02-22）：无法判定 → 失败开放，保留原始日期。"""
+def test_holiday_week_without_sessions_is_dropped(fake_rows, monkeypatch):
+    """春节整周无交易日（2026-02-16…02-22）：日历可用 → 按缺口丢弃该 bar。"""
     _freeze_now(monkeypatch, 2026, 12, 12, 10, 0)
-    monkeypatch.setattr(mairui_mod, "_warned_fail_open", set())
     fake_rows["rows"] = [_row("2026-02-22")]
+
+    assert _consume(KL_TYPE.K_WEEK) == []
+
+
+def test_holiday_week_dropped_but_neighbouring_weeks_kept(fake_rows, monkeypatch):
+    """整周休市只丢该周：前后有交易日的周线照常归一到最后交易日。"""
+    _freeze_now(monkeypatch, 2026, 12, 12, 10, 0)
+    fake_rows["rows"] = [
+        _row("2026-02-15"),   # 前一周 → 2026-02-13
+        _row("2026-02-22"),   # 春节整周休市 → 丢弃
+        _row("2026-03-01"),   # 后一周 → 2026-02-27
+    ]
+
+    klus = _consume(KL_TYPE.K_WEEK)
+
+    assert [_ymd(k) for k in klus] == [(2026, 2, 13), (2026, 2, 27)]
+
+
+def test_unfinished_week_filtered_with_pg_calendar(fake_rows, monkeypatch):
+    """I-1：XSHG 止于 2026-12-31，但 PG 日历覆盖 2027 → 未走完过滤仍生效。"""
+    from ChanAnalyse.DataAPI.trade_calendar import MairuiCalendar
+
+    _freeze_now(monkeypatch, 2027, 1, 6, 15, 30)  # 周三收盘后
+    cal = MairuiCalendar([
+        "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31",
+        "2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08",
+    ])
+    monkeypatch.setattr(mairui_mod, "_get_calendar", lambda: cal)
+    fake_rows["rows"] = [_row("2027-01-10")]  # 本周最后交易日 01-08 尚未到
+
+    assert _consume(KL_TYPE.K_WEEK) == []
+
+
+def test_finished_week_yielded_with_pg_calendar(fake_rows, monkeypatch):
+    """同一 PG 日历下，2027-01-08 收盘后本周已走完 → 归一为 01-08 并 yield。"""
+    from ChanAnalyse.DataAPI.trade_calendar import MairuiCalendar
+
+    _freeze_now(monkeypatch, 2027, 1, 8, 15, 30)
+    cal = MairuiCalendar([
+        "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31",
+        "2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08",
+    ])
+    monkeypatch.setattr(mairui_mod, "_get_calendar", lambda: cal)
+    fake_rows["rows"] = [_row("2027-01-10")]
 
     [klu] = _consume(KL_TYPE.K_WEEK)
 
-    assert _ymd(klu) == (2026, 2, 22)
+    assert _ymd(klu) == (2027, 1, 8)
 
 
 # ---------------------------------------------------------------- 停牌 bar

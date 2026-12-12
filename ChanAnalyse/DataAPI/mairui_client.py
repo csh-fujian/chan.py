@@ -5,7 +5,9 @@
 
 - 错误码映射：``101``/``102``/``107``/``108``/``403`` 等为永久错误，
   ``103``/``429``/``503`` 为可重试错误；
-- 指数退避重试：最多 3 次（不含首次），5s → 10s → 20s，单次上限 60s；
+- 指数退避重试：默认最多 3 次（不含首次），5s → 10s → 20s，单次上限 60s；
+  重试次数可由构造参数 ``retries`` 覆盖（下载器把它设为 0，只保留外层的退避
+  与连续失败统计，避免内外两层叠成 4×4=16 次请求）；
 - 最小间隔限速：默认 0.05s（约 20 QPS，远低于 6000/分钟额度，避免 503）；
 - 证书保密：日志与异常信息中绝不出现 licence。
 
@@ -35,6 +37,7 @@ _NON_RETRYABLE_CODES = frozenset({101, 102, 107, 108, 403})
 _RETRYABLE_CODES = frozenset({103, 429, 503})
 _KNOWN_CODES = _NON_RETRYABLE_CODES | _RETRYABLE_CODES
 
+#: 默认内层重试次数（不含首次）；下载器会显式传 0，只保留外层退避。
 _MAX_RETRIES = 3
 _BACKOFF_SECONDS = (5.0, 10.0, 20.0)
 _MAX_BACKOFF_SECONDS = 60.0
@@ -114,15 +117,24 @@ class MairuiClient:
         base_url: str = "https://api.mairui.club",
         pro_base_url: str = "https://pro.mairui.club",
         min_interval: float = 0.05,
+        retries: int = _MAX_RETRIES,
     ):
         self._licence = licence or ""
         self._base_url = base_url.rstrip("/")
         self._pro_base_url = pro_base_url.rstrip("/")
         self._min_interval = max(0.0, float(min_interval))
+        # 内层重试次数（不含首次）。默认 3；灌数侧会传 0，让失败统一由
+        # download_kl.fetch_with_retry 的外层退避与连续失败统计处理。
+        self._retries = max(0, int(retries))
         self._last_request_at: float | None = None
         self._session = requests.Session()
         # 串行化调用，避免多线程并发加压触发 503。
         self._lock = threading.Lock()
+
+    @property
+    def retries(self) -> int:
+        """内层重试次数（不含首次请求）。"""
+        return self._retries
 
     # ------------------------------------------------------------------ public
     def get(
@@ -148,7 +160,7 @@ class MairuiClient:
 
     def _get_locked(self, url: str, params: dict | None, safe_path: str) -> list | dict:
         last_error: MairuiError | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(self._retries + 1):
             if attempt > 0:
                 delay = min(
                     _BACKOFF_SECONDS[min(attempt - 1, len(_BACKOFF_SECONDS) - 1)],
@@ -157,7 +169,7 @@ class MairuiClient:
                 log.warning(
                     "麦蕊请求重试 %d/%d：path=%s code=%s 等待 %.0fs",
                     attempt,
-                    _MAX_RETRIES,
+                    self._retries,
                     safe_path,
                     last_error.code if last_error else None,
                     delay,
@@ -189,7 +201,10 @@ class MairuiClient:
                 )
                 if retryable:
                     continue
-                raise error from exc
+                # I-6：requests 的异常消息里含完整 URL（licence 在 path 上），
+                # 不能用 ``raise ... from exc`` 把原始异常挂进异常链（traceback 会
+                # 打印「The above exception was the direct cause of...」）。
+                raise error from None
 
             try:
                 return self._parse_response(response, safe_path)

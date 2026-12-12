@@ -17,11 +17,14 @@ HTTP 错误码、退避重试与限速由 :class:`MairuiClient` 处理。
 - ``pc``（前收价）与 ``sf``（停牌标志）不进入 ``CKLine_Unit``；
 - 构造 ``CKLine_Unit`` 前先修正 OHLC，避免脏数据触发 ``KL_DATA_INVALID``；
 - 周线/月线 ``t`` 是自然周周日 / 自然月末，归一到该周/月最后一个交易日；
-  日历不可用时失败开放（保留原始日期 + warning）；
+  日历不可用或日期超出覆盖范围时失败开放（保留原始日期 + warning）；
+  日历可用但该周期内无交易日（春节/国庆整周休市）时按缺口丢弃；
 - 周线/月线只在所属周期走完后才 yield：麦蕊在周期未走完时就返回该 bar，
   这里用「周期最后交易日 vs 截至当前已收盘的最后一个交易日」判定并跳过；
-- 停牌 bar（``sf=1`` 或 ``v=0`` 且 ``a=0``）默认丢弃，与 BaoStock 路径下
-  「停牌日是缺口」一致；``keep_suspended=True`` 时保留（供后续改为打标）；
+- 停牌 bar（``sf=1``，或**日线及以上** ``v=0`` 且 ``a=0``）默认丢弃，与
+  BaoStock 路径下「停牌日是缺口」一致；分钟级 ``v=a=0`` 是真实无成交 bar，
+  不按「双 0」丢弃（controller Ruling）；``keep_suspended=True`` 时保留
+  （供后续改为打标）；
 - ``SetBasciInfo`` 绝不联网（基类 ``__init__`` 末尾无条件调用，且每个级别一个实例）。
 """
 
@@ -53,14 +56,16 @@ _PERIOD_MAP = {
 
 #: 项目复权类型 → 麦蕊除权方式参数。
 #:
-#: 麦蕊前复权有两种口径：``f`` 为**价差（减法）**前复权（高分红老股早期会算出
-#: 负价，且与 BaoStock 的等比前复权差异可达 -100%+），``fr`` 为**等比**前复权。
-#: 项目 ``AUTYPE.QFQ`` 与 BaoStock ``adjustflag=2`` 都是等比口径，必须用 ``fr``
-#: （实测 5 只 × 2010/2015/2020/2024 与 BaoStock 差异 <0.5%，且无 ≤0 价格）。
-#: ``b``/``br`` 的 HFQ 口径尚未做等价性验证，本任务不对 HFQ 做变更。
+#: 麦蕊复权有两套口径：``f``/``b`` 为**价差（减法）**复权，``fr``/``br`` 为**等比**
+#: 复权（高分红老股早期会算出负价，且与 BaoStock 差异可达 -100%+）。
+#: 项目 ``AUTYPE.QFQ`` 与 BaoStock ``adjustflag=2``、``AUTYPE.HFQ`` 与
+#: ``adjustflag=1`` 都是等比口径，必须用 ``fr``/``br``。
+#: 实测（5 只 × 2010/2015/2020/2024，与 BaoStock 对照）：``fr`` 前复权最大偏差
+#: <0.5%；``br`` 后复权归一化（按首日价格缩放）后最大偏差 <0.03%（000001 2020
+#: 单年 20.2% 为已知的跨源因子差异），``b`` 最大偏差 16.9% 且逐年漂移。
 _DIVIDEND_MAP = {
     AUTYPE.QFQ: "fr",
-    AUTYPE.HFQ: "b",
+    AUTYPE.HFQ: "br",
     AUTYPE.NONE: "n",
 }
 
@@ -73,6 +78,10 @@ _BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
 #: 证书只从环境变量读取，绝不落代码/日志。
 _LICENCE_ENV = "MAIRUI_LICENCE"
+
+#: 共享 HTTP 客户端默认的内层重试次数（不含首次）。灌数侧会显式设为 0，
+#: 把重试统一交给 ``download_kl.fetch_with_retry`` 的外层退避（I-5）。
+_DEFAULT_CLIENT_RETRIES = 3
 
 
 def to_mairui_code(code: str) -> str:
@@ -160,8 +169,38 @@ _warned_fail_open: set = set()
 _period_last_cache: dict = {}
 
 
+def _with_coverage_filler(primary, filler):
+    """以 ``primary``（PG/麦蕊日历）为真源，用 ``filler``（XSHG）补其未覆盖区间。
+
+    PG 日历当前只有「当年+上年」（接口公布新一年后自动延伸），而 XSHG 预计算
+    覆盖 2006-2026：只用 PG 会让 2025 年前的周/月 bar 全部退化为保留原始日期。
+    因此重叠区间**严格用 PG**（单一真源），只有 PG 起点之前/终点之后的历史与
+    尾部才取 XSHG 的 session。两者都不可用时由调用方失败开放。
+    """
+    if primary is None or filler is None:
+        return primary if primary is not None else filler
+
+    import pandas as pd
+
+    from .trade_calendar import MairuiCalendar
+
+    p = pd.DatetimeIndex(primary.sessions)
+    f = pd.DatetimeIndex(filler.sessions)
+    head = f[f < p[0]]
+    tail = f[f > p[-1]]
+    if len(head) == 0 and len(tail) == 0:
+        return primary  # PG 已覆盖 XSHG 的全部区间：直接用它
+    merged = pd.DatetimeIndex(list(head) + list(p) + list(tail))
+    return MairuiCalendar(merged)
+
+
 def _get_calendar():
-    """懒加载并缓存 XSHG 交易日历；不可用时返回 ``None``（失败开放）。
+    """懒加载并缓存交易日历；不可用时返回 ``None``（失败开放）。
+
+    单一真源优先：先取 T9 落 PG 的麦蕊日历（``trade_calendar.get_mairui_calendar``，
+    当年+上年，接口公布新一年后自动延伸）；PG 未覆盖的历史/尾部区间用
+    ``exchange_calendars`` 的 XSHG 补齐（见 :func:`_with_coverage_filler`）。
+    PG 完全不可用时退回 XSHG；两者都不可用时返回 ``None``。
 
     加载失败的详细原因留给 :func:`normalize_bar_time` 在真正需要归一时告警，
     这样没有周/月线请求的进程不会产生无关 warning。
@@ -169,13 +208,31 @@ def _get_calendar():
     global _calendar, _calendar_loaded, _calendar_error
     if not _calendar_loaded:
         _calendar_loaded = True
+        pg_error = "PG/麦蕊日历不可用（未配置 PG_DSN 或加载失败）"
+        pg_cal = None
+        try:
+            from . import trade_calendar as _trade_calendar
+
+            pg_cal = _trade_calendar.get_mairui_calendar()
+        except Exception as exc:  # 依赖缺失/导入失败等：回退 XSHG
+            pg_error = f"{type(exc).__name__}: {exc}"
+
+        xshg = None
+        xshg_error = None
         try:
             import exchange_calendars as xcals
 
-            _calendar = xcals.get_calendar(_CALENDAR_NAME)
+            xshg = xcals.get_calendar(_CALENDAR_NAME)
         except Exception as exc:  # 缺少可选依赖或日历加载失败
-            _calendar = None
-            _calendar_error = f"{type(exc).__name__}: {exc}"
+            xshg_error = f"{type(exc).__name__}: {exc}"
+
+        _calendar = _with_coverage_filler(pg_cal, xshg)
+        if _calendar is not None:
+            log.debug("交易日历就绪（PG=%s, XSHG=%s，覆盖 %s ~ %s）",
+                      pg_cal is not None, xshg is not None,
+                      _calendar.first_session.date(), _calendar.last_session.date())
+        else:
+            _calendar_error = f"{pg_error}; XSHG: {xshg_error}"
     return _calendar
 
 
@@ -238,14 +295,16 @@ def _warn_once(key, msg, *args) -> None:
     log.warning(msg, *args)
 
 
-def normalize_bar_time(t_raw: str, k_type: KL_TYPE) -> CTime:
+def normalize_bar_time(t_raw: str, k_type: KL_TYPE) -> CTime | None:
     """把麦蕊 ``t`` 归一为项目约定的 time_key 语义。
 
     - 日线及以上：``00:00:00`` + ``auto=True``（读回落在当日 23:59，成为分钟线父级）；
     - 分钟线：保留原始收盘时刻，``auto=False``；
     - 周线/月线：麦蕊标自然周周日 / 自然月末，统一映射到该周/月最后一个交易日。
-      日历不可用、日期超出日历覆盖范围（如 XSHG 仅预计算到某年年底）或该周期
-      内无交易日时保留原日期（失败开放），并给出带覆盖边界的 warning。
+      日历不可用、日期超出日历覆盖范围时保留原日期（失败开放，warning）；
+      **日历可用但该周期内没有任何交易日**（春节/国庆整周休市等）时返回
+      ``None``——项目约定「无交易日 = 缺口」，丢弃该 bar，不产出 time_key
+      落在非交易日的幻影周/月 bar。
     """
     auto = k_type.value >= KL_TYPE.K_DAY.value
     time = _parse_time(t_raw, auto=auto)
@@ -278,19 +337,22 @@ def normalize_bar_time(t_raw: str, k_type: KL_TYPE) -> CTime:
             "%s 交易日历仅覆盖到 %s，%s 线 %s 及之后未归一（失败开放，保留原始日期）",
             _CALENDAR_NAME, covered_until, k_type.name, day,
         )
-    elif first is not None and period.end_time.date() < first:
+        return time
+    if first is not None and period.end_time.date() < first:
         _warn_once(
             ("calendar_coverage_before", k_type),
             "%s 交易日历仅覆盖自 %s，%s 线 %s 及之前未归一（失败开放，保留原始日期）",
             _CALENDAR_NAME, first, k_type.name, day,
         )
-    else:
-        _warn_once(
-            ("calendar_empty_period", k_type, period),
-            "%s 周期内无交易日，%s 线保留原始日期 %s（失败开放）",
-            period, k_type.name, day,
-        )
-    return time
+        return time
+
+    # 日历可用且覆盖该周期，但周期内没有交易日：按「无交易日 = 缺口」丢弃。
+    _warn_once(
+        ("calendar_empty_period", k_type, period),
+        "%s 周期内无交易日，%s 线 %s 丢弃（按缺口处理）",
+        period, k_type.name, day,
+    )
+    return None
 
 
 def _beijing_now() -> datetime.datetime:
@@ -433,6 +495,7 @@ def _create_item_dict(row: dict, code: str, *, k_type: KL_TYPE) -> dict | None:
     """麦蕊一行 K 线 → ``CKLine_Unit`` 构造字典（pc/sf 不映射）。
 
     价格字段缺失或非正数时返回 ``None``（该行由调用方跳过并记 warning）；
+    周/月 bar 所属周期内无交易日时同样返回 ``None``（按缺口丢弃）；
     四价齐全且为正、仅 high/low 关系不对时，才进入 ``_repair_ohlc``。
     """
     if "t" not in row:
@@ -441,6 +504,10 @@ def _create_item_dict(row: dict, code: str, *, k_type: KL_TYPE) -> dict | None:
         time = normalize_bar_time(row["t"], k_type)
     except ValueError as exc:
         raise ValueError(f"麦蕊 K 线时间无法解析：code={code} row={row!r} ({exc})") from None
+    if time is None:
+        log.debug("麦蕊 %s 线周期内无交易日，按缺口丢弃：code=%s time=%s",
+                  k_type.name, code, row.get("t"))
+        return None
 
     prices = {}
     for key in ("o", "h", "l", "c"):
@@ -472,6 +539,8 @@ class CMairui(CCommonStockApi):
     #: 类级共享的 HTTP 客户端：多个级别的顺序请求共用同一限速状态。
     _client: MairuiClient | None = None
     _client_licence: str | None = None
+    #: 共享客户端的内层重试次数；灌数侧 do_init(retries=0) 统一交给外层退避。
+    _client_retries: int = _DEFAULT_CLIENT_RETRIES
 
     def __init__(
         self,
@@ -586,15 +655,39 @@ class CMairui(CCommonStockApi):
 
     # ------------------------------------------------------------------ 生命周期
     @classmethod
-    def do_init(cls):
-        """从环境变量读取证书并建立共享客户端；缺失时抛清晰错误。"""
+    def do_init(cls, retries: int | None = None):
+        """从环境变量读取证书并建立共享客户端；缺失时抛清晰错误。
+
+        ``retries``：内层重试次数（不含首次）。灌数侧传 0，只保留
+        ``download_kl.fetch_with_retry`` 的外层退避与连续失败统计，避免内外
+        两层叠成 4×4=16 次请求（I-5）。缺省保持 3。
+        """
+        if retries is not None:
+            cls._client_retries = max(0, int(retries))
         cls._client_for()
 
     @classmethod
-    def do_close(cls):
-        """释放共享客户端（requests.Session 无需显式登出）。"""
+    def relogin(cls) -> bool:
+        """证书与重试设置未变时复用现有客户端，返回是否真正重建（I-5）。"""
+        licence = cls._licence()
+        client = cls._client
+        if (
+            client is not None
+            and cls._client_licence == licence
+            and client.retries == cls._client_retries
+        ):
+            return False
         cls._client = None
         cls._client_licence = None
+        cls._client_for()
+        return True
+
+    @classmethod
+    def do_close(cls):
+        """释放共享客户端（requests.Session 无需显式登出），恢复默认重试次数。"""
+        cls._client = None
+        cls._client_licence = None
+        cls._client_retries = _DEFAULT_CLIENT_RETRIES
 
     # ------------------------------------------------------------------ 证书
     @classmethod
@@ -609,7 +702,13 @@ class CMairui(CCommonStockApi):
     @classmethod
     def _client_for(cls) -> MairuiClient:
         licence = cls._licence()
-        if cls._client is None or cls._client_licence != licence:
-            cls._client = MairuiClient(licence)
+        client = cls._client
+        if (
+            client is None
+            or cls._client_licence != licence
+            or client.retries != cls._client_retries
+        ):
+            client = MairuiClient(licence, retries=cls._client_retries)
+            cls._client = client
             cls._client_licence = licence
-        return cls._client
+        return client

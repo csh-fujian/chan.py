@@ -82,8 +82,8 @@ def test_period_mapping(api_calls):
 def test_dividend_mapping_and_minute_forced_to_n(api_calls):
     calls, _ = api_calls
 
-    # QFQ 必须是等比前复权 fr（f 是减法口径，会算出负价）
-    for autype, dividend in ((AUTYPE.QFQ, "fr"), (AUTYPE.HFQ, "b"), (AUTYPE.NONE, "n")):
+    # QFQ/HFQ 都必须是等比口径（fr/br）；f/b 是减法口径，会算出负价
+    for autype, dividend in ((AUTYPE.QFQ, "fr"), (AUTYPE.HFQ, "br"), (AUTYPE.NONE, "n")):
         consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY, autype=autype))
         assert calls[-1]["path"].split("/")[5] == dividend
 

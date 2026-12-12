@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 
 import pandas as pd
@@ -24,6 +25,19 @@ from ChanAnalyse.DataAPI.MairuiAPI import CMairui, normalize_bar_time
 from ChanAnalyse.DataAPI.mairui_client import MairuiClient
 
 LICENCE = "TEST-LICENCE-FAKE-0000"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_calendar(monkeypatch):
+    """本文件的用例默认使用本地 XSHG 日历（不连 PG），并清空进程级缓存。"""
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    monkeypatch.setattr(mairui_mod, "_calendar", None)
+    monkeypatch.setattr(mairui_mod, "_calendar_loaded", False)
+    monkeypatch.setattr(mairui_mod, "_calendar_error", None)
+    monkeypatch.setattr(mairui_mod, "_warned_fail_open", set())
+    monkeypatch.setattr(mairui_mod, "_period_last_cache", {})
+    monkeypatch.setattr(tc, "get_mairui_calendar", lambda now=None: None)
 
 
 def _ymdhms(ct):
@@ -152,4 +166,106 @@ def test_weekly_cross_year_week_stays_in_one_period():
     ct = normalize_bar_time("2026-01-04", KL_TYPE.K_WEEK)
 
     assert _ymdhms(ct) == (2025, 12, 31, 0, 0, 0)
+
+
+# ---------------------------------------------------- 单一真源：PG 日历优先
+def _mairui_calendar(days):
+    """用真实的 MairuiCalendar（PG 日历同款）构造测试日历。"""
+    from ChanAnalyse.DataAPI.trade_calendar import MairuiCalendar
+
+    return MairuiCalendar(days)
+
+
+def test_get_calendar_prefers_pg_over_xshg_in_overlap(monkeypatch):
+    """I-1：重叠区间以 PG 为准（XSHG 有而 PG 无的日期不得被当成交易日）。"""
+    import pandas as pd
+
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    # PG 故意漏掉 2026-12-30（XSHG 有），用来证明重叠区 PG 说了算
+    pg = _mairui_calendar(
+        ["2026-12-28", "2026-12-29", "2026-12-31",
+         "2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"]
+    )
+    monkeypatch.setattr(tc, "get_mairui_calendar", lambda now=None: pg)
+
+    cal = mairui_mod._get_calendar()
+
+    assert cal.is_session(pd.Timestamp("2026-12-30")) is False   # PG 说了算
+    assert cal.is_session(pd.Timestamp("2027-01-08")) is True    # PG 延伸的 2027
+    # PG 未覆盖的历史区间由 XSHG 补齐（否则 2025 年前的周线无法归一）
+    assert cal.first_session.date() == datetime.date(2006, 12, 13)
+
+
+def test_narrow_pg_calendar_keeps_historical_normalization(monkeypatch):
+    """PG 只有当年+上年时，历史周线仍按 XSHG 补齐后归一（不退化）。"""
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    pg = _mairui_calendar(["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"])
+    monkeypatch.setattr(tc, "get_mairui_calendar", lambda now=None: pg)
+
+    ct = normalize_bar_time("2010-01-03", KL_TYPE.K_WEEK)
+
+    assert _ymdhms(ct) == (2009, 12, 31, 0, 0, 0)
+
+
+def test_2027_week_normalized_with_pg_calendar(monkeypatch):
+    """I-1：XSHG 止于 2026-12-31，但 PG 日历覆盖 2027 → 周线仍归一到最后交易日。"""
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    cal = _mairui_calendar(
+        ["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08",
+         "2027-01-11", "2027-01-12"]
+    )
+    monkeypatch.setattr(tc, "get_mairui_calendar", lambda now=None: cal)
+
+    ct = normalize_bar_time("2027-01-10", KL_TYPE.K_WEEK)
+
+    assert _ymdhms(ct) == (2027, 1, 8, 0, 0, 0)
+    assert ct.auto is True
+
+
+def test_get_calendar_falls_back_to_xshg(monkeypatch):
+    """I-1：PG 日历不可用时回退 XSHG（现有行为）。"""
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    monkeypatch.setattr(tc, "get_mairui_calendar", lambda now=None: None)
+
+    cal = mairui_mod._get_calendar()
+
+    assert cal is not None and cal.name == "XSHG"
+
+
+def test_get_calendar_falls_back_when_pg_raises(monkeypatch):
+    """I-1：PG 日历抛异常也不能影响归一（回退 XSHG）。"""
+    from ChanAnalyse.DataAPI import trade_calendar as tc
+
+    def _boom(now=None):
+        raise RuntimeError("pg down")
+
+    monkeypatch.setattr(tc, "get_mairui_calendar", _boom)
+
+    cal = mairui_mod._get_calendar()
+
+    assert cal is not None and cal.name == "XSHG"
+
+
+# ------------------------------------------- 周期内无交易日 → 丢弃（I-4）
+def test_holiday_week_without_sessions_is_dropped(monkeypatch, caplog):
+    """日历可用且整周休市（春节 2026-02-16…02-22）：按缺口丢弃，不再产幻影 bar。"""
+    with caplog.at_level(logging.WARNING, logger="mairui"):
+        assert normalize_bar_time("2026-02-22", KL_TYPE.K_WEEK) is None
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("周期内无交易日" in m and "丢弃" in m for m in messages), messages
+
+
+def test_empty_month_between_covered_months_is_dropped(monkeypatch):
+    """日历覆盖该月前后但该月无 session：月线同样丢弃（区分越界与空周期）。"""
+    cal = _mairui_calendar(
+        ["2026-11-02", "2026-11-03", "2027-01-04", "2027-01-05"]
+    )
+    monkeypatch.setattr(mairui_mod, "_get_calendar", lambda: cal)
+
+    assert normalize_bar_time("2026-12-31", KL_TYPE.K_MON) is None
 

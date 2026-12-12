@@ -173,9 +173,9 @@ def get_calendar():
 
     麦蕊日历（``trade_calendar`` 表）是主源：``IngestUtil``（``expected_latest_time_key``）、
     ``Data/download_kl.py``（缺口检测/断点回看）与 ``push_scheduler``（轮询开关）
-    都读它，覆盖范围随接口年度数据延伸。注意 ``MairuiAPI._get_calendar`` 的周/月
-    bar 归一仍直连 ``exchange_calendars``，不在本函数覆盖范围内。以下任一情况都**失败开放**回退到
-    现场构造的 XSHG 日历（失败开放的现有行为）：
+    都读它，覆盖范围随接口年度数据延伸。``MairuiAPI._get_calendar`` 的周/月
+    bar 归一同样以它为主源，PG 未覆盖的历史区间用 ``exchange_calendars`` 补齐。
+    以下任一情况都**失败开放**回退到现场构造的 XSHG 日历（失败开放的现有行为）：
 
     - 未配置 ``PG_DSN`` / PG 不可达（Data 脚本常在无 PG 环境运行）；
     - 未配置 ``MAIRUI_LICENCE`` 且 PG 内还没有存量日历；

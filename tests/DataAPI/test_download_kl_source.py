@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import sys
 import types
 from pathlib import Path
@@ -396,6 +397,113 @@ def test_full_mairui_clears_after_first_successful_chunk(dk, monkeypatch):
     assert n == 1
     assert store.deleted == [("sz.000001", "K_DAY", "QFQ")]  # 全表清空（无区间参数）
     assert store.upserted == 1
+
+
+def test_full_mairui_empty_chunk_after_clear_warns_and_counts(dk, monkeypatch, caplog):
+    """I-2：首块清空后后续分块为空 → 必须 warning，stats 记录 empty_chunks。"""
+    chunks = iter([[_fake_klu()], []])
+    monkeypatch.setattr(dk, "fetch_with_retry", lambda *a, **kw: next(chunks))
+    store = RecordingStore()
+    stats = {}
+
+    with caplog.at_level(logging.WARNING, logger="download_kl"):
+        n = dk.ingest(
+            "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+            full=True, begin="2024-01-01", end="2024-01-04", chunk_days=2,
+            manage_auth=False, source="mairui", stats=stats,
+        )
+
+    assert n == 1
+    assert store.deleted[0] == ("sz.000001", "K_DAY", "QFQ")  # 首块后清空
+    assert stats["empty_chunks"] == 1
+    assert stats["post_clear_failed_chunks"] == 0
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("返回空结果" in m and "首块清空" in m for m in messages), messages
+    assert any("汇总" in m and "1 个分块返回空" in m for m in messages), messages
+
+
+def test_full_mairui_failed_chunk_after_clear_logs_error(dk, monkeypatch, caplog):
+    """I-2：首块清空后分块拉取失败 → error 日志（异常仍上抛，由批量层统计）。"""
+    state = {"n": 0}
+
+    def _fetch(*a, **kw):
+        state["n"] += 1
+        if state["n"] == 1:
+            return [_fake_klu()]
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(dk, "fetch_with_retry", _fetch)
+    store = RecordingStore()
+
+    with caplog.at_level(logging.ERROR, logger="download_kl"):
+        with pytest.raises(RuntimeError):
+            dk.ingest(
+                "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+                full=True, begin="2024-01-01", end="2024-01-04", chunk_days=2,
+                manage_auth=False, source="mairui",
+            )
+
+    assert any("清空后中断" in r.getMessage() for r in caplog.records)
+
+
+# ------------------------------------------------- I-5：内层重试不叠加
+class _ServiceUnavailableSession:
+    """每次请求都返回 503 并记录调用次数（不触网）。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def get(self, url, **kwargs):
+        self.calls += 1
+
+        class _Resp:
+            status_code = 503
+            text = "Service Unavailable"
+
+            def json(self):
+                raise ValueError("not json")
+
+        return _Resp()
+
+
+def test_mairui_chunk_requests_bounded_by_outer_retries(dk, monkeypatch):
+    """I-5：mairui 单分块最坏请求数 = 外层 retries+1（内层 0），绝不再 ×4。"""
+    from ChanAnalyse.DataAPI import mairui_client
+    from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    session = _ServiceUnavailableSession()
+    monkeypatch.setattr(mairui_client.requests, "Session", lambda: session)
+    monkeypatch.setattr(dk.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mairui_client, "_sleep", lambda s: None)
+    monkeypatch.setattr(dk, "relogin_for", lambda source, reason: None)
+
+    CMairui.do_close()
+    try:
+        with pytest.raises(MairuiError):
+            dk.fetch_with_retry(
+                "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, "2024-01-01", "2024-01-31",
+                source="mairui", retries=3,
+            )
+        assert CMairui._client is not None and CMairui._client.retries == 0
+    finally:
+        CMairui.do_close()
+
+    assert session.calls == 4  # 1 次首发 + 3 次外层重试
+
+
+def test_relogin_mairui_reuses_client_when_licence_unchanged(dk, monkeypatch):
+    """I-5：证书未变时 relogin 不重建客户端（避免重置限速状态）。"""
+    from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    CMairui.do_close()
+    try:
+        client = CMairui._client_for()
+        dk.relogin_mairui("test")
+        assert CMairui._client is client
+    finally:
+        CMairui.do_close()
 
 
 def test_full_baostock_still_clears_upfront(dk, monkeypatch):

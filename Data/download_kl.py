@@ -14,7 +14,7 @@ K 线灌数脚本：从数据源（默认麦蕊，BaoStock 为备份源）拉取
   使本地与数据源对齐；begin 缺省取库内最早一行，end 缺省取今天。
 - 首次全历史回填分批（按 chunk-days 分块），中断后重启自动从已入库最新 K 线续传。
 - 数据校验：OHLC 非法 / 时间乱序拒绝，异常跳变告警但保留。
-- 缺口检测：按 exchange_calendars 交易日历检测日线缺失交易日。
+- 缺口检测：按 PG/麦蕊交易日历（回退 exchange_calendars XSHG）检测日线缺失交易日。
 
 用法示例：
     python Data/download_kl.py --code sz.000001 --kl-type K_DAY            # 默认麦蕊
@@ -148,6 +148,21 @@ def _source_api_class(source):
     return CBaoStock
 
 
+#: 麦蕊内层重试次数：灌数只保留外层 ``fetch_with_retry`` 的退避与连续失败统计，
+#: 否则内外两层叠加，单个分块最坏 4×4=16 次请求、约 175s 退避（整分支 review I-5）。
+MAIRUI_INNER_RETRIES = 0
+
+
+def init_source(source):
+    """按数据源初始化（麦蕊把内层重试设为 0，统一交给外层）。"""
+    api_cls = _source_api_class(source)
+    if normalize_source(source) == "mairui":
+        api_cls.do_init(retries=MAIRUI_INNER_RETRIES)
+    else:
+        api_cls.do_init()
+    return api_cls
+
+
 def fetch_baostock(code, k_type, autype, begin, end):
     """BaoStock 拉取 [begin, end] 区间的 K 线，返回 CKLine_Unit 列表。
 
@@ -206,16 +221,20 @@ def relogin(reason: str) -> None:
 
 
 def relogin_mairui(reason: str) -> None:
-    """重建麦蕊共享客户端（麦蕊无会话概念；证书轮换后也靠这里重建）。"""
+    """重连麦蕊共享客户端：证书/重试设置未变时复用，不重建（I-5）。
+
+    麦蕊无会话概念；外层每次重试都重建客户端会重置限速状态、放大请求数。
+    """
     from ChanAnalyse.DataAPI.MairuiAPI import CMairui
 
-    CMairui.do_close()
-    CMairui.do_init()
-    log.info("已重建麦蕊客户端（%s）", reason)
+    if CMairui.relogin():
+        log.info("已重建麦蕊客户端（%s）", reason)
+    else:
+        log.debug("麦蕊证书未变，复用现有客户端（%s）", reason)
 
 
 def relogin_for(source, reason: str) -> None:
-    """按 ``source`` 分派「重连」：baostock 重登会话，mairui 重建客户端。"""
+    """按 ``source`` 分派「重连」：baostock 重登会话，mairui 复用/重建客户端。"""
     if normalize_source(source) == "mairui":
         relogin_mairui(reason)
     else:
@@ -230,9 +249,19 @@ def fetch_with_retry(code, k_type, autype, begin, end, *, source=None,
     ``source`` 缺省为 ``LEGACY_SOURCE``（BaoStock），仅为兼容既有调用；
     生产路径（``ingest``）总是显式传入。
 
+    麦蕊（I-5）：内层重试固定为 0，本函数是唯一的退避层——单个分块最坏
+    就是本层的 ``retries+1`` 次请求，不会内外两层叠加成 16 次。
+
     重试耗尽后抛出最后一次异常，由调用方决定记录还是中止。
     """
     src = resolve_source(source, default=LEGACY_SOURCE)
+    if normalize_source(src) == "mairui":
+        # 幂等：已按 0 建好的共享客户端直接复用。证书缺失等失败留给 fetch_klus
+        # 抛出（保持原有异常语义与不可重试标记的判定顺序）。
+        try:
+            _source_api_class(src).do_init(retries=MAIRUI_INNER_RETRIES)
+        except Exception as exc:
+            log.debug("麦蕊客户端预初始化失败（交由拉取阶段报错）：%s", exc)
     markers = non_retryable_markers(src)
     delay = BACKOFF_BASE_SECONDS
     last_err = None
@@ -267,9 +296,10 @@ def fetch_with_retry(code, k_type, autype, begin, end, *, source=None,
 def detect_gaps(store: KLineStore, code, kl_type, autype, cal):
     """返回 [begin, end] 范围内缺失的交易日列表（按交易日历判定，节假日不误判）。
 
-    交易日历（exchange_calendars 的 XSHG）起点约 2006-11-07，早于该时点的
-    历史（如上证指数 1990 年起的日线）无法判定交易日，故把区间左端裁到
-    日历首个 session，避免 sessions_in_range 抛 DateOutOfBounds。
+    交易日历起点由 PG 日历数据决定（``trade_calendar.EARLIEST_BACKFILL_YEAR=2005``
+    起逐年回填；接口不可用时回退 ``exchange_calendars`` 的 XSHG）。早于日历首日的
+    历史（如上证指数 1990 年起的日线）无法判定交易日，故把区间左端裁到日历首个
+    session，避免 ``sessions_in_range`` 抛 DateOutOfBounds。
     """
     if kl_type.value < KL_TYPE.K_DAY.value:
         return []  # 分钟级不做「交易日」缺口检测
@@ -350,7 +380,9 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
         见 IngestUtil.expected_latest_time_key。
     now: 判定用的当前时间（缺省取系统时间），仅便于测试注入。
     stats: 可选 dict 出参，回填 {"skipped": bool, "range_refresh": bool,
-        "watermark": str|None, "expected": str|None}。
+        "watermark": str|None, "expected": str|None}；--full + mairui 时另含
+        {"empty_chunks": int, "post_clear_failed_chunks": int}（清空后未写入的
+        分块数，I-2）。
     """
     src = resolve_source(source, default=LEGACY_SOURCE)
     kt_name, au_name = k_type.name, autype.name
@@ -413,12 +445,29 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
     api_cls = _source_api_class(src)
 
     total = 0
+    # I-2：全量 + 麦蕊时，首块成功会清空全表；清空后仍为空/失败的分块必须可见，
+    # 否则「旧历史已删、新数据没写」会静默留下历史空洞。
+    full_cleared = False
+    empty_chunks = 0      # 清空后返回空的分块数
+    failed_chunks = 0     # 清空后拉取失败的分块数
     if manage_auth:
-        api_cls.do_init()
+        init_source(src)
     try:
         for c_begin, c_end in chunk_range(start, stop, chunk_days):
-            klus = fetch_with_retry(code, k_type, autype, c_begin, c_end,
-                                    source=src, retries=retries)
+            try:
+                klus = fetch_with_retry(code, k_type, autype, c_begin, c_end,
+                                        source=src, retries=retries)
+            except Exception:
+                if full and src == "mairui" and full_cleared:
+                    failed_chunks += 1
+                    log.error(
+                        "[%s] 麦蕊全量模式在清空后中断：%s-%s 拉取失败，"
+                        "库内仅保留此前已写入的分块（本块及后续块缺失）",
+                        code, c_begin, c_end,
+                    )
+                    if stats is not None:
+                        stats["post_clear_failed_chunks"] = failed_chunks
+                raise
             if not klus:
                 # 数据源已答复该子区间无数据：区间重刷下同步删掉本地旧行（镜像数据源）。
                 # 麦蕊仍可能因非数组响应等失败开放而返回空，无法与「确实无数据」区分；
@@ -433,6 +482,13 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
                     if removed:
                         log.warning("[%s] %s-%s 数据源无数据，删除本地 %d 行",
                                     code, c_begin, c_end, removed)
+                elif full and src == "mairui" and full_cleared:
+                    # 全量模式：旧历史已被首块清空，本块又没写任何数据 → 空洞。
+                    empty_chunks += 1
+                    log.warning(
+                        "[%s] 麦蕊全量模式：%s-%s 返回空结果，但旧历史已被首块清空"
+                        "（该分块不会写入任何数据）", code, c_begin, c_end,
+                    )
                 # 空结果也按间隔限速，避免无数据时秒级连打
                 if sleep > 0:
                     time.sleep(sleep)
@@ -451,6 +507,7 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
                 log.info("--full（mairui）：首个成功分块已到达，清空 %s/%s/%s 已有 %d 行",
                          code, kt_name, au_name, deleted)
                 pending_full_clear = False
+                full_cleared = True
             # 删除放在拉取成功之后：拉取失败（异常）不会丢数据，只有数据源已答复的子区间才删
             removed = store.delete(code, kt_name, au_name, c_begin, c_end) if refresh else 0
             if not valid.empty:
@@ -466,6 +523,16 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
 
     if pending_full_clear:
         log.warning("[%s] --full（mairui）未获得任何有效数据，保留库内旧行（未清空）", code)
+
+    if full and src == "mairui":
+        if stats is not None:
+            stats["empty_chunks"] = empty_chunks
+            stats["post_clear_failed_chunks"] = failed_chunks
+        if empty_chunks or failed_chunks:
+            log.warning(
+                "[%s] --full（mairui）汇总：清空旧历史后 %d 个分块返回空、%d 个分块失败，"
+                "库内可能存在历史空洞，请对账后重跑", code, empty_chunks, failed_chunks,
+            )
 
     if check_gaps and cal is not None:
         warn_gaps(store, code, k_type, autype, cal)
@@ -503,7 +570,7 @@ def ingest_from_config(cfg: dict) -> dict:
     results = {}
     fail_streak = 0   # 连续失败任务数：只有成功才清零，达到阈值中止批量
     backoff_level = 0  # 退避档位：成功或重连数据源成功后清零
-    api_cls.do_init()
+    init_source(src)
     try:
         for code, kt, au in iter_ingest_jobs(cfg, source=src):
             key = (code, kt.name, au.name)

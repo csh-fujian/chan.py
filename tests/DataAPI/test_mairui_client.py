@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 
 import pytest
 import requests
@@ -260,6 +261,43 @@ def test_permanent_url_error_is_not_retried(monkeypatch):
 
     assert exc.value.retryable is False
     assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_permanent_error_does_not_chain_original_exception(monkeypatch):
+    """I-6：永久错误不能用 ``raise ... from exc`` 泄露含 licence 的原始异常链。"""
+    client = MairuiClient(LICENCE, min_interval=0.0)
+
+    def boom(url, **kwargs):
+        # requests 的异常消息里通常带完整 URL（licence 就在 path 上）
+        raise requests.exceptions.MissingSchema(f"Invalid URL {url!r}: No scheme supplied")
+
+    monkeypatch.setattr(client._session, "get", boom)
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.__cause__ is None
+    assert str(exc.value.__cause__ or "") == ""
+    assert LICENCE not in "".join(traceback.format_exception(exc.value))
+    # 原始异常仍在 __context__，但被显式抑制，不会出现在 traceback 里
+    assert exc.value.__suppress_context__ is True
+
+
+def test_retries_zero_means_single_attempt(monkeypatch):
+    """I-5：``retries=0`` 时内层不重试（灌数侧只保留外层退避）。"""
+    sleeps = patch_sleep(monkeypatch)
+    client = MairuiClient(LICENCE, min_interval=0.0, retries=0)
+    session = FakeSession([FakeResponse(200, text="503:服务暂不可用")])
+    monkeypatch.setattr(client, "_session", session)
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.code == 503
+    assert exc.value.retryable is True
+    assert client.retries == 0
+    assert session.calls == 1
     assert sleeps == []
 
 
