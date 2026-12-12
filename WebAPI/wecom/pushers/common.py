@@ -13,9 +13,10 @@ import logging
 from datetime import date
 from typing import Any, Callable, Optional
 
-log = logging.getLogger("wecom.pusher.common")
+# 免责声明统一由 `WebAPI.disclaimer` 提供（值逐字不变），此处重新导出。
+from ...disclaimer import DISCLAIMER
 
-DISCLAIMER = "证据充分度，不构成投资建议"
+log = logging.getLogger("wecom.pusher.common")
 
 
 def fetch_index_quotes() -> list[dict[str, Any]]:

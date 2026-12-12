@@ -10,7 +10,12 @@ build_attribution_prompt，供 POST /monitor/{id}/analyze 组装归因 prompt。
 
 import json
 
+from .disclaimer import DISCLAIMER
 from .news.context import format_day
+
+# 红线：每条结论必须附免责声明。三个 system prompt 末尾统一追加，
+# 不改动既有 prompt 结构与措辞，避免影响既有行为。
+_DISCLAIMER_RULE = "\n\n合规要求：每条结论末尾必须附上「%s」。" % DISCLAIMER
 
 DEFAULT_SYSTEM_PROMPT = """# Role: 缠论量化拓扑专家与资深全栈算法架构师
 
@@ -74,7 +79,7 @@ DEFAULT_SYSTEM_PROMPT = """# Role: 缠论量化拓扑专家与资深全栈算法
  1. `【算法数学模型与状态机定义】`：解释如何消除未来函数、核心状态转移条件。
  2. `【生产级完整代码】`：包含数据结构类、状态机处理类、信号生成逻辑，代码自带清晰文档注释。
  3. `【实战陷阱与性能优化提示】`：指出重绘边界、滑动差价应对、次级别数据对齐注意事项。
-"""
+""" + _DISCLAIMER_RULE
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +103,7 @@ ATTRIBUTION_SYSTEM_PROMPT = """# Role: 缠论交易归因分析专家
 【归因类别】计算逻辑错误 或 缠论失效（二选一，取主因）
 【失败原因总结】2-4 句话给出失败原因总结（是什么、为什么导致亏损）
 【依据】列出判断依据（结合本次给出的交易数据逐条说明；若怀疑计算逻辑错误，指出可疑计算环节）
-"""
+""" + _DISCLAIMER_RULE
 
 
 def _news_lines(news) -> list[str]:
@@ -136,7 +141,7 @@ REVIEW_SYSTEM_PROMPT = """# Role: A股每日复盘数据解读助手
 
 ## 输出
 - 200 字以内，一段或两段短文字，不使用标题、列表或代码块。
-"""
+""" + _DISCLAIMER_RULE
 
 
 def build_review_prompt(payload: dict) -> tuple[str, str]:

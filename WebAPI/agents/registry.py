@@ -13,6 +13,7 @@ agent 注册表 — 5 个固定 agent 的骨架定义、工具 Schema 与 DB 覆
 
 from dataclasses import dataclass, replace
 
+from ..disclaimer import DISCLAIMER
 # 循环导入约定：registry 可在模块顶层 import agent_store；反向只在
 # agent_store._ensure_tables() 内做函数级 import（见该模块注释）。
 from ..wecom import agent_store
@@ -35,7 +36,8 @@ _DISCIPLINE = """## 纪律
 - 不承诺收益或胜率，不给出仓位指令。
 - 不虚构未取到的数据；工具失败时如实说明「数据暂时取不到」。
 - 引用历史统计或胜率数据时，必须在回答中附上「历史统计，不构成投资建议」。
-- 简洁中文、手机端阅读，通常不超过 300 字；用户要求详细时可适当展开。"""
+- 简洁中文、手机端阅读，通常不超过 300 字；用户要求详细时可适当展开。
+- 每条结论末尾必须附上免责声明「""" + DISCLAIMER + """」。"""
 
 
 _STRUCTURE_PROMPT = """# Role: 缠论结构解读助手

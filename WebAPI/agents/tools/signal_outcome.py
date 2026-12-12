@@ -10,13 +10,14 @@ from __future__ import annotations
 import logging
 
 from ... import bsp_store
+from ...disclaimer import HISTORICAL_DISCLAIMER as _DISCLAIMER
 from ...signals import signal_store
 
 log = logging.getLogger("agents.tools.signal_outcome")
 
 # 返回给 LLM 的文本硬上限（与 runner 的工具结果截断上限一致）
 _MAX_CHARS = 8000
-_DISCLAIMER = "以上为历史统计，不构成投资建议。"
+# 历史统计免责声明统一由 `WebAPI.disclaimer` 提供（_DISCLAIMER 为同值别名）。
 _NO_DATA_TEXT = "暂无历史统计数据。\n" + _DISCLAIMER
 _VALID_HORIZONS = (1, 3, 5, 10)
 _KIND_LABELS = {
