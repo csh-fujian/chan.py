@@ -152,7 +152,9 @@ def _fake_chan(base_ms: int = _BASE_MS) -> dict:
 
 
 def _use_data(monkeypatch, data: dict) -> None:
-    monkeypatch.setattr(chan_structure, "get_serialized_chan", lambda code, period: data)
+    monkeypatch.setattr(
+        chan_structure, "get_serialized_chan", lambda code, period, **kwargs: data
+    )
 
 
 def _use_sections(monkeypatch, sections: list[ContextSection]) -> None:
@@ -168,6 +170,21 @@ def test_default_sections_match_current_output(monkeypatch):
     assert "V=1006 额=5000.0\n" in _EXPECTED
 
     assert chan_structure.build_structure_context("sz.000001", "1d") == _EXPECTED
+
+
+def test_agent_context_requests_trade_metrics(monkeypatch):
+    """agent 链路必须显式开启 turnover/turnover_rate（/api/klines 走默认关）。"""
+    seen: dict = {}
+
+    def fake(code, period, **kwargs):
+        seen.update(kwargs)
+        return _fake_chan()
+
+    monkeypatch.setattr(chan_structure, "get_serialized_chan", fake)
+
+    chan_structure.build_structure_context("sz.000001", "1d")
+
+    assert seen.get("with_trade_metrics") is True
 
 
 def test_section_returning_none_is_skipped(monkeypatch):
@@ -208,7 +225,9 @@ def test_section_raising_is_skipped_not_propagated(monkeypatch, caplog):
 def test_over_budget_truncates_by_priority(monkeypatch):
     """累计字符超总预算后停止追加：低优先级段被整体丢弃。"""
     _use_data(monkeypatch, {})
-    # 每段预算 8 字符、总预算 24；三段各 10 字符 → 第三段超预算。
+    # 总预算独立于各段预算之和；压到 20 字符验证优先级裁剪
+    monkeypatch.setattr(chan_structure, "TOTAL_BUDGET_CHARS", 20)
+    # 每段预算 8 字符；三段各 10 字符 → 先截到 8，第三段（8+8+8>20）被丢弃。
     _use_sections(monkeypatch, [
         ContextSection("low", 8, 10, lambda ctx: "低" * 10),
         ContextSection("high", 8, 30, lambda ctx: "高" * 10),
@@ -220,3 +239,35 @@ def test_over_budget_truncates_by_priority(monkeypatch):
     assert "高" in result and "中" in result
     assert "低" not in result
     assert result.index("高") < result.index("中")
+
+
+def test_section_over_own_budget_is_truncated_but_kept(monkeypatch):
+    """单段超过自身预算：截断并标记，但整段不会消失。"""
+    _use_data(monkeypatch, {})
+    _use_sections(monkeypatch, [
+        ContextSection("long", 8, 10, lambda ctx: "甲" * 100),
+    ])
+
+    result = chan_structure.build_structure_context("sz.000001")
+
+    body = result.split("\n", 1)[1]
+    assert body.startswith("甲")
+    assert "已截断" in body
+    assert len(body) <= 8
+
+
+def test_first_section_over_total_budget_is_still_kept(monkeypatch):
+    """首段超过总预算：按总预算截断后保留，绝不返回空串。"""
+    _use_data(monkeypatch, {})
+    monkeypatch.setattr(chan_structure, "TOTAL_BUDGET_CHARS", 20)
+    _use_sections(monkeypatch, [
+        ContextSection("only", 1000, 10, lambda ctx: "乙" * 500),
+    ])
+
+    result = chan_structure.build_structure_context("sz.000001")
+
+    body = result.split("\n", 1)[1]
+    assert result.startswith("【缠论结构上下文】")
+    assert body.startswith("乙")
+    assert "已截断" in body
+    assert len(body) <= 20

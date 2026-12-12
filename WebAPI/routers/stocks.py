@@ -39,9 +39,8 @@ async def stock_industries():
     return []
 
 
-@router.get("/status")
-async def stocks_status():
-    """灌数状态（返回 DuckDB 统计信息）。"""
+def _stocks_status_sync() -> dict:
+    """同步体：DuckDB 只读统计（KLineStore 撞锁时自旋 30×0.2s，不能跑在事件循环里）。"""
     from ..config import DUCKDB_PATH
     import os
 
@@ -63,6 +62,12 @@ async def stocks_status():
         }
     except Exception:
         return {"total_stocks": 0, "total_bars": 0, "last_update": None}
+
+
+@router.get("/status")
+async def stocks_status():
+    """灌数状态（返回 DuckDB 统计信息）；同步取数放线程池，避免阻塞事件循环。"""
+    return await asyncio.to_thread(_stocks_status_sync)
 
 
 @router.get("/export-config")

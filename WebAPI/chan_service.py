@@ -266,17 +266,40 @@ def compute_sub_chan(symbol: str, kl_type: KL_TYPE) -> Optional[CChan]:
         return None
 
 
-def get_serialized_chan(symbol: str, period: str) -> dict:
+def get_serialized_chan(symbol: str, period: str, with_trade_metrics: bool = False) -> dict:
     """
     复用 /api/klines 计算链路取序列化缠论结构（QA 结构注入用，design D8.4）。
 
     _resolve_kl_type 同款周期解析 → _compute_chan + serialize_chan（含 chan_stable_prefix
     缓存写入）。调用方需自行容错（结构注入失败静默跳过）。
+
+    with_trade_metrics=True 时 K 线附带成交额/换手率（agent 上下文需要）；写入
+    缓存前会剥离这两个键，保证 /api/klines 的缓存口径始终是默认（瘦）结构。
     """
     kl_type = _resolve_kl_type(period)
     data_src = _resolve_data_src(period)
     chan = _compute_chan(symbol, kl_type, data_src)
-    result = serialize_chan(chan, kl_type)
-    get_chan_cache().set(symbol, kl_type, result,
-                         fingerprint=config_fingerprint(_make_chan_config()))
+    result = serialize_chan(chan, kl_type, with_trade_metrics=with_trade_metrics)
+    get_chan_cache().set(
+        symbol, kl_type,
+        _without_trade_metrics(result) if with_trade_metrics else result,
+        fingerprint=config_fingerprint(_make_chan_config()),
+    )
     return result
+
+
+_KLINE_TRADE_KEYS = ("turnover", "turnover_rate")
+
+
+def _without_trade_metrics(result: dict) -> dict:
+    """浅拷贝结果并剥离 K 线的成交额/换手率键（缓存只存 /api/klines 口径）。"""
+    klines = result.get("klines")
+    if not klines:
+        return result
+    return {
+        **result,
+        "klines": [
+            {key: value for key, value in bar.items() if key not in _KLINE_TRADE_KEYS}
+            for bar in klines
+        ],
+    }

@@ -28,6 +28,13 @@ CTX_BSP = 5
 # 字符数是确定性上界且无需引入分词器依赖；每段预算 = 裁剪上限 × 单条字符上界。
 _CHARS_PER_ENTRY = 100
 
+# 整体注入预算（字符）。**独立于**各段预算之和：新增一段不会同步放大总预算，
+# 低优先级段才会在内容变多时真正被裁掉。默认 6 段实际约 2454 字符，远未触顶。
+TOTAL_BUDGET_CHARS = 4400
+
+# 单段 / 全量截断标记；预算不足时截断但保留该段（不允许整段消失）。
+_TRUNCATED_SUFFIX = "……（已截断）"
+
 _ERROR_TEXT = "数据暂时取不到，请稍后再试。"
 
 
@@ -140,13 +147,27 @@ SECTIONS: list[ContextSection] = [
 ]
 
 
+def _truncate(text: str, budget: int) -> str:
+    """把单段文本截到 ``budget`` 字符内（超限时保留前段并加省略标记）。"""
+    if len(text) <= budget:
+        return text
+    room = budget - len(_TRUNCATED_SUFFIX)
+    if room <= 0:
+        return text[:max(budget, 0)]
+    return text[:room].rstrip() + _TRUNCATED_SUFFIX
+
+
 def _collect_sections(ctx: dict) -> list[str]:
     """
-    按 priority 由高到低渲染各段：单段异常只跳过该段并记日志；累计字符
-    超过总预算（各段预算之和）即停止追加后续段，默认 6 段远小于该预算。
+    按 priority 由高到低渲染各段：单段异常只跳过该段并记日志。
+
+    预算两层：
+    - 每段先按自己的 ``budget_tokens`` 截断（超限截断并标记，不整段丢弃）；
+    - 累计字符超过 ``TOTAL_BUDGET_CHARS`` 时停止追加后续段。
+      首个段无条件保留（超总预算则按总预算截断），保证上下文不会因
+      单段过长而整体为空（失败开放语义）。
     """
     ordered = sorted(SECTIONS, key=lambda section: section.priority, reverse=True)
-    budget = sum(section.budget_tokens for section in ordered)
     used = 0
     blocks: list[str] = []
     for section in ordered:
@@ -157,11 +178,17 @@ def _collect_sections(ctx: dict) -> list[str]:
             continue
         if not text:
             continue
-        if used + len(text) > budget:
+        text = _truncate(text, section.budget_tokens)
+        if not blocks:
+            # 首段即使超过总预算也保留（截断到总预算），不能返回空串
+            blocks.append(_truncate(text, TOTAL_BUDGET_CHARS))
+            used = len(blocks[-1])
+            continue
+        if used + len(text) > TOTAL_BUDGET_CHARS:
             log.warning(
-                "上下文预算用尽（%d/%d 字符），跳过后续段：%s",
+                "上下文总预算用尽（%d/%d 字符），跳过后续段：%s",
                 used,
-                budget,
+                TOTAL_BUDGET_CHARS,
                 section.name,
             )
             break
@@ -176,7 +203,9 @@ def build_structure_context(code: str, period: Optional[str] = None) -> str:
     裁剪上限见 CTX_*；is_sure=false 标注「未确认」。
     """
     try:
-        data = get_serialized_chan(code, period or "1d")
+        # agent 链路需要成交额/换手率（LLM 上下文）；/api/klines 走默认关，
+        # 不为每根 K 线多带两个 float 键。
+        data = get_serialized_chan(code, period or "1d", with_trade_metrics=True)
     except Exception:
         return ""
 

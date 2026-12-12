@@ -139,11 +139,23 @@ def test_registry_agents() -> None:
     check(registry.AGENTS["fallback"].tools == [], "fallback 不应有工具")
     check(registry.AGENTS["fallback"].min_role == "viewer", "fallback min_role 应为 viewer")
     check(
-        registry.AGENTS["structure"].tools == ["search_stock", "get_chan_structure"],
+        registry.AGENTS["structure"].tools
+        == [
+            "search_stock",
+            "get_chan_structure",
+            "get_multi_level_structure",
+            "query_signal_outcome",
+        ],
         "structure 工具白名单不符",
     )
     check(
-        registry.AGENTS["market"].tools == ["query_recent_bsp", "query_recent_patterns"],
+        registry.AGENTS["market"].tools
+        == [
+            "query_recent_bsp",
+            "query_recent_patterns",
+            "query_signal_outcome",
+            "get_multi_level_structure",
+        ],
         "market 工具白名单不符",
     )
     check(
@@ -163,8 +175,10 @@ def test_registry_agents() -> None:
     expected_tools = {
         "search_stock",
         "get_chan_structure",
+        "get_multi_level_structure",
         "query_recent_bsp",
         "query_recent_patterns",
+        "query_signal_outcome",
         "list_watchlist",
         "list_monitoring",
         "add_watchlist",
@@ -179,7 +193,12 @@ def test_registry_agents() -> None:
         check(isinstance(fn.get("parameters"), dict), f"{name} 缺少 parameters")
     check(
         registry.TOOL_MIN_ROLE
-        == {"monitor.add_watchlist": "trader", "monitor.remove_watchlist": "trader"},
+        == {
+            "monitor.add_watchlist": "trader",
+            "monitor.remove_watchlist": "trader",
+            "query_signal_outcome": "viewer",
+            "get_multi_level_structure": "viewer",
+        },
         "TOOL_MIN_ROLE 不符",
     )
     pattern_props = registry.TOOL_SPECS["query_recent_patterns"]["function"]["parameters"][
@@ -270,7 +289,7 @@ def test_structure_context_matches_qa() -> None:
     fake = _fake_chan()
     seen: list[tuple] = []
 
-    def _fake_serialized(code, period):
+    def _fake_serialized(code, period, **kwargs):
         seen.append((code, period))
         return fake
 
@@ -296,7 +315,7 @@ def test_get_chan_structure_and_errors() -> None:
     fake = _fake_chan()
     calls: list[tuple] = []
 
-    def _fake_serialized(code, period):
+    def _fake_serialized(code, period, **kwargs):
         calls.append((code, period))
         return fake
 

@@ -102,12 +102,14 @@ def cal_last_divergence(lst, seg_conf) -> Optional[bool]:
     return diverged
 
 
-def _serialize_klines(kl_list) -> List[Dict[str, Any]]:
+def _serialize_klines(kl_list, with_trade_metrics: bool = False) -> List[Dict[str, Any]]:
     """序列化所有原始 K 线为列表.
 
-    ``turnover``（成交额）与 ``turnover_rate``（换手率）在数据源提供时写入；
-    缺失（``None``）时整键省略，不写 ``0``——与「缺失即 None」的约定一致，
-    避免下游（LLM 上下文）把伪零当成真实成交。
+    ``with_trade_metrics=True`` 时额外输出 ``turnover``（成交额）与
+    ``turnover_rate``（换手率），仅在数据源提供时写入；缺失（``None``）时
+    整键省略，不写 ``0``——与「缺失即 None」的约定一致，避免下游（LLM
+    上下文）把伪零当成真实成交。默认关闭：``/api/klines`` 全量响应（及
+    其缓存）不为每根 K 线多带两个 float 键，只有 agent 结构上下文需要。
     """
     result: List[Dict[str, Any]] = []
     for klu in kl_list.klu_iter():
@@ -120,10 +122,11 @@ def _serialize_klines(kl_list) -> List[Dict[str, Any]]:
             "close": klu.close,
             "volume": int(volume),
         }
-        for field in (DATA_FIELD.FIELD_TURNOVER, DATA_FIELD.FIELD_TURNRATE):
-            value = klu.trade_info.metric.get(field)
-            if value is not None:
-                item[field] = value
+        if with_trade_metrics:
+            for field in (DATA_FIELD.FIELD_TURNOVER, DATA_FIELD.FIELD_TURNRATE):
+                value = klu.trade_info.metric.get(field)
+                if value is not None:
+                    item[field] = value
         result.append(item)
     return result
 
@@ -277,7 +280,8 @@ def _cfg_for(bsp, bsp_cfg):
         return None
 
 
-def serialize_chan(chan: CChan, kl_type: KL_TYPE, sub_chan: CChan = None, sub_kl_type: KL_TYPE = None) -> Dict[str, Any]:
+def serialize_chan(chan: CChan, kl_type: KL_TYPE, sub_chan: CChan = None, sub_kl_type: KL_TYPE = None,
+                   with_trade_metrics: bool = False) -> Dict[str, Any]:
     """
     将 CChan 指定级别的计算结果序列化为 JSON 字典。
 
@@ -287,6 +291,9 @@ def serialize_chan(chan: CChan, kl_type: KL_TYPE, sub_chan: CChan = None, sub_kl
         sub_chan: 子级别 CChan 实例（bsp-ladder-change D3：/api/klines 链路
             按需计算佐证轴；None = 不评估佐证轴）
         sub_kl_type: 子级别 K 线级别（与 sub_chan 配对）
+        with_trade_metrics: K 线是否附带 turnover/turnover_rate。默认 False
+            （``/api/klines`` 全量响应与缓存不为每根 K 线多带两个 float 键）；
+            只有 agent 结构上下文链路显式传 True。
 
     返回:
         包含 klines/bi/seg/zs/seg_zs/bsp 的字典，符合 design.md D2 契约。
@@ -333,7 +340,7 @@ def serialize_chan(chan: CChan, kl_type: KL_TYPE, sub_chan: CChan = None, sub_kl
             pass
 
     return {
-        "klines": _serialize_klines(kl_list),
+        "klines": _serialize_klines(kl_list, with_trade_metrics=with_trade_metrics),
         "bi": _serialize_bi(kl_list.bi_list, b_conf=b_conf),
         "seg": _serialize_seg(kl_list.seg_list, seg_b_conf=seg_b_conf),
         "zs": _serialize_zs(kl_list.zs_list),
