@@ -213,9 +213,9 @@ def _last_trading_day(cal, period, freq: str) -> datetime.date | None:
     """``period`` 所在自然周/月的最后一个交易日在日历内存在时返回其日期，否则 ``None``。
 
     与 ``IngestUtil._last_period_session`` 的差异：那边用于推算「此刻应有的最新
-    time_key」，周期尚未走完时回退上一周期；这里只做历史 bar 的时间归一，
-    麦蕊只返回已走完的周/月，因此总是取原始日期所在周期的最后一个交易日，
-    周期是否走完由调用方（T6 的未走完过滤）负责。
+    time_key」，周期尚未走完时回退上一周期；这里只做历史 bar 的时间归一，总是
+    取原始日期所在周期的最后一个交易日，**不判断周期是否走完**——未走完 bar 的
+    过滤由调用方（``get_kl_data`` 中的 ``_is_unfinished_period_bar``）负责。
     """
     try:
         return _period_last_sessions(cal, freq).get(period)
@@ -300,6 +300,10 @@ def _completed_session(cal, now: datetime.datetime | None = None) -> datetime.da
 
     与 ``IngestUtil._visible_session(..., intraday=False)`` 语义一致，这里本地实现
     以避免为过滤逻辑引入 ``IngestUtil``（其依赖 DuckDB 等较重模块）。
+
+    **有意不叠加** ``IngestUtil.DEFAULT_BAR_LAG_MINUTES``（30 分钟发布延迟）：
+    这里过滤的是数据源**已经返回**的 bar，只要该 bar 自身已包含收盘数据即可；
+    发布延迟只影响「本应请求到哪根 bar」的判断，与本过滤器无关。
     """
     import pandas as pd
 
@@ -344,11 +348,18 @@ def _is_unfinished_period_bar(t_raw, k_type: KL_TYPE, as_of: datetime.date) -> b
     return last is not None and last > as_of
 
 
-def _is_suspended_row(row: dict) -> bool:
-    """判定停牌 bar：``sf=1``，或 ``v``/``a`` 均为 0（麦蕊停牌行实测为后者）。
+def _is_suspended_row(row: dict, k_type: KL_TYPE | None = None) -> bool:
+    """判定停牌 bar：``sf=1``（全级别），或日线及以上 ``v``/``a`` 均为 0。
 
-    仅在 ``v``、``a`` 两个字段都存在时才按「双 0」判定，避免数据源未提供
-    成交量字段时把整段历史误判为停牌。
+    **按 controller Ruling**：分钟级 ``v=a=0`` 是真实的无成交 bar（低流动性标的
+    在 5 分钟连续竞价内确实可能零成交，OHLC=最近成交价），不是停牌，因此
+    「双 0」判定只对日线及以上生效；``sf=1`` 是明确的停牌标志，保持全级别生效。
+
+    ``k_type`` 省略时按分钟级处理（只认 ``sf``）：唯一这样调用的是
+    ``Data/intraday_poll.CMairuiToday``（仅支持分钟级；该文件属于 T7，本任务不触碰）。
+
+    「双 0」还要求 ``v``、``a`` 两个字段都存在，避免数据源未提供成交量字段时
+    把整段历史误判为停牌。
     """
     sf = row.get("sf")
     if sf is not None and sf != "":
@@ -357,6 +368,8 @@ def _is_suspended_row(row: dict) -> bool:
                 return True
         except (TypeError, ValueError):
             pass
+    if k_type is None or k_type.value < KL_TYPE.K_DAY.value:
+        return False
     if "v" not in row or "a" not in row:
         return False
     try:
@@ -474,7 +487,9 @@ class CMairui(CCommonStockApi):
 
         过滤规则：
 
-        - 停牌 bar（``sf=1`` 或 ``v=0`` 且 ``a=0``）默认丢弃，``keep_suspended=True`` 时保留；
+        - 停牌 bar：``sf=1`` 全级别丢弃；日线及以上 ``v=0`` 且 ``a=0`` 也视为停牌
+          （分钟级零成交是真实 bar，不按「双 0」丢弃——controller Ruling）；
+          ``keep_suspended=True`` 时保留；
         - 周线/月线在所属周期最后一个交易日收盘前不 yield（麦蕊会提前返回未走完的 bar）。
         """
         period = _PERIOD_MAP.get(self.k_type)
@@ -515,7 +530,7 @@ class CMairui(CCommonStockApi):
 
         items = []
         for row in rows:
-            if not self.keep_suspended and _is_suspended_row(row):
+            if not self.keep_suspended and _is_suspended_row(row, self.k_type):
                 log.debug("麦蕊停牌 bar 丢弃：code=%s time=%s", self.code, row.get("t"))
                 continue
             if as_of is not None and _is_unfinished_period_bar(row.get("t"), self.k_type, as_of):
@@ -525,6 +540,15 @@ class CMairui(CCommonStockApi):
             item = _create_item_dict(row, self.code, k_type=self.k_type)
             if item is not None:
                 items.append(item)
+
+        # 过滤后几乎无数据时告警（只一次）：避免「全被过滤」被误读为数据源故障。
+        if rows and len(items) * 2 < len(rows):
+            _warn_once(
+                ("bar_filter", self.code, self.k_type.name),
+                "麦蕊 %s 线过滤后仅剩 %d/%d 根 bar（停牌/未走完被剔除）：code=%s，"
+                "若长期为 0 请检查数据源返回",
+                self.k_type.name, len(items), len(rows), self.code,
+            )
         # 麦蕊文档称按交易时间升序返回，但 CChan 有单调性硬校验，这里仍显式排序。
         items.sort(key=lambda item: (
             item[DATA_FIELD.FIELD_TIME].year,

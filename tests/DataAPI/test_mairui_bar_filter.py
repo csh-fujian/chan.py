@@ -7,8 +7,9 @@
   该 bar（例如周三返回 ``t=<本周周日>``），因此 ``get_kl_data`` 必须比较
   「该 bar 所属周/月的最后交易日」与「截至当前已完整收盘的最后一个交易日」，
   未走完则跳过。
-- 停牌 bar（``sf=1`` 或 ``v=0`` 且 ``a=0``）默认丢弃，与 BaoStock 路径下
-  「停牌日是缺口」一致；构造参数 ``keep_suspended=True`` 时保留。
+- 停牌 bar：``sf=1``（全级别）或日线及以上 ``v=0`` 且 ``a=0`` 默认丢弃，
+  与 BaoStock 路径下「停牌日是缺口」一致；构造参数 ``keep_suspended=True``
+  时保留。分钟级 ``v=a=0`` 是真实的无成交 bar（controller Ruling），不丢弃。
 
 全部不触网、不连库；交易日历为本地 ``exchange_calendars`` 的 XSHG，
 「当前时间」由 monkeypatch ``_beijing_now`` 冻结，避免依赖运行机器的时钟。
@@ -125,6 +126,27 @@ def test_unfinished_filter_fails_open_without_calendar(fake_rows, monkeypatch):
     assert _ymd(klu) == (2026, 12, 13)
 
 
+def test_cross_year_week_normalized_to_year_end(fake_rows, monkeypatch):
+    """跨年周（2026-12-28…2027-01-03）：最后交易日 2026-12-31，年末已收盘 → yield。"""
+    _freeze_now(monkeypatch, 2026, 12, 31, 15, 30)
+    fake_rows["rows"] = [_row("2027-01-03")]
+
+    [klu] = _consume(KL_TYPE.K_WEEK)
+
+    assert _ymd(klu) == (2026, 12, 31)
+
+
+def test_holiday_week_without_sessions_fails_open(fake_rows, monkeypatch):
+    """春节整周无交易日（2026-02-16…02-22）：无法判定 → 失败开放，保留原始日期。"""
+    _freeze_now(monkeypatch, 2026, 12, 12, 10, 0)
+    monkeypatch.setattr(mairui_mod, "_warned_fail_open", set())
+    fake_rows["rows"] = [_row("2026-02-22")]
+
+    [klu] = _consume(KL_TYPE.K_WEEK)
+
+    assert _ymd(klu) == (2026, 2, 22)
+
+
 # ---------------------------------------------------------------- 停牌 bar
 def _suspended_row(t="2026-12-10"):
     # 停牌：sf=1、v=0、a=0、OHLC 全等于前收，是合法 K 线
@@ -144,13 +166,27 @@ def test_suspended_bar_is_dropped_by_default(fake_rows):
 
 
 def test_zero_volume_bar_dropped_even_without_sf_flag(fake_rows):
-    """``sf`` 未置位但成交量为 0 且成交额为 0，同样视为停牌缺口。"""
+    """日线 ``sf`` 未置位但成交量为 0 且成交额为 0，同样视为停牌缺口。"""
     fake_rows["rows"] = [
         _row("2026-12-09"),
         _row("2026-12-10", o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, sf=0),
     ]
 
     assert [_ymd(k) for k in _consume(KL_TYPE.K_DAY)] == [(2026, 12, 9)]
+
+
+def test_minute_zero_volume_bar_is_kept(fake_rows):
+    """分钟级 ``v=a=0`` 是真实无成交 bar（controller Ruling）→ 保留；``sf=1`` 仍丢弃。"""
+    fake_rows["rows"] = [
+        _row("2026-12-11 10:00:00", o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, sf=0),
+        _row("2026-12-11 10:05:00", v=0, a=0, sf=0),
+        _row("2026-12-11 10:10:00", v=0, a=0, sf=1),  # 明确停牌标志 → 丢
+    ]
+
+    klus = _consume(KL_TYPE.K_5M)
+
+    assert [(k.time.hour, k.time.minute) for k in klus] == [(10, 0), (10, 5)]
+    assert all(k.trade_info.metric[DATA_FIELD.FIELD_VOLUME] == 0 for k in klus)
 
 
 def test_suspended_bar_kept_when_configured(fake_rows):
