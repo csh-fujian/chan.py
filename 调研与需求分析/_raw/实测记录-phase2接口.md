@@ -18,7 +18,7 @@
 | Q4 | `vr` 封成比量纲 | `vr`/`fr` 均为**百分数原值**（×100 已在服务端算好），不除 100；`sc`=连板数、`su/eu`=封板起止毫秒时间戳 |
 | Q5 | 全市场涨跌家数来源 | `/hsrl/ssjy/all/` 用 **`p` vs `yc` 自算**，并**过滤 `dm` 首位 ∈ {5,1}**（ETF/LOF/可转债）；`pc`/`ud` 有 4% 为零值，不依赖 |
 | Q6 | `/hizj/lxlr/` 的 `ts` | **连续净流入天数**；但存在脏值（max=5562 天），落库需截断（>1000 置 NULL 或标记） |
-| Q7 | transaction 主力净流入口径 | 105 字段，**无裸 `jlrdd`**，须用 `jlrddcjzl` + `jlrcddcjzl`（大单+特大单净额） |
+| Q7 | transaction 主力净流入口径 | **`(zmbddcjzl+zmbtdcjzl) − (zmsddcjzl+zmstdcjzl)`**；`bdm*` 与 `zm*` 是同一笔两侧不能相加，`jlr*` 系列不可用（见 §2.8） |
 | Q8 | 因子数 / tier / 计次 | **85 个因子 / 11 分类 / tier ∈ {free, plus, pro}**；pro tier 正式证书**实测可用**；`screen` 只认 `>` `<` |
 
 ---
@@ -182,18 +182,46 @@ def trade_date_of(raw: str) -> str:
 
 ### 2.8 transaction 105 字段（Q7）
 
-命名规则：`{bd|zm}{b|s}{dd|cdd|zd|xd|lj}{cje|cjl|cjzl|cjzlv}`
+命名规则：`{主动|被动}{买|卖}{档位}{指标}`
 
 | 片段 | 含义 |
 |---|---|
-| `bd` / `zm` | 被动单 / 主动单 |
+| `zm` / `bdm` | 主动单 / 被动单 |
 | `b` / `s` | 买 / 卖 |
-| `dd` / `cdd` / `zd` / `xd` / `lj` | 大单 / 特大单 / 中单 / 小单 / 累计 |
-| `cje` / `cjl` / `cjzl` / `cjzlv` | 成交额 / 成交量 / 成交总量 / 量值（后两者在当前样本内数值相同） |
+| `td` / `dd` / `zd` / `xd` | 特大单 / 大单 / 中单 / 小单（2026-08-24 样例金额依次递减：419M > 202M > 94M > 11M） |
+| `cje` / `cjl` / `cjzl` / `cjzlv` | 成交额 / 成交量 / 成交金额总量 / 量值 |
+| `lj` | 累计（全部档位合计） |
 
-- **没有裸 `jlrdd` 键**；主力净额 = `jlrddcjzl + jlrcddcjzl`。
-- 汇总字段：`cjbszl`（成交笔数总量，137807）、`ddcf`（0）、`dddx`（-0.08，大单动向 %）、`zmbzds` / `zmszds`。
-- **裁定**：`money_flow_daily` 只落 `main_net`（大单+特大单净额）与 `trade_date/code`，其余 100 列不落库（体积与语义都不划算）；需要明细时直连接口。
+**关键：`bdm*` 与 `zm*` 是同一笔成交的两侧**，官网样例（`_raw/hsdata.txt:10973`）可验：
+
+```text
+bdmbtdcje = 254,935,867 = zmstdcje    （被动买特大 = 主动卖特大）
+bdmbddcje = 233,680,531 = zmsddcje    （被动买大单 = 主动卖大单）
+bdmstdcje = 419,291,294 = zmbtdcje    （被动卖特大 = 主动买特大）
+bdmsddcje = 202,390,171 = zmbddcje
+```
+
+→ **不能把 `bdm*` 与 `zm*` 相加**，那样买卖差恒为 0。
+
+**主力净额裁定（2026-12-13 复核修正，覆盖本文件初版）**：
+
+```text
+main_net_inflow = (zmbddcjzl + zmbtdcjzl) - (zmsddcjzl + zmstdcjzl)
+raw_main_buy    =  zmbddcjzl + zmbtdcjzl
+raw_main_sell   =  zmsddcjzl + zmstdcjzl
+```
+
+等价写法（被动侧镜像）：`(bdmsddcjzl + bdmstdcjzl) - (bdmbddcjzl + bdmbtdcjzl)`。
+
+**`jlr*` 系列不可用（初版裁定作废）**：
+
+- `jlrcddcjzl`（特大单净额）**恒为 0**（24 个交易日全为 0）；
+- `jlrddcjzl` 仅后 13/24 个交易日有值，量级（约 7×10⁶）与 `zm*` 成交额（约 3×10⁸）不匹配，
+  疑为不同单位或另一数据源；
+- 2026-12-11 实测：`jlrddcjzl = 6,964,005`，自算主力净额 `= -232,265,146`，**符号相反** → 非同一口径。
+
+- 汇总字段：`cjbszl`（成交笔数总量）、`dddx`（大单动向 %）、`ddcf`、`zmbzds`/`zmszds`（主动买/卖笔数）。
+- **裁定**：`money_flow_daily` 只落主力净额/买卖额与 `(trade_date, code)`，其余 100 列不落库（体积与语义都不划算）；需要明细时直连接口。
 
 ### 2.9 全市场快照（Q5）
 
@@ -321,3 +349,20 @@ PYTHONPATH=. .venv/Scripts/python.exe Script/probe_mairui_phase2.py \
 PYTHONPATH=. .venv/Scripts/python.exe Script/probe_mairui_phase2.py \
   --date 2026-12-13 --out 调研与需求分析/_raw/phase2_probe.json
 ```
+
+---
+
+## 2.13 Task 2.9 索引实测（1375 万行）
+
+在临时库构造：日线 7000 只 × 250 天 = **175 万行**、分钟 200 只 × 250 天 × 240 = **1200 万行**（比计划设想的 410 万更重）。
+
+| 场景 | 无索引 | 有索引 | 倍数 | 判定 |
+|---|---|---|---|---|
+| 水位 `max(time_key) WHERE kl_type='K_DAY' AND autype='QFQ'` | 14.3 ms | 8.6 ms | **0.60×** | 变快 |
+| 200 只 × 90 天窗口取数（`factors.load_bars` 形态） | 67.4 ms | 24.3 ms | **0.36×** | 变快 |
+| `INSERT OR REPLACE` 1 万行 | 59.9 ms | 40.6 ms | **0.68×** | 变快 |
+| 首次建索引 | — | 24.7 s | — | 一次性 |
+
+**结论：保留索引**。与计划担心的「索引拖慢写入」相反——索引同时加速了 `INSERT OR REPLACE` 的冲突查找，三项全部改善。判据（写入退化 <30%）自然满足。
+
+实现：`KLineStore._LAZY_INDEXES` + `_ensure_schema()`，只在写模式执行；只读模式不建（测试 `test_read_only_does_not_create_index` 钉住）。

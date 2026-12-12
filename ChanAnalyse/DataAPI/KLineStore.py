@@ -76,6 +76,27 @@ CREATE TABLE IF NOT EXISTS kline (
 # _select_columns 以 NULL 兜底缺失列，保证旧库在读路径上照常可用。
 _LAZY_DDL = "ALTER TABLE kline ADD COLUMN IF NOT EXISTS source VARCHAR"
 
+#: 幂等建索引（Phase 2 Task 2.9）。全库水位查询与 ``factors.load_bars`` 的
+#: 窗口子查询都不带 ``code``，走全表扫；主键 ``(code, kl_type, autype,
+#: time_key)`` 的最左前缀是 ``code``，帮不上忙。
+#:
+#: 实测（1375 万行：日线 175 万 + 分钟 1200 万）：
+#: 水位 14.3 → 8.6 ms；200 只 × 90 天 67.4 → 24.3 ms；
+#: ``INSERT OR REPLACE`` 1 万行 59.9 → 40.6 ms（索引也加速了冲突查找）。
+#: 三项全部变快，因此保留。首次建索引约 25 秒，只在写模式且索引缺失时发生。
+_LAZY_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_kline_type_autype_time "
+    "ON kline (kl_type, autype, time_key)",
+)
+
+
+def _ensure_schema(conn) -> None:
+    """写模式下的幂等 schema 归一：建表 + 补列 + 建索引。"""
+    conn.execute(_TABLE_SCHEMA)
+    conn.execute(_LAZY_DDL)
+    for ddl in _LAZY_INDEXES:
+        conn.execute(ddl)
+
 
 def _select_columns(conn) -> list[str]:
     """返回 query 的 SELECT 列清单（按 _COLUMNS 顺序）。
@@ -191,15 +212,13 @@ class KLineStore:
             # 内存库不能重开，只能长连接持有
             self._conn = self._connect(db_path, read_only)
             if not read_only:
-                self._conn.execute(_TABLE_SCHEMA)
-                self._conn.execute(_LAZY_DDL)
+                _ensure_schema(self._conn)
         else:
             self._conn = None
             if not read_only:
                 # 文件库只在写模式下建表；读模式首次查询时自然校验表存在
                 with self._open() as conn:
-                    conn.execute(_TABLE_SCHEMA)
-                    conn.execute(_LAZY_DDL)
+                    _ensure_schema(conn)
 
     # ------------------------------------------------------------------
     # 连接管理：短连接 + 锁冲突自旋
