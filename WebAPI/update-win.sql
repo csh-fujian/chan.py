@@ -874,3 +874,30 @@ CREATE TABLE IF NOT EXISTS prediction_sync_state (
     kind          VARCHAR PRIMARY KEY,
     backfilled_at TIMESTAMPTZ NOT NULL
 );
+
+-- 2026-12-13 Phase 7 Task 7.6：板块缠论结构快照（独立表，绝不写 bsp_index）
+-- 实际建表由 WebAPI/sector_structure_store._ensure_tables() 惰性完成，此处为
+-- 变更记录（幂等）。为什么单独建表：bsp_index 是个股买卖点索引，Phase 5 的
+-- 守门统计会把它当个股信号算胜率；板块买卖点混进去会污染分母。
+-- sector_code 是裸码（BK0995），与 sector_daily.sector_code 同一码空间；
+-- bk. 前缀只存在于 DuckDB 的 kline.code。主键 (sector_code, kl_type, trade_date)
+-- 服务 Phase 4 结构轴的按码按日点查；额外索引服务「某交易日全板块」扫描。
+CREATE TABLE IF NOT EXISTS sector_structure (
+    sector_code    VARCHAR NOT NULL,
+    kl_type        VARCHAR NOT NULL,
+    trade_date     DATE NOT NULL,
+    has_bsp        BOOLEAN NOT NULL DEFAULT FALSE,
+    bsp_types      VARCHAR,
+    bsp_is_buy     BOOLEAN,
+    last_zs_high   DOUBLE PRECISION,
+    last_zs_low    DOUBLE PRECISION,
+    price          DOUBLE PRECISION,
+    structure_json JSONB NOT NULL DEFAULT '{}',
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (sector_code, kl_type, trade_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sector_structure_date
+    ON sector_structure (trade_date DESC);
+CREATE INDEX IF NOT EXISTS idx_sector_structure_kl_date
+    ON sector_structure (kl_type, trade_date DESC);
