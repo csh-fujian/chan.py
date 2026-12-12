@@ -141,14 +141,24 @@ AGENTS: dict[str, AgentSpec] = {
         key="structure",
         name="结构解读",
         default_prompt=_STRUCTURE_PROMPT,
-        tools=["search_stock", "get_chan_structure", "query_signal_outcome"],
+        tools=[
+            "search_stock",
+            "get_chan_structure",
+            "get_multi_level_structure",
+            "query_signal_outcome",
+        ],
         min_role="viewer",
     ),
     "market": AgentSpec(
         key="market",
         name="市场扫描",
         default_prompt=_MARKET_PROMPT,
-        tools=["query_recent_bsp", "query_recent_patterns", "query_signal_outcome"],
+        tools=[
+            "query_recent_bsp",
+            "query_recent_patterns",
+            "query_signal_outcome",
+            "get_multi_level_structure",
+        ],
         min_role="viewer",
     ),
     "monitor": AgentSpec(
@@ -220,6 +230,34 @@ TOOL_SPECS: dict[str, dict] = {
                     },
                 },
                 "required": ["code"],
+            },
+        },
+    },
+    "get_multi_level_structure": {
+        "type": "function",
+        "function": {
+            "name": "get_multi_level_structure",
+            "description": (
+                "一次返回同一标的多个周期（如 1d、30m、5m）的缠论结构摘要，"
+                "便于做跨级别联立分析。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "带市场前缀的代码，如 sz.000001",
+                    },
+                    "periods": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "周期列表，如 [\"1d\", \"30m\", \"5m\"]；"
+                            "支持 1m/5m/15m/30m/60m/1d/1w/1M"
+                        ),
+                    },
+                },
+                "required": ["code", "periods"],
             },
         },
     },
@@ -363,6 +401,8 @@ TOOL_MIN_ROLE: dict[str, str] = {
     "monitor.remove_watchlist": "trader",
     # 只读历史统计：viewer 即可
     "query_signal_outcome": "viewer",
+    # 只读多周期结构：viewer 即可
+    "get_multi_level_structure": "viewer",
 }
 
 
