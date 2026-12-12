@@ -45,6 +45,9 @@ T2/T3 家族轴更多（五轴 / 四轴），按「进度 + 佐证 + 确认 + �
 
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+# 免责声明统一由 `WebAPI.disclaimer` 提供（值逐字不变），此处重新导出。
+from .disclaimer import DISCLAIMER
+
 # ----------------------------------------------------------------------
 # 定性档位
 # ----------------------------------------------------------------------
@@ -89,8 +92,6 @@ _CAP_BLOCKED = 59
 # 地板取 60（较强档的下限）：判据全过 ≡ 结构成立，只差确认，措辞必须与之同档。
 # 上限仍是 `_CAP_PENDING_CONFIRM`，未确认点拿不到「很强」。
 _FLOOR_JUDGED_PASSED = 60
-
-DISCLAIMER = "证据充分度，不构成投资建议"
 
 # 「判据卡在哪一步」无从得知时的哨兵值。区别于 None（= 判据全过只欠确认）：
 # 读取侧（`routers/bsp.py::_grade_of`）只有落库的分数、没有 feature，只能按这个
