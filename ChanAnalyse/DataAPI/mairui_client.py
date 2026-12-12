@@ -156,9 +156,55 @@ class MairuiClient:
         safe_path = self._sanitize(path)
 
         with self._lock:
-            return self._get_locked(url, params, safe_path)
+            return self._request_locked(
+                lambda: self._session.get(
+                    url,
+                    params=params,
+                    timeout=_TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                ),
+                safe_path,
+            )
 
-    def _get_locked(self, url: str, params: dict | None, safe_path: str) -> list | dict:
+    def post(
+        self,
+        path: str,
+        payload: dict,
+        *,
+        pro: bool = False,
+    ) -> list | dict:
+        """以 JSON body POST 麦蕊接口并返回解析后的 JSON。
+
+        与 :meth:`get` 共用同一套串行锁、限速、错误码映射与退避重试；
+        ``payload`` 通过 ``requests`` 的 ``json=`` 参数发送（不是 form 编码）。
+        ``/factor/batch``、``/factor/screen`` 等写接口使用本方法。
+
+        :param path: 接口路径，可带或不带前导 ``/``；若含 licence，日志中会被脱敏。
+        :param payload: 请求体（会被序列化为 JSON）。
+        :param pro: 是否走 Pro 域名。
+        :raises MairuiError: 请求失败、错误码或响应非 JSON 时。
+        """
+        base_url = self._pro_base_url if pro else self._base_url
+        url = f"{base_url}/{path.lstrip('/')}"
+        safe_path = self._sanitize(path)
+
+        with self._lock:
+            return self._request_locked(
+                lambda: self._session.post(
+                    url,
+                    json=payload,
+                    timeout=_TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                ),
+                safe_path,
+            )
+
+    def _request_locked(self, send, safe_path: str) -> list | dict:
+        """在持锁状态下执行请求并按统一语义重试。
+
+        ``send`` 是无参可调用对象，由 :meth:`get` / :meth:`post` 提供，
+        以复用完全相同的退避、限速与响应解析逻辑。
+        """
         last_error: MairuiError | None = None
         for attempt in range(self._retries + 1):
             if attempt > 0:
@@ -179,12 +225,7 @@ class MairuiClient:
             self._throttle()
 
             try:
-                response = self._session.get(
-                    url,
-                    params=params,
-                    timeout=_TIMEOUT_SECONDS,
-                    allow_redirects=False,
-                )
+                response = send()
             except requests.RequestException as exc:
                 retryable = not isinstance(exc, _PERMANENT_REQUEST_ERRORS)
                 error = MairuiError(
