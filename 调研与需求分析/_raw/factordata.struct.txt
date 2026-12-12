@@ -1,0 +1,137 @@
+=== 标题结构 ===
+## 量化因子数据 API 文档
+### 因子列表
+# pip install mairui 或使用 requests
+### 因子分类树
+# pip install mairui 或使用 requests
+### 估值因子
+# pip install mairui 或使用 requests
+### 质量因子
+# pip install mairui 或使用 requests
+### 成长因子
+# pip install mairui 或使用 requests
+### 动量因子
+# pip install mairui 或使用 requests
+### 资金面因子
+# pip install mairui 或使用 requests
+### 技术信号因子
+# pip install mairui 或使用 requests
+### 风险因子
+# pip install mairui 或使用 requests
+### 分红因子
+# pip install mairui 或使用 requests
+### 规模流动性因子
+# pip install mairui 或使用 requests
+### 情绪事件因子
+# pip install mairui 或使用 requests
+### 单股全因子
+# pip install mairui 或使用 requests
+### 日内因子
+# pip install mairui 或使用 requests
+### 批量因子查询POST
+# pip install mairui 或使用 requests
+### 因子排名
+# pip install mairui 或使用 requests
+### 因子 Top N
+# pip install mairui 或使用 requests
+### 因子历史序列
+# pip install mairui 或使用 requests
+### 因子分位数
+# pip install mairui 或使用 requests
+### 多因子筛选POST
+# pip install mairui 或使用 requests
+### 网站备案：沪ICP备2025117635号
+### 公安备案：沪公网安备31012002007167号
+## 关于我们
+## 法律法规
+## 快速入口
+#### 在线客服 QQ
+
+=== 文档内链接（非锚点）===
+	/
+首页	/
+金融数据API 行情、指标与分析接口	/shares_data
+金融量化分析软件 按需定制量化工具	/shares_soft
+接入方法 证书与调用说明	/linkmeans
+多语言 SDK Python / JS / Java / Go / C#	/sdk
+API Playground 在线试调接口	/playground
+Postman 测试集 一键生成并下载	/postman
+异常说明	/faq
+更新日志	/updatelog
+网站公告	/news/?kind=announcement
+博客专栏	/blog/
+证书获取	/getlicence
+证书查询	/query
+证书找回	/getback
+证书升级	/upgrade
+增强包	/packs
+沪深A股数据	/hsdata
+沪深指数数据	/hszsdata
+沪深数据中心	/hanalyse
+京市A股数据	/bjdata
+科创行情数据	/kcdata
+基金行情档案	/jjhqdata
+基金数据中心	/jjdata
+量化因子数据	/factordata
+免费领取证书	/gratis
+全站搜索结果 →	/search
+https://api.mairuiapi.com/factor/list/{licence}	https://api.mairuiapi.com/factor/list/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/list/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/factor/list/LICENCE-66D8-9F96-0C7F0FBCD073
+安装与对照	/sdk
+免费领取	/gratis
+打开完整 Playground	/playground
+https://api.mairuiapi.com/factor/categories/{licence}	https://api.mairuiapi.com/factor/categories/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/categories/LICENCE-66D8-9F9	https://api.mairuiapi.com/factor/categories/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/valuation/{code}/{licence}	https://api.mairuiapi.com/factor/valuation/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/valuation/600519/LICENCE-66	https://api.mairuiapi.com/factor/valuation/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+了解多语言 SDK	/sdk
+https://api.mairuiapi.com/factor/quality/{code}/{licence}	https://api.mairuiapi.com/factor/quality/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/quality/600519/LICENCE-66D8	https://api.mairuiapi.com/factor/quality/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/growth/{code}/{licence}	https://api.mairuiapi.com/factor/growth/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/growth/600519/LICENCE-66D8-	https://api.mairuiapi.com/factor/growth/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/momentum/{code}/{licence}	https://api.mairuiapi.com/factor/momentum/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/momentum/600519/LICENCE-66D	https://api.mairuiapi.com/factor/momentum/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/capital/{code}/{licence}	https://api.mairuiapi.com/factor/capital/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/capital/600519/LICENCE-66D8	https://api.mairuiapi.com/factor/capital/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/signal/{code}/{licence}	https://api.mairuiapi.com/factor/signal/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/signal/600519/LICENCE-66D8-	https://api.mairuiapi.com/factor/signal/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/risk/{code}/{licence}	https://api.mairuiapi.com/factor/risk/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/risk/600519/LICENCE-66D8-9F	https://api.mairuiapi.com/factor/risk/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/dividend/{code}/{licence}	https://api.mairuiapi.com/factor/dividend/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/dividend/600519/LICENCE-66D	https://api.mairuiapi.com/factor/dividend/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/scale/{code}/{licence}	https://api.mairuiapi.com/factor/scale/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/scale/600519/LICENCE-66D8-9	https://api.mairuiapi.com/factor/scale/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/sentiment/{code}/{licence}	https://api.mairuiapi.com/factor/sentiment/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/sentiment/600519/LICENCE-66	https://api.mairuiapi.com/factor/sentiment/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/all/{code}/{licence}	https://api.mairuiapi.com/factor/all/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/all/600519/LICENCE-66D8-9F9	https://api.mairuiapi.com/factor/all/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/intraday/{code}/{licence}	https://api.mairuiapi.com/factor/intraday/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/intraday/600519/LICENCE-66D	https://api.mairuiapi.com/factor/intraday/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/batch/{licence}	https://api.mairuiapi.com/factor/batch/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/batch/LICENCE-66D8-9F96-0C7	https://api.mairuiapi.com/factor/batch/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}	https://api.mairuiapi.com/factor/rank/roe_ttm/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/rank/roe_ttm/LICENCE-66D8-9	https://api.mairuiapi.com/factor/rank/roe_ttm/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licenc	https://api.mairuiapi.com/factor/top/roe_ttm/20/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/top/roe_ttm/20/LICENCE-66D8	https://api.mairuiapi.com/factor/top/roe_ttm/20/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/history/{factor_id}/{code}/	https://api.mairuiapi.com/factor/history/pe_ttm/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/history/pe_ttm/600519/LICEN	https://api.mairuiapi.com/factor/history/pe_ttm/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/percentile/{factor_id}/{cod	https://api.mairuiapi.com/factor/percentile/pe_ttm/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/percentile/pe_ttm/600519/LI	https://api.mairuiapi.com/factor/percentile/pe_ttm/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/screen/{licence}	https://api.mairuiapi.com/factor/screen/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/factor/screen/LICENCE-66D8-9F96-0C	https://api.mairuiapi.com/factor/screen/LICENCE-66D8-9F96-0C7F0FBCD073
+网站备案：沪ICP备2025117635号	https://beian.miit.gov.cn/
+公安备案：沪公网安备31012002007167号	https://beian.mps.gov.cn/#/query/webSearch?code=31012002007167
+麦蕊简介	/aboutus
+联系我们	/contactus
+服务条款	/legal
+隐私政策	/privacy
+免责声明	/duty
+客户服务	/customer
+常见问题	/faq
+帮助中心	/help
+接入方法	/linkmeans
+多语言 SDK	/sdk
+API Playground	/playground
+Postman 测试集	/postman
+打开 QQ 对话	tencent://message/?uin=3826425416
+咨询	tencent://message/?uin=3826425416

@@ -1,0 +1,327 @@
+=== 标题结构 ===
+## 沪深分析数据 API 文档
+### 今日交易提示
+# pip install mairui 或使用 requests
+### 融资融券交易总量
+# pip install mairui 或使用 requests
+### 融资融券交易明细
+# pip install mairui 或使用 requests
+### 大宗交易
+# pip install mairui 或使用 requests
+### 解禁限售
+# pip install mairui 或使用 requests
+### 打新收益
+# pip install mairui 或使用 requests
+### 历史累计分红
+# pip install mairui 或使用 requests
+### 每日详情
+# pip install mairui 或使用 requests
+### 个股上榜统计
+# pip install mairui 或使用 requests
+### 营业部上榜统计
+# pip install mairui 或使用 requests
+### 机构席位追踪
+# pip install mairui 或使用 requests
+### 机构席位成交明细
+# pip install mairui 或使用 requests
+### 阶段最高最低
+# pip install mairui 或使用 requests
+### 盘中创新高个股
+# pip install mairui 或使用 requests
+### 盘中创新低个股
+# pip install mairui 或使用 requests
+### 成交骤增个股
+# pip install mairui 或使用 requests
+### 成交骤减个股
+# pip install mairui 或使用 requests
+### 连续放量个股
+# pip install mairui 或使用 requests
+### 连续缩量个股
+# pip install mairui 或使用 requests
+### 连续上涨个股
+# pip install mairui 或使用 requests
+### 连续下跌个股
+# pip install mairui 或使用 requests
+### 周涨跌排名
+# pip install mairui 或使用 requests
+### 月涨跌排名
+# pip install mairui 或使用 requests
+### 流通市值排行
+# pip install mairui 或使用 requests
+### 市盈率排行
+# pip install mairui 或使用 requests
+### 市净率排行
+# pip install mairui 或使用 requests
+### ROE排行
+# pip install mairui 或使用 requests
+### 盈利能力
+# pip install mairui 或使用 requests
+### 运营能力
+# pip install mairui 或使用 requests
+### 成长能力
+# pip install mairui 或使用 requests
+### 偿债能力
+# pip install mairui 或使用 requests
+### 现金流量
+# pip install mairui 或使用 requests
+### 业绩报表
+# pip install mairui 或使用 requests
+### 业绩预告
+# pip install mairui 或使用 requests
+### 业绩快报
+# pip install mairui 或使用 requests
+### 利润细分
+# pip install mairui 或使用 requests
+### 机构持股汇总
+# pip install mairui 或使用 requests
+### 基金重仓
+# pip install mairui 或使用 requests
+### 社保重仓
+# pip install mairui 或使用 requests
+### QFII重仓股
+# pip install mairui 或使用 requests
+### 证监会行业
+# pip install mairui 或使用 requests
+### 概念板块
+# pip install mairui 或使用 requests
+### 净流入额排名
+# pip install mairui 或使用 requests
+### 净流入率排名
+# pip install mairui 或使用 requests
+### 主力净流入额排名
+# pip install mairui 或使用 requests
+### 主力净流入率排名
+# pip install mairui 或使用 requests
+### 散户净流入额排名
+# pip install mairui 或使用 requests
+### 散户净流入率排名
+# pip install mairui 或使用 requests
+### 证监会行业资金路线图
+# pip install mairui 或使用 requests
+### 概念板块资金路线图
+# pip install mairui 或使用 requests
+### 个股阶段统计总览
+# pip install mairui 或使用 requests
+### 个股阶段统计
+# pip install mairui 或使用 requests
+### 主力连续净流入/流出
+# pip install mairui 或使用 requests
+### 最新资金流向概览
+# pip install mairui 或使用 requests
+### 北向资金历史走势
+# pip install mairui 或使用 requests
+### 南向资金历史走势
+# pip install mairui 或使用 requests
+### 北向资金历史总览
+# pip install mairui 或使用 requests
+### 南向资金历史总览
+# pip install mairui 或使用 requests
+### 沪股通成分股行情
+# pip install mairui 或使用 requests
+### 深股通成分股行情
+# pip install mairui 或使用 requests
+### 港股通（沪）成分股行情
+# pip install mairui 或使用 requests
+### 港股通（深）成分股行情
+# pip install mairui 或使用 requests
+### AH股比价
+# pip install mairui 或使用 requests
+### 沪股通十大成交股
+# pip install mairui 或使用 requests
+### 深股通十大成交股
+# pip install mairui 或使用 requests
+### 港股通（沪）十大成交股
+# pip install mairui 或使用 requests
+### 港股通（深）十大成交股
+# pip install mairui 或使用 requests
+### 北向个股周期排名
+# pip install mairui 或使用 requests
+### 沪股通个股周期排名
+# pip install mairui 或使用 requests
+### 深股通个股周期排名
+# pip install mairui 或使用 requests
+### 沪股通历史数据
+# pip install mairui 或使用 requests
+### 深股通历史数据
+# pip install mairui 或使用 requests
+### 港股通（沪）历史数据
+# pip install mairui 或使用 requests
+### 港股通（深）历史数据
+# pip install mairui 或使用 requests
+### 可转债一览
+# pip install mairui 或使用 requests
+### 可转债比价表
+# pip install mairui 或使用 requests
+### 可转债实时行情
+# pip install mairui 或使用 requests
+### 网站备案：沪ICP备2025117635号
+### 公安备案：沪公网安备31012002007167号
+## 关于我们
+## 法律法规
+## 快速入口
+#### 在线客服 QQ
+
+=== 文档内链接（非锚点）===
+	/
+首页	/
+金融数据API 行情、指标与分析接口	/shares_data
+金融量化分析软件 按需定制量化工具	/shares_soft
+接入方法 证书与调用说明	/linkmeans
+多语言 SDK Python / JS / Java / Go / C#	/sdk
+API Playground 在线试调接口	/playground
+Postman 测试集 一键生成并下载	/postman
+异常说明	/faq
+更新日志	/updatelog
+网站公告	/news/?kind=announcement
+博客专栏	/blog/
+证书获取	/getlicence
+证书查询	/query
+证书找回	/getback
+证书升级	/upgrade
+增强包	/packs
+沪深A股数据	/hsdata
+沪深指数数据	/hszsdata
+沪深数据中心	/hanalyse
+京市A股数据	/bjdata
+科创行情数据	/kcdata
+基金行情档案	/jjhqdata
+基金数据中心	/jjdata
+量化因子数据	/factordata
+免费领取证书	/gratis
+全站搜索结果 →	/search
+https://api.mairuiapi.com/hitc/jrts/您的licence	https://api.mairuiapi.com/hitc/jrts/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/jrts/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hitc/jrts/LICENCE-66D8-9F96-0C7F0FBCD073
+安装与对照	/sdk
+免费领取	/gratis
+打开完整 Playground	/playground
+https://api.mairuiapi.com/hitc/rzrqzl/您的licence	https://api.mairuiapi.com/hitc/rzrqzl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/rzrqzl/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/hitc/rzrqzl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/rzrqmx/您的licence	https://api.mairuiapi.com/hitc/rzrqmx/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/rzrqmx/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/hitc/rzrqmx/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/dzjy/您的licence	https://api.mairuiapi.com/hitc/dzjy/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/dzjy/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hitc/dzjy/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/jjxs/您的licence	https://api.mairuiapi.com/hitc/jjxs/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/jjxs/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hitc/jjxs/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/dxsy/您的licence	https://api.mairuiapi.com/hitc/dxsy/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/dxsy/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hitc/dxsy/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/lsfh/您的licence	https://api.mairuiapi.com/hitc/lsfh/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hitc/lsfh/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hitc/lsfh/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/mrxq/您的licence	https://api.mairuiapi.com/hilh/mrxq/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/mrxq/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hilh/mrxq/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/ggsb/近几日(如5)/您的licence	https://api.mairuiapi.com/hilh/ggsb/5/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/ggsb/5/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/hilh/ggsb/5/LICENCE-66D8-9F96-0C7F0FBCD073
+了解多语言 SDK	/sdk
+https://api.mairuiapi.com/hilh/yybsb/近几日(如5)/您的licence	https://api.mairuiapi.com/hilh/yybsb/5/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/yybsb/5/LICENCE-66D8-9F96-0C7	https://api.mairuiapi.com/hilh/yybsb/5/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/jgxw/近几日(如5)/您的licence	https://api.mairuiapi.com/hilh/jgxw/5/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/jgxw/5/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/hilh/jgxw/5/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/xwmx/您的licence	https://api.mairuiapi.com/hilh/xwmx/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hilh/xwmx/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hilh/xwmx/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/jdzgzd/您的licence	https://api.mairuiapi.com/himk/jdzgzd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/jdzgzd/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/himk/jdzgzd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/pzxg/您的licence	https://api.mairuiapi.com/himk/pzxg/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/pzxg/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/pzxg/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/pzxd/您的licence	https://api.mairuiapi.com/himk/pzxd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/pzxd/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/pzxd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/cjzz/您的licence	https://api.mairuiapi.com/himk/cjzz/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/cjzz/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/cjzz/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/cjzj/您的licence	https://api.mairuiapi.com/himk/cjzj/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/cjzj/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/cjzj/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/lxfl/您的licence	https://api.mairuiapi.com/himk/lxfl/LICENCE-66D8-9F96-0C7F0FBCD073 
+https://api.mairuiapi.com/himk/lxfl/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/lxfl/LICENCE-66D8-9F96-0C7F0FBCD073 
+https://api.mairuiapi.com/himk/lxsl/您的licence	https://api.mairuiapi.com/himk/lxsl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/lxsl/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/lxsl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/lxsz/您的licence	https://api.mairuiapi.com/himk/lxsz/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/lxsz/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/lxsz/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/lxxd/您的licence	https://api.mairuiapi.com/himk/lxxd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/lxxd/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/himk/lxxd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/zzd/您的licence	https://api.mairuiapi.com/himk/zzd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/zzd/LICENCE-66D8-9F96-0C7F0FB	https://api.mairuiapi.com/himk/zzd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/yzd/您的licence	https://api.mairuiapi.com/himk/yzd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/yzd/LICENCE-66D8-9F96-0C7F0FB	https://api.mairuiapi.com/himk/yzd/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/ltszph/您的licence	https://api.mairuiapi.com/himk/ltszph/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/ltszph/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/himk/ltszph/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/syl/您的licence	https://api.mairuiapi.com/himk/syl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/syl/LICENCE-66D8-9F96-0C7F0FB	https://api.mairuiapi.com/himk/syl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/sjl/您的licence	https://api.mairuiapi.com/himk/sjl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/sjl/LICENCE-66D8-9F96-0C7F0FB	https://api.mairuiapi.com/himk/sjl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/himk/roe/您的licence	https://api.mairuiapi.com/himk/roe/您的licence
+https://api.mairuiapi.com/hicw/yl/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hicw/yl/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yl/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hicw/yl/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yy/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hicw/yy/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yy/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hicw/yy/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/cz/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hicw/cz/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/cz/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hicw/cz/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/cznl/年度(如2020)/季度(如1)/您的licen	https://api.mairuiapi.com/hicw/cznl/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/cznl/2023/1/LICENCE-66D8-9F96	https://api.mairuiapi.com/hicw/cznl/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/xj/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hicw/xj/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/xj/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hicw/xj/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yjbb/年度(如2020)/季度(如1)/您的licen	https://api.mairuiapi.com/hicw/yjbb/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yjbb/2023/1/LICENCE-66D8-9F96	https://api.mairuiapi.com/hicw/yjbb/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yjyg/年度(如2020)/季度(如1)/您的licen	https://api.mairuiapi.com/hicw/yjyg/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yjyg/2023/1/LICENCE-66D8-9F96	https://api.mairuiapi.com/hicw/yjyg/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yjkb/年度(如2020)/季度(如1)/您的licen	https://api.mairuiapi.com/hicw/yjkb/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/yjkb/2023/1/LICENCE-66D8-9F96	https://api.mairuiapi.com/hicw/yjkb/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/lr/您的licence	https://api.mairuiapi.com/hicw/lr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hicw/lr/LICENCE-66D8-9F96-0C7F0FBC	https://api.mairuiapi.com/hicw/lr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hijg/jgcghz/年度(如2020)/季度(如1)/您的lic	https://api.mairuiapi.com/hijg/jgcghz/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hijg/jgcghz/2023/1/LICENCE-66D8-9F	https://api.mairuiapi.com/hijg/jgcghz/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hijg/jj/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hijg/jj/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073 
+https://api.mairuiapi.com/hijg/jj/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hijg/jj/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073 
+https://api.mairuiapi.com/hijg/sb/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hijg/sb/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hijg/sb/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hijg/sb/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hijg/qf/年度(如2020)/季度(如1)/您的licence	https://api.mairuiapi.com/hijg/qf/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hijg/qf/2023/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/hijg/qf/2023/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hibk/zjhhy/您的licence	https://api.mairuiapi.com/hibk/zjhhy/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hibk/zjhhy/LICENCE-66D8-9F96-0C7F0	https://api.mairuiapi.com/hibk/zjhhy/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hibk/gnbk/您的licence	https://api.mairuiapi.com/hibk/gnbk/LICENCE-66D8-9F96-0C7F0FBCD073 
+https://api.mairuiapi.com/hibk/gnbk/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hibk/gnbk/LICENCE-66D8-9F96-0C7F0FBCD073 
+https://api.mairuiapi.com/higg/jlr/您的licence	https://api.mairuiapi.com/higg/jlr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/jlr/LICENCE-66D8-9F96-0C7F0FB	https://api.mairuiapi.com/higg/jlr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/jlrl/您的licence	https://api.mairuiapi.com/higg/jlrl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/jlrl/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/higg/jlrl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/zljlr/您的licence	https://api.mairuiapi.com/higg/zljlr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/zljlr/LICENCE-66D8-9F96-0C7F0	https://api.mairuiapi.com/higg/zljlr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/zljlrl/您的licence	https://api.mairuiapi.com/higg/zljlrl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/zljlrl/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/higg/zljlrl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/shzlr/您的licence	https://api.mairuiapi.com/higg/shzlr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/shzlr/LICENCE-66D8-9F96-0C7F0	https://api.mairuiapi.com/higg/shzlr/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/shjlrl/您的licence	https://api.mairuiapi.com/higg/shjlrl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/higg/shjlrl/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/higg/shjlrl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/zjh/您的licence	https://api.mairuiapi.com/hizj/zjh/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/zjh/LICENCE-66D8-9F96-0C7F0FB	https://api.mairuiapi.com/hizj/zjh/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/bk/您的licence	https://api.mairuiapi.com/hizj/bk/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/bk/LICENCE-66D8-9F96-0C7F0FBC	https://api.mairuiapi.com/hizj/bk/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/ggzl/您的licence	https://api.mairuiapi.com/hizj/ggzl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/ggzl/LICENCE-66D8-9F96-0C7F0F	https://api.mairuiapi.com/hizj/ggzl/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/ggjd/近几日(如5)/您的licence	https://api.mairuiapi.com/hizj/ggjd/3/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hizj/ggjd/3/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/hizj/ggjd/3/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/bxls/{jd}/您的licence	https://api.mairuiapi.com/ht/nbzj/bxls/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/bxls/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/ht/nbzj/bxls/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/nxls/{jd}/您的licence	https://api.mairuiapi.com/ht/nbzj/nxls/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/nxls/1/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/ht/nbzj/nxls/1/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/bxpm/{zq}/您的licence	https://api.mairuiapi.com/ht/nbzj/bxpm/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/bxpm/d/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/ht/nbzj/bxpm/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/hgpm/{zq}/您的licence	https://api.mairuiapi.com/ht/nbzj/hgpm/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/hgpm/d/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/ht/nbzj/hgpm/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/sgpm/{zq}/您的licence	https://api.mairuiapi.com/ht/nbzj/sgpm/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/ht/nbzj/sgpm/d/LICENCE-66D8-9F96-0	https://api.mairuiapi.com/ht/nbzj/sgpm/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/kzz/list/您的licence	https://api.mairuiapi.com/kzz/list/您的licence
+https://api.mairuiapi.com/kzz/comparison/您的licence	https://api.mairuiapi.com/kzz/comparison/您的licence
+https://api.mairuiapi.com/kzz/spot/您的licence	https://api.mairuiapi.com/kzz/spot/您的licence
+网站备案：沪ICP备2025117635号	https://beian.miit.gov.cn/
+公安备案：沪公网安备31012002007167号	https://beian.mps.gov.cn/#/query/webSearch?code=31012002007167
+麦蕊简介	/aboutus
+联系我们	/contactus
+服务条款	/legal
+隐私政策	/privacy
+免责声明	/duty
+客户服务	/customer
+常见问题	/faq
+帮助中心	/help
+接入方法	/linkmeans
+多语言 SDK	/sdk
+API Playground	/playground
+Postman 测试集	/postman
+打开 QQ 对话	tencent://message/?uin=3826425416
+咨询	tencent://message/?uin=3826425416

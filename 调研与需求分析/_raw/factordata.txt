@@ -1,0 +1,5391 @@
+
+
+ 量化因子数据 API 文档
+
+ 首页
+
+ 产品与服务
+
+ 金融数据API
+ 行情、指标与分析接口
+
+ 金融量化分析软件
+ 按需定制量化工具
+
+ 服务指南
+
+ 接入方法
+ 证书与调用说明
+
+ 多语言 SDK
+ Python / JS / Java / Go / C#
+
+ API Playground
+ 在线试调接口
+
+ Postman 测试集
+ 一键生成并下载
+
+异常说明
+ 
+更新日志
+
+ 资讯中心
+
+网站公告
+ 
+博客专栏
+
+ 接口证书
+
+证书获取
+ 
+证书查询
+ 
+证书找回
+ 
+证书升级
+
+ 增强包
+
+ API文档
+
+沪深A股数据
+
+沪深指数数据
+
+沪深数据中心
+
+京市A股数据
+
+科创行情数据
+
+基金行情档案
+
+基金数据中心
+
+量化因子数据
+
+ 免费领取证书
+
+ 免费领取证书
+
+## 量化因子数据 API 文档
+
+ 计算方法公开透明，非黑箱。左侧切换分类，接口内可查看字段说明、计算方法、返回示例与 Playground。
+ 麦蕊智数所有接口均支持 HTTP GET 直接调用，也可通过官方多语言 SDK（Python / JS / Java / Go / C#）调用，鉴权与限流规则完全一致，可按习惯任选。
+
+ 开通说明：本页全部 /factor 接口不属于基础证书权益。须已加购「Quant Pro 增强包」或「麦蕊因子包」后方可调用；仅购买体验版/包月/包年/钻石等基础套餐、未加购上述模块时，调用将返回 403。Quant Pro 核心是 1 分钟 K 线，麦蕊因子包为随包赠品（亦可独立购买），无需重复购买因子包。加购入口：/packs 增强包页。
+
+ 全站搜索结果 →
+
+本页无匹配接口，可尝试上方「全站搜索结果」或更换关键词。
+
+ 元数据
+
+ 主题因子
+
+ 聚合与批量
+
+ 排名与历史
+
+ 多因子筛选
+
+### 因子列表
+
+API 地址：
+ https://api.mairuiapi.com/factor/list/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/list/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回平台全部因子元数据，供 SDK / 前端初始化、筛选器配置。
+ 
+更新：因子元数据变更时更新（非行情日更）
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | category
+ | 否；valuation/quality/growth/momentum/capital/signal/risk/dividend/scale/sentiment/intraday
+
+ | tier
+ | 否；free / plus / pro
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | factor_id
+ | string
+ | 因子唯一 ID，如 pe_ttm
+
+ | name
+ | string
+ | 中文名
+
+ | category
+ | string
+ | 主题英文标识
+
+ | category_name
+ | string
+ | 主题中文名
+
+ | unit
+ | string
+ | 单位
+
+ | tier
+ | string
+ | 最低套餐
+
+ | direction
+ | string
+ | lower_better / higher_better / neutral
+
+ | description
+ | string
+ | 一句话说明
+
+ | operators
+ | array
+ | 筛选运算符
+
+ | typical_range
+ | string
+ | A 股典型范围
+
+ | update_freq
+ | string
+ | daily / weekly / quarterly / realtime
+
+ | calc_version
+ | string
+ | 当前计算方法版本
+
+ 本接口不计算行情因子；返回的是元数据。各 factor_id 的公式见对应主题接口「计算方法」及规范 §3.21。
+
+ {"code":200,"msg":"success","data":{"list":[{"factor_id":"pe_ttm","name":"市盈率(TTM)","category":"valuation","category_name":"估值","unit":"倍","tier":"free","direction":"lower_better","description":"市盈率TTM","operators":[">","<",">=","<=","=","between"],"typical_range":"5-50","update_freq":"daily","calc_version":"1.0"}]}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/list/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.factor_list()
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.factor_list · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/list/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.factor_list();
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.factor_list · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/list/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.factorList();
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.factorList · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/list/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.FactorList()
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.FactorList · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/list/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.FactorListAsync();
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.FactorListAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 因子分类树
+
+API 地址：
+ https://api.mairuiapi.com/factor/categories/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/categories/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回十一大主题及因子数量，用于文档导航与智选分类。
+ 
+更新：元数据变更时更新
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | category
+ | string
+ | 主题 ID
+
+ | name
+ | string
+ | 主题中文名
+
+ | count
+ | int
+ | 该主题因子数
+
+ 无。count 来自 factor_meta 统计。
+
+ {"code":200,"msg":"success","data":[{"category":"valuation","name":"估值","count":8}]}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/categories/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.factor_categories()
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.factor_categories · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/categories/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.factor_categories();
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.factor_categories · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/categories/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.factorCategories();
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.factorCategories · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/categories/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.FactorCategories()
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.FactorCategories · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/categories/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.FactorCategoriesAsync();
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.FactorCategoriesAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 估值因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/valuation/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/valuation/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回单只股票估值类因子（贵不贵），用于价值比较与筛选。
+ 
+更新：每个交易日 16:30 后；财务随财报更新
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | pe_ttm
+ | number/null
+ | 市盈率(TTM)，倍
+
+ | pe_ttm_rank
+ | int/null
+ | pe_ttm 全市场升序排名（越小越便宜）
+
+ | pb
+ | number/null
+ | 市净率，倍
+
+ | pb_rank
+ | int/null
+ | pb 升序排名
+
+ | ps_ttm
+ | number/null
+ | 市销率(TTM)，倍
+
+ | ps_ttm_rank
+ | int/null
+ | ps_ttm 升序排名
+
+ | pcf_ttm
+ | number/null
+ | 市现率(TTM)，倍
+
+ | pcf_ttm_rank
+ | int/null
+ | pcf_ttm 升序排名
+
+ | ev_ebitda
+ | number/null
+ | 企业价值倍数（第三步）
+
+ | ev_ebitda_rank
+ | int/null
+ | ev_ebitda 升序排名（第三步）
+
+ | peg
+ | number/null
+ | 市盈增长比
+
+ | peg_rank
+ | int/null
+ | peg 升序排名
+
+ | graham_value
+ | number/null
+ | 格雷厄姆内在价值，元
+
+ | price_vs_graham
+ | number/null
+ | 相对格雷厄姆偏离，%
+
+ | graham_rank
+ | int/null
+ | price_vs_graham 升序排名
+
+ 计算方法（calc_version=1.0）
+1. 总市值：total_shares（/hsstock/instrument）× 日终收盘价（前复权日线或 spot，日终统一用收盘价）。
+2. pe_ttm：总市值 ÷ 近 4 个单季度归母净利润之和（/hsstock/financial/income）。净利润合计 ≤0 → null，不参与排名。
+3. pb：总市值 ÷ 最新一期归母净资产（balance）。净资产 ≤0 → null。
+4. ps_ttm：总市值 ÷ 近 4 季营业收入之和。
+5. pcf_ttm：总市值 ÷ 近 4 季经营活动现金流净额之和（cashflow）。
+6. peg：pe_ttm / max(eps_cagr_3y×100, 0.01)；利润复合增速 ≤0 → null。
+7. graham_value：sqrt(22.5 × eps_ttm × bvps)；EPS 或 BVPS ≤0 → null。
+8. price_vs_graham：(close - graham_value) / graham_value × 100。
+9. ev_ebitda（第三步）：(总市值 + 有息负债 - 货币资金) / EBITDA；有息负债与 EBITDA 来自原料 API /hsstock/finance/valuation_components。第一步可返回 null。
+
+ {"code":200,"msg":"success","data":{"code":"600519","name":"贵州茅台","trade_date":"20260722","pe_ttm":28.5,"pe_ttm_rank":120,"pb":8.2,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/valuation/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/valuation/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/valuation/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/valuation/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/valuation/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 质量因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/quality/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/quality/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回盈利能力、资产效率与财务健康度指标。
+ 
+更新：财报披露后更新；每个交易日校验最新报告期
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | roe_ttm
+ | number/null
+ | 净资产收益率(TTM)，%
+
+ | roe_ttm_rank
+ | int/null
+ | 降序排名
+
+ | roa_ttm
+ | number/null
+ | 总资产收益率(TTM)，%
+
+ | roa_ttm_rank
+ | int/null
+ | 降序排名
+
+ | gross_margin
+ | number/null
+ | 毛利率，%
+
+ | gross_margin_rank
+ | int/null
+ | 降序排名
+
+ | net_margin
+ | number/null
+ | 净利率，%
+
+ | net_margin_rank
+ | int/null
+ | 降序排名
+
+ | debt_ratio
+ | number/null
+ | 资产负债率，%
+
+ | debt_ratio_rank
+ | int/null
+ | 升序排名
+
+ | current_ratio
+ | number/null
+ | 流动比率
+
+ | current_ratio_rank
+ | int/null
+ | 降序排名
+
+ | asset_turnover
+ | number/null
+ | 总资产周转率，次
+
+ | asset_turnover_rank
+ | int/null
+ | 降序排名
+
+ | accrual_ratio
+ | number/null
+ | 应计项比率
+
+ | accrual_ratio_rank
+ | int/null
+ | 升序排名（越低利润质量通常越好）
+
+ 计算方法（calc_version=1.0）
+1. roe_ttm：归母净利润(TTM) ÷ 平均归母净资产 × 100；平均=(期初+期末)/2。原料：income + balance。
+2. roa_ttm：归母净利润(TTM) ÷ 平均总资产 × 100。
+3. gross_margin：(营收 - 营业成本) / 营收 × 100（最新报告期）。
+4. net_margin：归母净利润 / 营收 × 100。
+5. debt_ratio：总负债 / 总资产 × 100。银行保险默认不参与全市场排名（或单独 universe）。
+6. current_ratio：流动资产 / 流动负债。
+7. asset_turnover：营收(TTM) / 平均总资产。
+8. accrual_ratio：(净利润 - 经营现金流) / 总资产（TTM 或最新期，与引擎一致）。
+
+ {"code":200,"msg":"success","data":{"code":"600519","roe_ttm":32.1,"gross_margin":91.5,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/quality/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/quality/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/quality/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/quality/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/quality/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 成长因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/growth/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/growth/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回营收/利润/EPS 同比与 3 年复合增速。
+ 
+更新：财报披露后更新
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | rev_yoy
+ | number/null
+ | 营收同比，%
+
+ | rev_yoy_rank
+ | int/null
+ | 降序排名
+
+ | rev_cagr_3y
+ | number/null
+ | 营收 3 年复合增速，%
+
+ | rev_cagr_3y_rank
+ | int/null
+ | 降序排名
+
+ | profit_yoy
+ | number/null
+ | 归母净利润同比，%
+
+ | profit_yoy_rank
+ | int/null
+ | 降序排名
+
+ | profit_cagr_3y
+ | number/null
+ | 利润 3 年复合增速，%
+
+ | profit_cagr_3y_rank
+ | int/null
+ | 降序排名
+
+ | eps_yoy
+ | number/null
+ | EPS 同比，%
+
+ | eps_yoy_rank
+ | int/null
+ | 降序排名
+
+ | eps_cagr_3y
+ | number/null
+ | EPS 3 年复合增速，%
+
+ | eps_cagr_3y_rank
+ | int/null
+ | 降序排名
+
+ | rev_profit_scissors
+ | number/null
+ | 营收利润剪刀差 = rev_yoy - profit_yoy
+
+ 计算方法（calc_version=1.0）
+1. 同比：(本期 - 去年同期) / abs(去年同期) × 100；去年同期基数为 0 或符号导致无意义 → null。
+2. 3 年 CAGR：(本期/三年前)^(1/3) - 1) × 100；历史不足 3 年或分母 ≤0 → null。
+3. 原料：/hsstock/financial/income、pershareindex（EPS）。
+
+ {"code":200,"msg":"success","data":{"code":"600519","rev_yoy":12.3,"profit_yoy":15.6,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/growth/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/growth/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/growth/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/growth/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/growth/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 动量因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/momentum/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/momentum/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回价格动量、相对强弱与距 52 周高点距离。
+ 
+更新：每个交易日 16:30 后
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | momentum_5d
+ | number/null
+ | 5 日收益率，%
+
+ | momentum_20d
+ | number/null
+ | 20 日收益率，%
+
+ | momentum_60d
+ | number/null
+ | 60 日收益率，%
+
+ | momentum_120d
+ | number/null
+ | 120 日收益率，%
+
+ | momentum_20d_rank
+ | int/null
+ | momentum_20d 降序排名
+
+ | rs_20d
+ | number/null
+ | 20 日相对强度（相对沪深300）
+
+ | rs_20d_rank
+ | int/null
+ | 降序排名
+
+ | high52_distance
+ | number/null
+ | 距 52 周高点，%
+
+ | high52_distance_rank
+ | int/null
+ | 降序排名
+
+ | ma_deviation
+ | number/null
+ | 相对 MA250 偏离，%
+
+ 计算方法（calc_version=1.0）
+1. momentum_Nd：(close_today / close_N_trading_days_ago - 1) × 100，前复权日线（/hsstock/history/.../f/ 或引擎等价除权）。停牌日不计入交易日窗口。
+2. rs_20d：(1 + mom20/100) / (1 + hs300_mom20/100)。
+3. high52_distance：(close / max(high,252交易日) - 1) × 100。
+4. ma_deviation：(close / MA250 - 1) × 100。
+
+ {"code":200,"msg":"success","data":{"code":"600519","momentum_20d":3.2,"rs_20d":1.05,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/momentum/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/momentum/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/momentum/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/momentum/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/momentum/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 资金面因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/capital/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/capital/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回主力资金与北向资金相关因子。
+ 
+更新：每个交易日 16:30 后（北向依赖原料到位时间）
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | north_5d_net
+ | number/null
+ | 北向 5 日净买入，元；依赖北向资金接口（待开放）
+
+ | north_20d_net
+ | number/null
+ | 北向 20 日净买入，元；依赖北向资金接口（待开放）
+
+ | north_holding_ratio
+ | number/null
+ | 北向持股占流通比，%；依赖北向资金接口（待开放）
+
+ | main_5d_net
+ | number/null
+ | 主力 5 日净流入，元
+
+ | main_20d_net
+ | number/null
+ | 主力 20 日净流入，元
+
+ | flow_5d_ratio
+ | number/null
+ | 5 日资金流向比
+
+ | flow_20d_ratio
+ | number/null
+ | 20 日资金流向比
+
+ | big_order_net_5d
+ | number/null
+ | 5 日特大单净额，元
+
+ 计算方法（calc_version=1.0）
+1. main_Nd_net：近 N 日主力净流入之和 = Σ(特大+大主买 − 特大+大主卖)；原料 GET /hsstock/history/transaction/{code}（zmbtdcje/zmbddcje/zmstdcje/zmsddcje）。
+2. flow_Nd_ratio：main_Nd_net / 同期各档成交额绝对值之和。
+3. big_order_net_5d：近 5 日特大单净额 Σ(zmbtdcje − zmstdcje)。
+4. north_*：依赖北向资金接口（hanalyse 第 9 类，公告另行开放）；管线已就绪，当前返回 null。
+
+ {"code":200,"msg":"success","data":{"code":"600519","main_5d_net":1.2e8,"flow_5d_ratio":0.03,"north_5d_net":null,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/capital/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/capital/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/capital/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/capital/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/capital/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 技术信号因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/signal/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/signal/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回 MACD/均线/KDJ/BOLL 等定性信号与量比、RSI，便于直接筛选。
+ 
+更新：每个交易日 16:30 后
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | macd_signal
+ | string
+ | golden_cross / death_cross / bull_divergence / bear_divergence / none
+
+ | ma5_ma20_cross
+ | string
+ | golden / death / long / short
+
+ | ma20_ma60_cross
+ | string
+ | golden / death / long / short
+
+ | kdj_signal
+ | string
+ | oversold / overbought / golden_cross / death_cross / none
+
+ | boll_position
+ | string
+ | upper / middle / lower / breakout_upper / breakout_lower
+
+ | volume_ratio
+ | number/null
+ | 量比
+
+ | rsi_14
+ | number/null
+ | 14 日 RSI
+
+ | ma_trend
+ | string
+ | up / down / consolidation
+
+ | boll_squeeze
+ | bool
+ | 布林收口
+
+ | volume_price_divergence
+ | string
+ | bull_divergence / bear_divergence / none
+
+ 计算方法（calc_version=1.0）
+原料优先：/hsstock/history/macd|ma|boll|kdj/... 或等价前复权日线自算。
+1. macd_signal：DIF 上穿/下穿 DEA → 金叉/死叉；价格新低/新高而 MACD 未确认 → 底/顶背离；否则 none。
+2. ma5_ma20_cross / ma20_ma60_cross：今日交叉优先标 golden/death，否则按多空排列 long/short。
+3. kdj_signal：K<20 oversold；K>80 overbought；交叉优先；否则 none。
+4. boll_position：收盘相对中轨/上下轨位置与突破。
+5. volume_ratio：今日成交量 / 近 5 日均量。
+6. rsi_14：标准 Wilder RSI(14)。
+7. ma_trend：MA5>MA20>MA60 → up；反之为 down；否则 consolidation。
+8. boll_squeeze：带宽 < 近 60 日带宽中位数的 50%。
+9. volume_price_divergence：价涨量缩 / 价跌量增等规则判定。
+
+ {"code":200,"msg":"success","data":{"code":"600519","macd_signal":"golden_cross","rsi_14":55.2,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/signal/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/signal/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/signal/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/signal/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/signal/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 风险因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/risk/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/risk/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回 Beta、波动率、夏普、最大回撤、VaR 等风险指标。
+ 
+更新：每个交易日 16:30 后
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | beta_252d
+ | number/null
+ | 252 日 Beta（对沪深300）
+
+ | beta_rank
+ | int/null
+ | 升序排名
+
+ | volatility_20d
+ | number/null
+ | 20 日年化波动率，%
+
+ | volatility_60d
+ | number/null
+ | 60 日年化波动率，%
+
+ | sharpe_252d
+ | number/null
+ | 252 日夏普
+
+ | sharpe_rank
+ | int/null
+ | 降序排名
+
+ | max_drawdown_252d
+ | number/null
+ | 252 日最大回撤，%
+
+ | max_drawdown_rank
+ | int/null
+ | 降序排名（越接近 0 越好）
+
+ | var_95
+ | number/null
+ | 95% VaR（年化表述见公式）
+
+ 计算方法（calc_version=1.0）
+1. 日收益率序列来自前复权收盘价；基准为沪深300。
+2. beta_252d：cov(r_stock, r_hs300) / var(r_hs300)，窗口 252。
+3. volatility_Nd：stdev(r, N) × sqrt(252) × 100。
+4. sharpe_252d：(mean(r)×252 - rf) / (stdev(r)×sqrt(252))，rf 默认 0.025（可配置）。
+5. max_drawdown_252d：净值曲线相对前高的最大跌幅 ×100。
+6. var_95：近 252 日收益率第 5 百分位 × √252（与产品规范一致）。
+
+ {"code":200,"msg":"success","data":{"code":"600519","beta_252d":0.85,"volatility_20d":18.2,"sharpe_252d":1.1,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/risk/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/risk/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/risk/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/risk/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/risk/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 分红因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/dividend/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/dividend/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回股息率、支付率、连续分红年数等。第一步为 F10 试用口径（source=hscp_jnfh），第三步升为事件表正式口径。
+ 
+更新：分红方案落地后更新；股息率随股价日更
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | dividend_yield
+ | number/null
+ | 股息率，%（第一步试用/第三步正式）
+
+ | dividend_yield_rank
+ | int/null
+ | 降序排名
+
+ | payout_ratio
+ | number/null
+ | 股利支付率，%（第一步试用/第三步正式）
+
+ | payout_ratio_rank
+ | int/null
+ | 降序排名
+
+ | dividend_continuous_years
+ | int/null
+ | 连续分红年数（第一步试用/第三步正式）
+
+ | dividend_growth_3y
+ | number/null
+ | 3 年分红复合增速，%（第一步试用/第三步正式）
+
+ | dividend_avg_3y
+ | number/null
+ | 3 年平均股息率，%（第一步试用/第三步正式）
+
+ 计算方法（calc_version=1.0）
+【第一步（试用）】
+1. 原料：/hscp/jnfh/{code} + 现价。
+2. dividend_yield：近 12 个月每股现金分红合计 / 现价 ×100。
+3. payout_ratio：近 12 个月现金分红总额 / 归母净利润 ×100。
+4. dividend_continuous_years：自最近一年向前连续有现金分红的年数；缺年即断档。
+5. dividend_growth_3y / dividend_avg_3y：按年度分红额或股息率序列计算；样本不足 → null。
+文档须标注：source=hscp_jnfh。
+【第三步（正式）】
+改用 /hsstock/dividend/events 与 dividend_yearly；升 calc_version，字段含义不变。
+
+ {"code":200,"msg":"success","data":{"code":"600519","dividend_yield":1.8,"dividend_continuous_years":10,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/dividend/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/dividend/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/dividend/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/dividend/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/dividend/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 规模流动性因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/scale/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/scale/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回市值规模与流动性指标。
+ 
+更新：每个交易日 16:30 后
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | total_market_cap
+ | number/null
+ | 总市值，元
+
+ | float_market_cap
+ | number/null
+ | 流通市值，元
+
+ | cap_rank
+ | int/null
+ | 总市值降序排名
+
+ | float_ratio
+ | number/null
+ | 流通比例，%
+
+ | turnover_20d_avg
+ | number/null
+ | 20 日平均换手率，%
+
+ | amihud_20d
+ | number/null
+ | Amihud 流动性
+
+ | cap_scale
+ | string
+ | 超大盘/大盘/中盘/小盘/微盘
+
+ 计算方法（calc_version=1.0）
+1. total_market_cap = 总股本 × 收盘价；float_market_cap = 流通股本 × 收盘价（instrument）。
+2. float_ratio = 流通股本 / 总股本 ×100。
+3. turnover_20d_avg = 近 20 日换手率均值（日线或 spot 衍生）。
+4. amihud_20d = mean(|日收益| / 日成交额, 20)。
+5. cap_scale：>2000亿超大盘；500–2000大盘；100–500中盘；30–100小盘；<30微盘。
+
+ {"code":200,"msg":"success","data":{"code":"600519","total_market_cap":2.1e12,"cap_scale":"超大盘","calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/scale/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/scale/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/scale/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/scale/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/scale/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 情绪事件因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/sentiment/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/sentiment/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回涨跌停热度、关注度与近期重要事件。
+ 
+更新：涨跌停每日批算；关注度/事件依原料更新频率
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | limit_up_count_20d
+ | int/null
+ | 近 20 日涨停次数
+
+ | limit_down_count_20d
+ | int/null
+ | 近 20 日跌停次数
+
+ | attention_score
+ | number/null
+ | 关注度 0–100；基于问董秘 interactiveqa 近 60 日活跃度
+
+ | attention_rank
+ | int/null
+ | 关注度降序排名
+
+ | recent_event
+ | string/null
+ | 近期重要事件类型（announcement/limit_up/limit_down/…）或 none
+
+ | event_date
+ | string/null
+ | 事件日 YYYYMMDD 或 none
+
+ | event_impact
+ | number/null
+ | 事件影响分 -100~100
+
+ | limit_up_streak
+ | number/null
+ | 连板数 sc（当日涨停时有效）
+
+ | seal_ratio
+ | number/null
+ | 封成比 vr
+
+ | seal_to_float
+ | number/null
+ | 封流比 fr
+
+ | limit_up_break
+ | number/null
+ | 炸板标记 bu
+
+ | pre_auction_volume_ratio
+ | number/null
+ | 集合竞价量比 bp
+
+ | dragontiger_count
+ | number/null
+ | 近 20 日龙虎榜上榜次数
+
+ 计算方法（calc_version=1.0）
+1. limit_up_count_20d / limit_down_count_20d：
+ - 原料：GET /hsstock/lup/limit/{code}/{licence}
+ - 取近 20 个交易日：count(dr==1) / count(dr==2)（dr：0无/1涨停/2跌停）。
+2. attention_score：基于 GET /hsstock/interactiveqa/{code}，近 60 日问答条数、提问密度与最近互动新鲜度加权归一化 0–100；无问答记 0。
+3. recent_event / event_date / event_impact：聚合 /hsstock/announcement/{code} （标题关键词+jb 级别）与 lup/limit 涨跌停/炸板，取近 30 日 |impact| 最大事件。
+4. limit_up_streak / seal_ratio / seal_to_float / limit_up_break：当日 lup/limit 字段 sc/vr/fr/bu。
+5. pre_auction_volume_ratio：当日 lup/auction 字段 bp（竞昨比）。
+6. dragontiger_count：近 20 日龙虎榜上榜次数（hilh/ggsb 可用时）；冷盘缺失时用 lup.sb 近似。
+
+ {"code":200,"msg":"success","data":{"code":"600519","limit_up_count_20d":0,"limit_down_count_20d":0,"attention_score":42,"recent_event":"none","event_date":"none","event_impact":0,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/sentiment/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/sentiment/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/sentiment/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/sentiment/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/sentiment/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 单股全因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/all/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/all/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。一次返回该股各主题因子（按主题分组）。未上线字段为 null 或不出现。
+ 
+更新：同各主题日终批算
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 5 次日限
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | fields
+ | 否；逗号分隔字段白名单；不传返回已开通全部
+
+ | exclude_rank
+ | 否；1=去掉 *_rank 字段
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | valuation
+ | object
+ | 估值主题字段，同估值因子接口
+
+ | quality
+ | object
+ | 质量主题字段，同质量因子接口
+
+ | growth
+ | object
+ | 成长主题字段，同成长因子接口
+
+ | momentum
+ | object
+ | 动量主题字段，同动量因子接口
+
+ | capital
+ | object
+ | 资金面主题字段，同资金面因子接口
+
+ | signal
+ | object
+ | 技术信号主题字段，同技术信号因子接口
+
+ | risk
+ | object
+ | 风险主题字段，同风险因子接口
+
+ | dividend
+ | object
+ | 分红主题字段，同分红因子接口
+
+ | scale
+ | object
+ | 规模流动性主题字段，同规模流动性因子接口
+
+ | sentiment
+ | object
+ | 情绪事件主题字段，同情绪事件因子接口
+
+ | intraday
+ | object
+ | 日内主题字段，同日内因子接口
+
+ 不新增公式；聚合各主题已计算值。各字段公式见对应主题「计算方法」。
+
+ {"code":200,"msg":"success","data":{"code":"600519","valuation":{"pe_ttm":28.5},"quality":{"roe_ttm":32.1},"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/all/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/all/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/all/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/all/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/all/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 日内因子
+
+API 地址：
+ https://api.mairuiapi.com/factor/intraday/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/intraday/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回分钟级日内波动、跳空、动量、VWAP 偏离与尾盘成交占比等因子（Phase 2）。
+ 
+更新：每个交易日日终批算（分钟 K 线就绪后；默认 5 分钟周期）
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 1 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码，如 600519
+
+ | name
+ | string
+ | 股票名称
+
+ | trade_date
+ | string
+ | 因子交易日，YYYYMMDD
+
+ | update_time
+ | string
+ | 服务端计算完成时间，YYYY-MM-DD HH:mm:ss
+
+ | report_period
+ | string
+ | 财务类可选，如 2026Q2
+
+ | calc_version
+ | string
+ | 口径版本，如 1.0
+
+ | intraday_vol_20d
+ | number/null
+ | 日内已实现波动率，近20日均值，%；lower_better
+
+ | intraday_parkinson_20d
+ | number/null
+ | Parkinson波动率，近20日均值，%；lower_better
+
+ | overnight_gap_20d
+ | number/null
+ | 隔夜跳空均值 mean(今开/昨收-1)；neutral
+
+ | intraday_momentum_20d
+ | number/null
+ | 日内开收动量 mean(今收/今开-1)；higher_better
+
+ | intraday_amplitude_20d
+ | number/null
+ | 日内振幅均值 mean((h-l)/c)；neutral
+
+ | vwap_deviation_20d
+ | number/null
+ | VWAP偏离 mean((c-vwap)/vwap)×100，%；neutral
+
+ | intraday_turnover_ratio_20d
+ | number/null
+ | 尾盘成交占比 mean(尾盘30min成交额/全天)；neutral
+
+ | intraday_skew_20d
+ | number/null
+ | 分钟收益偏度 mean(skew(日内分钟收益))；neutral
+
+ 计算方法（calc_version=1.0，lookback=20 交易日）
+原料：分钟 K 线（Redis 当年 stock:{code}:{period}:none + COS/冷盘历史年片；默认 period=5m，可由引擎 INTRADAY_PERIOD 配置）。
+1. intraday_vol_20d：对各交易日取分钟收益 r=c_t/c_{t-1}-1，std(r)×√252×100，再对近 20 日取均值（%）。
+2. intraday_parkinson_20d：日 Parkinson=sqrt( (ln(h/l))^2 / (4·ln2) )×√252×100，近 20 日均值（%）。
+3. overnight_gap_20d：mean(今开/昨收-1)，近 20 日。
+4. intraday_momentum_20d：mean(今收/今开-1)，近 20 日。
+5. intraday_amplitude_20d：mean((h-l)/c)，近 20 日。
+6. vwap_deviation_20d：日内 VWAP=sum(v×c)/sum(v)，mean((c-vwap)/vwap)×100，近 20 日（%）。
+7. intraday_turnover_ratio_20d：mean(尾盘 30 分钟成交额/全天成交额)，近 20 日。
+8. intraday_skew_20d：mean(skew(日内分钟收益))，近 20 日。
+样本不足（有效交易日 <20 或单日分钟条过少）时对应字段为 null。
+
+ {"code":200,"msg":"success","data":{"code":"600519","trade_date":"20260828","intraday_vol_20d":2.10,"intraday_parkinson_20d":15.25,"overnight_gap_20d":-0.0019,"intraday_momentum_20d":0.0,"intraday_amplitude_20d":0.016,"vwap_deviation_20d":0.012,"intraday_turnover_ratio_20d":0.146,"intraday_skew_20d":0.20,"calc_version":"1.0"}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/intraday/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/intraday/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/intraday/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/intraday/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/intraday/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 批量因子查询POST
+
+API 地址：
+ https://api.mairuiapi.com/factor/batch/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/batch/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。【POST】多股票 × 多因子一次查询。请求体示例：{"codes":["600519","000001"],"factor_ids":["pe_ttm","roe_ttm","momentum_20d"],"trade_date":"20260722"}。单次最多 50 股 × 20 因子。
+ 
+更新：读取指定 trade_date 或最新截面
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 10 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | codes
+ | 请求体；股票代码数组，最多 50
+
+ | factor_ids
+ | 请求体；因子 ID 数组，最多 20
+
+ | trade_date
+ | 请求体；可选，YYYYMMDD，默认最新截面
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码
+
+ | name
+ | string
+ | 名称
+
+ | factors
+ | object
+ | key=factor_id，value=数值或字符串信号
+
+ 按 factor_ids 取已落库截面；公式同各因子定义。
+
+ {"code":200,"msg":"success","data":{"list":[{"code":"600519","name":"贵州茅台","factors":{"pe_ttm":28.5,"roe_ttm":32.1}}]}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/batch/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/batch/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/batch/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/batch/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/batch/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 因子排名
+
+API 地址：
+ https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/rank/roe_ttm/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。全市场（或板块）按单因子排序分页。
+ 
+更新：每个交易日日终预计算
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 3 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | factor_id
+ | 因子 ID，如 roe_ttm
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | order
+ | 否；desc|asc
+
+ | page
+ | 否；页码
+
+ | page_size
+ | 否；默认 50，最大 200
+
+ | board
+ | 否；main|star|gem|bj|all
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | rank
+ | int
+ | 名次
+
+ | code
+ | string
+ | 代码
+
+ | name
+ | string
+ | 名称
+
+ | value
+ | number/null
+ | 因子值
+
+ 对当日有效样本按 direction 排序；null 不入榜。
+
+ {"code":200,"msg":"success","data":{"list":[{"rank":1,"code":"600519","name":"贵州茅台","value":32.1}],"total":4500}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/rank/{factor_id}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 因子 Top N
+
+API 地址：
+ https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/top/roe_ttm/20/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回该因子前 N 名（N 建议 ≤200）。
+ 
+更新：同排名预计算
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 3 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | factor_id
+ | 因子 ID，如 roe_ttm
+
+ | n
+ | 返回条数，建议 ≤200
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | rank
+ | int
+ | 名次
+
+ | code
+ | string
+ | 代码
+
+ | name
+ | string
+ | 名称
+
+ | value
+ | number/null
+ | 因子值
+
+ 同排名接口，截取前 N。
+
+ {"code":200,"msg":"success","data":{"list":[{"rank":1,"code":"600519","name":"贵州茅台","value":32.1}],"total":20}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/top/{factor_id}/{n}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 因子历史序列
+
+API 地址：
+ https://api.mairuiapi.com/factor/history/{factor_id}/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/history/pe_ttm/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。返回单股单因子历史点列，用于画图与回测。
+ 
+更新：历史表随日终追加
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 5 次；单次最多 365 点（可配置）
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | factor_id
+ | 因子 ID，如 pe_ttm
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | st
+ | 否；开始日 YYYYMMDD
+
+ | et
+ | 否；结束日 YYYYMMDD
+
+ | limit
+ | 否；返回点数上限
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | trade_date
+ | string
+ | YYYYMMDD
+
+ | value
+ | number/null
+ | 当日因子值
+
+ 读取 factor_value_daily；点值公式与当日截面一致。
+
+ {"code":200,"msg":"success","data":{"list":[{"trade_date":"20260722","value":28.5},{"trade_date":"20260721","value":28.8}]}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/history/{factor_id}/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/history/{factor_id}/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/history/{factor_id}/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/history/{factor_id}/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/history/{factor_id}/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 因子分位数
+
+API 地址：
+ https://api.mairuiapi.com/factor/percentile/{factor_id}/{code}/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/percentile/pe_ttm/600519/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。当前值在自身历史窗口中的分位及统计量。
+ 
+更新：基于历史序列现算或预计算
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 3 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | factor_id
+ | 因子 ID，如 pe_ttm
+
+ | code
+ | 股票代码，如 600519
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | period
+ | 否；窗口天数，默认 252
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | current_value
+ | number/null
+ | 当前值
+
+ | period
+ | int
+ | 窗口天数
+
+ | percentile
+ | number/null
+ | 0–100 历史分位
+
+ | description
+ | string
+ | 白话说明
+
+ | history_min
+ | number/null
+ | 窗口最小值
+
+ | history_max
+ | number/null
+ | 窗口最大值
+
+ | history_median
+ | number/null
+ | 窗口中位数
+
+ | history_mean
+ | number/null
+ | 窗口均值
+
+ 在近 period 个有效历史值中，计算当前值的经验分位；无效样本不足则 null。
+
+ {"code":200,"msg":"success","data":{"current_value":28.5,"period":252,"percentile":45.2,"description":"处于近一年中等偏低分位","history_min":18.0,"history_max":42.0,"history_median":29.0,"history_mean":28.8}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/percentile/{factor_id}/{code}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/percentile/{factor_id}/{code}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/percentile/{factor_id}/{code}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/percentile/{factor_id}/{code}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/percentile/{factor_id}/{code}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 多因子筛选POST
+
+API 地址：
+ https://api.mairuiapi.com/factor/screen/{licence}
+
+演示 URL：
+ https://api.mairuiapi.com/factor/screen/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：【调用条件】须已加购「Quant Pro 增强包」或「麦蕊因子包」；仅购买基础证书未加购上述模块时调用将返回 403。Quant Pro 已含全部因子权益（因子为随包赠品）。85 因子中 north_5d_net / north_20d_net / north_holding_ratio 依赖北向资金接口（hanalyse 第 9 类，待开放）按设计返回空；其余 82 个字段已上线（含 Phase 1 事件/涨跌停/竞价/龙虎榜 9 个 + Phase 2 日内因子 8 个）。【POST】多条件 AND 筛选股票池（智选核心能力）。运算符：> < >= <= = != between in not_in。请求体示例：{"conditions":[{"factor_id":"pe_ttm","operator":"between","value":[5,30]},{"factor_id":"roe_ttm","operator":">","value":15}],"order_by":"roe_ttm","order":"desc","page":1,"page_size":50,"fields":["code","name","pe_ttm","roe_ttm"]}。单次最多返回 200 条。
+ 
+更新：基于最新截面（或指定 trade_date）
+ · 频率：同证书档位（体验版/包月/包年/钻石等分钟限额）；计 10 次
+ 
+返回：标准 JSON 对象 {code, msg, data}
+
+ 请求参数
+
+ 字段说明
+
+ 计算方法
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | licence
+ | 用户证书码（路径参数）。须已加购「Quant Pro 增强包」或「麦蕊因子包」，仅基础证书不可用
+
+ | conditions
+ | 请求体；条件数组，每项含 factor_id/operator/value
+
+ | order_by
+ | 请求体；可选，排序因子 ID
+
+ | order
+ | 请求体；可选，asc|desc
+
+ | page
+ | 请求体；可选，页码
+
+ | page_size
+ | 请求体；可选，页大小
+
+ | fields
+ | 请求体；可选，返回列白名单
+
+ | trade_date
+ | 请求体；可选，截面日 YYYYMMDD
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | code
+ | string
+ | 股票代码
+
+ | name
+ | string
+ | 名称
+
+ | (fields)
+ | mixed
+ | fields 指定的因子列
+
+ 对各 factor_id 取截面值做条件过滤；不现场重算因子公式。仅允许已上线且客户套餐可见的因子。
+
+ {"code":200,"msg":"success","data":{"list":[{"code":"600519","name":"贵州茅台","pe_ttm":28.5,"roe_ttm":32.1}],"total":1}}
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/factor/screen/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/factor/screen/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/factor/screen/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/factor/screen/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/factor/screen/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+ —
+ 
+ ×
+
+ ☰
+ 目录
+
+实时、准确、全面、专业的金融数据服务平台
+
+### 网站备案：沪ICP备2025117635号
+
+### 公安备案：沪公网安备31012002007167号
+
+客服时间：工作日09:00 - 20:00
+
+## 关于我们
+
+麦蕊简介
+ 
+联系我们
+
+## 法律法规
+
+服务条款
+ 
+隐私政策
+ 
+免责声明
+
+## 快速入口
+
+客户服务
+ 
+常见问题
+ 
+帮助中心
+ 
+博客专栏
+ 
+接入方法
+ 
+多语言 SDK
+ 
+API Playground
+ 
+Postman 测试集
+
+ QQ
+客服
+
+#### 在线客服 QQ
+
+3826425416
+ 
+咨询时请提供证书号或订单号，便于快速处理
+
+ 打开 QQ 对话
+ 
+ 收起
+
+ QQ 客服 3826425416
+ 咨询时请提供证书号或订单号，便于快速处理
+
+ 咨询
+ 
+ ×
+

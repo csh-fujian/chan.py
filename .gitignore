@@ -46,3 +46,6 @@ kl_store.duckdb
 # 本机私有环境变量（含企微 Secret / 数据库口令，勿提交）
 Script/wecom_env.local.bat
 Script/wecom_env.local.sh
+
+# 接口证书（含 mairui / biyingapi licence，勿提交）
+文件夹记录/lisence.md

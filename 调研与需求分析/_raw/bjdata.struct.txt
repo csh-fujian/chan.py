@@ -1,0 +1,169 @@
+=== 标题结构 ===
+## 京市A股数据 API 文档
+### 京市股票列表
+# pip install mairui 或使用 requests
+### 京市指数列表
+# pip install mairui 或使用 requests
+### 股票实时数据
+# pip install mairui 或使用 requests
+### 买卖五档盘口
+# pip install mairui 或使用 requests
+### 指数实时数据
+# pip install mairui 或使用 requests
+### 当天逐笔交易
+# pip install mairui 或使用 requests
+### 历史逐笔交易
+# pip install mairui 或使用 requests
+### 京市历史分时交易
+# pip install mairui 或使用 requests
+### 资产负债表
+# pip install mairui 或使用 requests
+### 利润表
+# pip install mairui 或使用 requests
+### 现金流量表
+# pip install mairui 或使用 requests
+### 财务主要指标
+# pip install mairui 或使用 requests
+### 公司股本表
+# pip install mairui 或使用 requests
+### 公司十大股东
+# pip install mairui 或使用 requests
+### 公司十大流通股东
+# pip install mairui 或使用 requests
+### 公司股东数
+# pip install mairui 或使用 requests
+### 最新分时交易（Pro版）
+# pip install mairui 或使用 requests
+### 历史分时交易（Pro版）
+# pip install mairui 或使用 requests
+### 完整历史分时交易（Pro版）
+# pip install mairui 或使用 requests
+### 历史分时MACD（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时MA（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时BOLL（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时KDJ（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时MACD
+# pip install mairui 或使用 requests
+### 历史分时MA
+# pip install mairui 或使用 requests
+### 历史分时BOLL
+# pip install mairui 或使用 requests
+### 历史分时KDJ
+# pip install mairui 或使用 requests
+### 当日分钟K线增量
+# pip install mairui 或使用 requests
+### 网站备案：沪ICP备2025117635号
+### 公安备案：沪公网安备31012002007167号
+## 关于我们
+## 法律法规
+## 快速入口
+#### 在线客服 QQ
+
+=== 文档内链接（非锚点）===
+	/
+首页	/
+金融数据API 行情、指标与分析接口	/shares_data
+金融量化分析软件 按需定制量化工具	/shares_soft
+接入方法 证书与调用说明	/linkmeans
+多语言 SDK Python / JS / Java / Go / C#	/sdk
+API Playground 在线试调接口	/playground
+Postman 测试集 一键生成并下载	/postman
+异常说明	/faq
+更新日志	/updatelog
+网站公告	/news/?kind=announcement
+博客专栏	/blog/
+证书获取	/getlicence
+证书查询	/query
+证书找回	/getback
+证书升级	/upgrade
+增强包	/packs
+沪深A股数据	/hsdata
+沪深指数数据	/hszsdata
+沪深数据中心	/hanalyse
+京市A股数据	/bjdata
+科创行情数据	/kcdata
+基金行情档案	/jjhqdata
+基金数据中心	/jjdata
+量化因子数据	/factordata
+免费领取证书	/gratis
+全站搜索结果 →	/search
+https://api.mairuiapi.com/bj/list/all/您的licence	https://api.mairuiapi.com/bj/list/all/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/list/all/LICENCE-66D8-9F96-0C7F	https://api.mairuiapi.com/bj/list/all/LICENCE-66D8-9F96-0C7F0FBCD073
+安装与对照	/sdk
+免费领取	/gratis
+打开完整 Playground	/playground
+https://api.mairuiapi.com/bj/list/index/您的licence	https://api.mairuiapi.com/bj/list/index/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/list/index/LICENCE-66D8-9F96-0C	https://api.mairuiapi.com/bj/list/index/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/time/股票代码(如920000)/您	https://api.mairuiapi.com/bj/stock/real/time/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/time/920000/LICENCE-	https://api.mairuiapi.com/bj/stock/real/time/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/five/股票代码(如920000)/您	https://api.mairuiapi.com/bj/stock/real/five/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/five/920000/LICENCE-	https://api.mairuiapi.com/bj/stock/real/five/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/index/real/time/指数代码(如899050)/您	https://api.mairuiapi.com/bj/index/real/time/899050/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/index/real/time/899050/LICENCE-	https://api.mairuiapi.com/bj/index/real/time/899050/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/zbjy/股票代码(如920000)/您	https://api.mairuiapi.com/bj/stock/real/zbjy/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/zbjy/920000/LICENCE-	https://api.mairuiapi.com/bj/stock/real/zbjy/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+了解多语言 SDK	/sdk
+https://api.mairuiapi.com/bj/stock/real/zbjy/交易日期(如20260813)	https://api.mairuiapi.com/bj/stock/real/zbjy/20260813/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/stock/real/zbjy/20260813/920000	https://api.mairuiapi.com/bj/stock/real/zbjy/20260813/920000/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/股票代码.市场（如920000.BJ）/分时级	https://api.mairuiapi.com/bj/history/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073?st=20250101&et=20250430&lt=100
+https://api.mairuiapi.com/bj/history/920000.BJ/d/n/LICENCE-6	https://api.mairuiapi.com/bj/history/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073?st=20250101&et=20250430&lt=100
+https://api.mairuiapi.com/bj/financial/balance/股票代码（如920547.	https://api.mairuiapi.com/bj/financial/balance/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/balance/920547.BJ/LIC	https://api.mairuiapi.com/bj/financial/balance/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/income/股票代码（如920547.S	https://api.mairuiapi.com/bj/financial/income/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/income/920547.BJ/LICE	https://api.mairuiapi.com/bj/financial/income/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/cashflow/股票代码（如920547	https://api.mairuiapi.com/bj/financial/cashflow/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/cashflow/920547.BJ/LI	https://api.mairuiapi.com/bj/financial/cashflow/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/pershareindex/股票代码（如9	https://api.mairuiapi.com/bj/financial/pershareindex/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/pershareindex/920547.	https://api.mairuiapi.com/bj/financial/pershareindex/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/capital/股票代码（如920547.	https://api.mairuiapi.com/bj/financial/capital/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/capital/920547.BJ/LIC	https://api.mairuiapi.com/bj/financial/capital/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/topholder/股票代码（如92054	https://api.mairuiapi.com/bj/financial/topholder/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/topholder/920547.BJ/L	https://api.mairuiapi.com/bj/financial/topholder/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/flowholder/股票代码（如9205	https://api.mairuiapi.com/bj/financial/flowholder/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/flowholder/920547.BJ/	https://api.mairuiapi.com/bj/financial/flowholder/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/hm/股票代码（如920547.SZ）/您	https://api.mairuiapi.com/bj/financial/hm/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/financial/hm/920547.BJ/LICENCE-	https://api.mairuiapi.com/bj/financial/hm/920547.BJ/LICENCE-66D8-9F96-0C7F0FBCD073?st=20240101&et=20260630
+https://api.mairuiapi.com/bj/pro/latest/股票代码.市场（如920000.BJ）/	https://api.mairuiapi.com/bj/pro/latest/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/latest/920000.BJ/1/n/您的lice	https://api.mairuiapi.com/bj/pro/latest/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/股票代码.市场（如920000.BJ）	https://api.mairuiapi.com/bj/pro/history/920000.BJ/1/n/您的licence?lt=100
+https://api.mairuiapi.com/bj/pro/history/920000.BJ/1/n/您的lic	https://api.mairuiapi.com/bj/pro/history/920000.BJ/1/n/您的licence?lt=100
+https://pro.mairuiapi.com/bj/history/full/{stock_code}/{peri	https://pro.mairuiapi.com/bj/history/full/920000/5/n/{licence}?year=2024
+https://pro.mairuiapi.com/bj/history/full/920000/5/n/{licenc	https://pro.mairuiapi.com/bj/history/full/920000/5/n/{licence}?year=2024
+https://api.mairuiapi.com/bj/pro/history/macd/股票代码(如920000.B	https://api.mairuiapi.com/bj/pro/history/macd/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/macd/920000.BJ/1/n/	https://api.mairuiapi.com/bj/pro/history/macd/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/ma/股票代码(如920000.BJ)	https://api.mairuiapi.com/bj/pro/history/ma/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/ma/920000.BJ/1/n/您的	https://api.mairuiapi.com/bj/pro/history/ma/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/boll/股票代码(如920000.B	https://api.mairuiapi.com/bj/pro/history/boll/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/boll/920000.BJ/1/n/	https://api.mairuiapi.com/bj/pro/history/boll/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/kdj/股票代码(如920000.BJ	https://api.mairuiapi.com/bj/pro/history/kdj/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/pro/history/kdj/920000.BJ/1/n/您	https://api.mairuiapi.com/bj/pro/history/kdj/920000.BJ/1/n/您的licence?lt=5
+https://api.mairuiapi.com/bj/history/macd/股票代码(如920000.BJ)/分	https://api.mairuiapi.com/bj/history/macd/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/macd/920000.BJ/d/n/LICE	https://api.mairuiapi.com/bj/history/macd/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/ma/股票代码(如920000.BJ)/分时级	https://api.mairuiapi.com/bj/history/ma/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/ma/920000.BJ/d/n/LICENC	https://api.mairuiapi.com/bj/history/ma/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/boll/股票代码(如920000.BJ)/分	https://api.mairuiapi.com/bj/history/boll/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/boll/920000.BJ/d/n/LICE	https://api.mairuiapi.com/bj/history/boll/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/kdj/股票代码(如920000.BJ)/分时	https://api.mairuiapi.com/bj/history/kdj/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/history/kdj/920000.BJ/d/n/LICEN	https://api.mairuiapi.com/bj/history/kdj/920000.BJ/d/n/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/bj/today/{股票代码}/{分时级别}/您的licence?l	https://api.mairuiapi.com/bj/today/430047/5/您的licence?lt=5
+https://api.mairuiapi.com/bj/today/430047/5/您的licence?lt=5	https://api.mairuiapi.com/bj/today/430047/5/您的licence?lt=5
+网站备案：沪ICP备2025117635号	https://beian.miit.gov.cn/
+公安备案：沪公网安备31012002007167号	https://beian.mps.gov.cn/#/query/webSearch?code=31012002007167
+麦蕊简介	/aboutus
+联系我们	/contactus
+服务条款	/legal
+隐私政策	/privacy
+免责声明	/duty
+客户服务	/customer
+常见问题	/faq
+帮助中心	/help
+接入方法	/linkmeans
+多语言 SDK	/sdk
+API Playground	/playground
+Postman 测试集	/postman
+打开 QQ 对话	tencent://message/?uin=3826425416
+咨询	tencent://message/?uin=3826425416

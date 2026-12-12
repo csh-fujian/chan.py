@@ -1,0 +1,121 @@
+=== 标题结构 ===
+## 沪深指数数据 API 文档
+### 沪深主要指数列表接口
+# pip install mairui 或使用 requests
+### 实时交易数据
+# pip install mairui 或使用 requests
+### 最新分时交易
+# pip install mairui 或使用 requests
+### 历史分时交易
+# pip install mairui 或使用 requests
+### 历史分时MACD
+# pip install mairui 或使用 requests
+### 历史分时MA
+# pip install mairui 或使用 requests
+### 历史分时BOLL
+# pip install mairui 或使用 requests
+### 历史分时KDJ
+# pip install mairui 或使用 requests
+### 最新分时交易（Pro版）
+# pip install mairui 或使用 requests
+### 历史分时交易（Pro版）
+# pip install mairui 或使用 requests
+### 完整历史分时交易（Pro版）
+# pip install mairui 或使用 requests
+### 历史分时MACD（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时MA（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时BOLL（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 历史分时KDJ（Pro版·1分钟）
+# pip install mairui 或使用 requests
+### 当日分钟K线增量
+# pip install mairui 或使用 requests
+### 网站备案：沪ICP备2025117635号
+### 公安备案：沪公网安备31012002007167号
+## 关于我们
+## 法律法规
+## 快速入口
+#### 在线客服 QQ
+
+=== 文档内链接（非锚点）===
+	/
+首页	/
+金融数据API 行情、指标与分析接口	/shares_data
+金融量化分析软件 按需定制量化工具	/shares_soft
+接入方法 证书与调用说明	/linkmeans
+多语言 SDK Python / JS / Java / Go / C#	/sdk
+API Playground 在线试调接口	/playground
+Postman 测试集 一键生成并下载	/postman
+异常说明	/faq
+更新日志	/updatelog
+网站公告	/news/?kind=announcement
+博客专栏	/blog/
+证书获取	/getlicence
+证书查询	/query
+证书找回	/getback
+证书升级	/upgrade
+增强包	/packs
+沪深A股数据	/hsdata
+沪深指数数据	/hszsdata
+沪深数据中心	/hanalyse
+京市A股数据	/bjdata
+科创行情数据	/kcdata
+基金行情档案	/jjhqdata
+基金数据中心	/jjdata
+量化因子数据	/factordata
+免费领取证书	/gratis
+全站搜索结果 →	/search
+https://api.mairuiapi.com/hsindex/list/您的licence	https://api.mairuiapi.com/hsindex/list/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/list/LICENCE-66D8-9F96-0C7	https://api.mairuiapi.com/hsindex/list/LICENCE-66D8-9F96-0C7F0FBCD073
+安装与对照	/sdk
+免费领取	/gratis
+打开完整 Playground	/playground
+https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH	https://api.mairuiapi.com/hsindex/real/time/000001/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/real/time/000001/LICENCE-6	https://api.mairuiapi.com/hsindex/real/time/000001/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）	https://api.mairuiapi.com/hsindex/latest/000001.SZ/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/latest/000001.SZ/d/LICENCE	https://api.mairuiapi.com/hsindex/latest/000001.SZ/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH	https://api.mairuiapi.com/hsindex/history/000001.SZ/d/LICENCE-66D8-9F96-0C7F0FBCD073?st=20250101&et=20250430
+https://api.mairuiapi.com/hsindex/history/000001.SZ/d/LICENC	https://api.mairuiapi.com/hsindex/history/000001.SZ/d/LICENCE-66D8-9F96-0C7F0FBCD073?st=20250101&et=20250430
+https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.	https://api.mairuiapi.com/hsindex/history/macd/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/macd/000001.SH/d/L	https://api.mairuiapi.com/hsindex/history/macd/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH	https://api.mairuiapi.com/hsindex/history/ma/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/ma/000001.SH/d/LIC	https://api.mairuiapi.com/hsindex/history/ma/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.	https://api.mairuiapi.com/hsindex/history/boll/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/boll/000001.SH/d/L	https://api.mairuiapi.com/hsindex/history/boll/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.S	https://api.mairuiapi.com/hsindex/history/kdj/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/history/kdj/000001.SH/d/LI	https://api.mairuiapi.com/hsindex/history/kdj/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001	https://api.mairuiapi.com/hsindex/pro/latest/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/latest/000001.SH/1/您的l	https://api.mairuiapi.com/hsindex/pro/latest/000001.SH/1/您的licence?lt=5
+了解多语言 SDK	/sdk
+https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如00000	https://api.mairuiapi.com/hsindex/pro/history/000001.SH/1/您的licence?lt=100
+https://api.mairuiapi.com/hsindex/pro/history/000001.SH/1/您的	https://api.mairuiapi.com/hsindex/pro/history/000001.SH/1/您的licence?lt=100
+https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/	https://pro.mairuiapi.com/hsindex/history/full/000001/5/{licence}?year=2024
+https://pro.mairuiapi.com/hsindex/history/full/000001/5/{lic	https://pro.mairuiapi.com/hsindex/history/full/000001/5/{licence}?year=2024
+https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000	https://api.mairuiapi.com/hsindex/pro/history/macd/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/macd/000001.SH	https://api.mairuiapi.com/hsindex/pro/history/macd/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如00000	https://api.mairuiapi.com/hsindex/pro/history/ma/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/ma/000001.SH/1	https://api.mairuiapi.com/hsindex/pro/history/ma/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000	https://api.mairuiapi.com/hsindex/pro/history/boll/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/boll/000001.SH	https://api.mairuiapi.com/hsindex/pro/history/boll/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如0000	https://api.mairuiapi.com/hsindex/pro/history/kdj/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/pro/history/kdj/000001.SH/	https://api.mairuiapi.com/hsindex/pro/history/kdj/000001.SH/1/您的licence?lt=5
+https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的lice	https://api.mairuiapi.com/hsindex/today/000001/15/您的licence
+https://api.mairuiapi.com/hsindex/today/000001/15/您的licence	https://api.mairuiapi.com/hsindex/today/000001/15/您的licence
+网站备案：沪ICP备2025117635号	https://beian.miit.gov.cn/
+公安备案：沪公网安备31012002007167号	https://beian.mps.gov.cn/#/query/webSearch?code=31012002007167
+麦蕊简介	/aboutus
+联系我们	/contactus
+服务条款	/legal
+隐私政策	/privacy
+免责声明	/duty
+客户服务	/customer
+常见问题	/faq
+帮助中心	/help
+接入方法	/linkmeans
+多语言 SDK	/sdk
+API Playground	/playground
+Postman 测试集	/postman
+打开 QQ 对话	tencent://message/?uin=3826425416
+咨询	tencent://message/?uin=3826425416

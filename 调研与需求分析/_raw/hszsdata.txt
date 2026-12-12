@@ -1,0 +1,4316 @@
+
+
+ 沪深指数数据 API 文档
+
+ 首页
+
+ 产品与服务
+
+ 金融数据API
+ 行情、指标与分析接口
+
+ 金融量化分析软件
+ 按需定制量化工具
+
+ 服务指南
+
+ 接入方法
+ 证书与调用说明
+
+ 多语言 SDK
+ Python / JS / Java / Go / C#
+
+ API Playground
+ 在线试调接口
+
+ Postman 测试集
+ 一键生成并下载
+
+异常说明
+ 
+更新日志
+
+ 资讯中心
+
+网站公告
+ 
+博客专栏
+
+ 接口证书
+
+证书获取
+ 
+证书查询
+ 
+证书找回
+ 
+证书升级
+
+ 增强包
+
+ API文档
+
+沪深A股数据
+
+沪深指数数据
+
+沪深数据中心
+
+京市A股数据
+
+科创行情数据
+
+基金行情档案
+
+基金数据中心
+
+量化因子数据
+
+ 免费领取证书
+
+ 免费领取证书
+
+## 沪深指数数据 API 文档
+
+ 下列接口需有效 licence 调用；左侧切换分类，右侧「目录」可快速跳转接口；接口内通过选项卡查看字段说明、返回示例与 Playground。
+ 麦蕊智数所有接口均支持 HTTP GET 直接调用，也可通过官方多语言 SDK（Python / JS / Java / Go / C#）调用，鉴权与限流规则完全一致，可按习惯任选。
+
+ 全站搜索结果 →
+
+本页无匹配接口，可尝试上方「全站搜索结果」或更换关键词。
+
+ 指数列表
+
+ 实时交易
+
+ 行情数据
+
+ 技术指标
+
+ Pro专属数据
+
+ 历史分时交易
+
+### 沪深主要指数列表接口
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/list/您的licence
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/list/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：获取沪深两市主要的指数代码和名称，用于后续接口的参数传入。
+ 
+更新：每日0点
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | dm
+ | string
+ | 指数代码，如：000001.SH
+
+ | mc
+ | string
+ | 指数名称，如：上证指数
+
+ | jys
+ | string
+ | 交易所，"sh"表示上证，"sz"表示深证
+
+ []
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/list/您的licence'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_list()
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_list · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/list/您的licence'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_list();
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_list · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/list/您的licence".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexList();
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexList · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/list/您的licence', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexList()
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexList · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/list/您的licence".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexListAsync();
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexListAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 实时交易数据
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH)/证书您的licence
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/real/time/000001/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：根据《指数列表》得到的股票代码获取实时交易数据（您可以理解为日线的最新数据）。
+ 
+更新：实时
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | p
+ | number
+ | 最新价
+
+ | o
+ | number
+ | 开盘价
+
+ | h
+ | number
+ | 最高价
+
+ | l
+ | number
+ | 最低价
+
+ | yc
+ | number
+ | 前收盘价
+
+ | cje
+ | number
+ | 成交总额
+
+ | v
+ | number
+ | 成交总量
+
+ | pv
+ | number
+ | 原始成交总量
+
+ | ud
+ | float
+ | 涨跌额
+
+ | pc
+ | float
+ | 涨跌幅
+
+ | zf
+ | float
+ | 振幅
+
+ | t
+ | string
+ | 更新时间
+
+ []
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH)/证书您的licence'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_real_time("000001")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_real_time · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH)/证书您的licence'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_real_time("000001");
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_real_time · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH)/证书您的licence".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexRealTime("000001");
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexRealTime · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH)/证书您的licence', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexRealTime("000001")
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexRealTime · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/real/time/指数代码(如：000001.SH)/证书您的licence".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexRealTimeAsync("000001");
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexRealTimeAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如：000001.SH)
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 最新分时交易
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/latest/000001.SZ/d/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：根据《指数列表》得到的指数代码和分时级别获取最新交易数据，交易时间升序。目前分时级别支持5分钟、15分钟、30分钟、60分钟、日线、周线、月线、年线，对应的请求参数分别为5、15、30、60、d、w、m、y；另：分时级别 1（1 分钟）为Quant Pro 增强包专属，见「最新/历史分时交易（Pro版）」
+ 
+更新：实时
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间
+
+ | o
+ | float
+ | 开盘价
+
+ | h
+ | float
+ | 最高价
+
+ | l
+ | float
+ | 最低价
+
+ | c
+ | float
+ | 收盘价
+
+ | v
+ | float
+ | 成交量
+
+ | a
+ | float
+ | 成交额
+
+ | pc
+ | float
+ | 前收盘价
+
+ "{
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_latest("000001.SZ", "d")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_latest · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_latest("000001.SZ", "d");
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_latest · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexLatest("000001.SZ", "d");
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexLatest · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexLatest("000001.SZ", "d")
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexLatest · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/latest/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexLatestAsync("000001.SZ", "d");
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexLatestAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码.市场（如000001.SH）
+
+ 分时级别(如d)
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时交易
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence?st=开始时间(如20240601)&et=结束时间(如20250430)
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/history/000001.SZ/d/LICENCE-66D8-9F96-0C7F0FBCD073?st=20250101&et=20250430
+ 
+说明：根据《指数列表》得到的指数代码和分时级别获取历史交易数据，交易时间升序。目前分时级别支持5分钟、15分钟、30分钟、60分钟、日线、周线、月线、年线，对应的请求参数分别为5、15、30、60、d、w、m、y，开始时间以及结束时间的格式均为 YYYYMMDD 或 YYYYMMDDhhmmss，例如：'20240101' 或'20241231235959'。不设置开始时间和结束时间则为全部历史数据；另：分时级别 1（1 分钟）为Quant Pro 增强包专属，见「最新/历史分时交易（Pro版）」
+ 
+更新：日线以上数据每日下午15:30开始更新，预计17:10完成更新
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间
+
+ | o
+ | float
+ | 开盘价
+
+ | h
+ | float
+ | 最高价
+
+ | l
+ | float
+ | 最低价
+
+ | c
+ | float
+ | 收盘价
+
+ | v
+ | float
+ | 成交量
+
+ | a
+ | float
+ | 成交额
+
+ | pc
+ | float
+ | 前收盘价
+
+ "[
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence?st=开始时间(如20240601)&et=结束时间(如20250430)'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_history("000001.SZ", "d", st="20250101", et="20250430")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_history · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence?st=开始时间(如20240601)&et=结束时间(如20250430)'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_history("000001.SZ", "d", { st: "20250101", et: "20250430" });
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_history · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence?st=开始时间(如20240601)&et=结束时间(如20250430)".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+ MairuiClient.TimeRangeQuery q = new MairuiClient.TimeRangeQuery();
+ q.st = "20250101";
+ q.et = "20250430";
+Object data = api.indexHistory("000001.SZ", "d", q);
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexHistory · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence?st=开始时间(如20240601)&et=结束时间(如20250430)', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ st := "20250101"
+ et := "20250430"
+ data, _ := api.IndexHistory("000001.SZ", "d", mairui.TimeRangeQuery{St: &st, Et: &et})
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexHistory · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/history/指数代码.市场（如000001.SH）/分时级别(如d)/您的licence?st=开始时间(如20240601)&et=结束时间(如20250430)".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var q = new TimeRangeQuery { St = "20250101", Et = "20250430" };
+var data = await api.IndexHistoryAsync("000001.SZ", "d", q);
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexHistoryAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码.市场（如000001.SH）
+
+ 分时级别(如d)
+
+ st
+
+ et
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时MACD
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/history/macd/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：根据《指数列表》得到的指数代码和分时级别获取历史MACD数据，交易时间升序。目前分时级别支持5分钟、15分钟、30分钟、60分钟、日线、周线、月线、年线，对应的请求参数分别为5、15、30、60、d、w、m、y。开始时间以及结束时间的格式均为 YYYYMMDD 或 YYYYMMDDhhmmss，例如：'20240101' 或'20241231235959'。不设置开始时间和结束时间则为全部历史数据。同时可以指定获取数据条数，例如指定lt=10，则获取最新的10条数据。
+【重要】1分钟级别技术指标已改为量化Pro专属，请使用 /…/pro/history/{macd|ma|boll|kdj}/…/1/… ；普通本路径的 period=1 已停止开放。其它周期（5/15/30/60/d/w/m/y）不变。
+ 
+更新：分钟级别数据盘中更新，分时越小越优先更新，如5分钟级别会每5分钟更新，15分钟级别会每15分钟更新，以此类推，日线及以上级别每日15:35更新
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，短分时级别格式为yyyy-MM-ddHH:mm:ss，日线级别为yyyy-MM-dd
+
+ | diff
+ | number
+ | DIFF值
+
+ | dea
+ | number
+ | DEA值
+
+ | macd
+ | number
+ | MACD值
+
+ | ema12
+ | number
+ | EMA（12）值
+
+ | ema26
+ | number
+ | EMA（26）值
+
+ [
+ {
+ "t": "2025-06-03 00:00:00",
+ "diff": 0.0,
+ "dea": 0.0,
+ "macd": 0.0,
+ "ema12": 11.81,
+ "ema26": 11.81
+ },
+ {
+ "t": "2025-06-04 00:00:00",
+ "diff": 0.002,
+ "dea": 0.0,
+ "macd": 0.004,
+ "ema12": 11.8146,
+ "ema26": 11.8122
+ },
+ {
+ "t": "2025-06-05 00:00:00",
+ "diff": -0.009,
+ "dea": -0.001,
+ "macd": -0.016,
+ "ema12": 11.7924,
+ "ema26": 11.8017
+ },
+ {
+ "t": "2025-06-06 00:00:00",
+ "diff": -0.016,
+ "dea": -0.004,
+ "macd": -0.023,
+ "ema12": 11.7782,
+ "ema26": 11.7942
+ },
+ {
+ "t": "2025-06-09 00:00:00",
+ "diff": -0.02,
+ "dea": -0.008,
+ "macd": -0.025,
+ "ema12": 11.7677,
+ "ema26": 11.7879
+ },
+ {
+ "t": "2025-06-10 00:00:00",
+ "diff": -0.015,
+ "dea": -0.009,
+ "macd": -0.013,
+ "ema12": 11.7742,
+ "ema26": 11.7896
+ },
+ {
+ "t": "2025-06-11 00:00:00",
+ "diff": -0.008,
+ "dea": -0.009,
+ "macd": 0.001,
+ "ema12": 11.7858,
+ "ema26": 11.794
+ },
+ {
+ "t": "2025-06-12 00:00:00",
+ "diff": -0.016,
+ "dea": -0.01,
+ "macd": -0.011,
+ "ema12": 11.7696,
+ "ema26": 11.7856
+ },
+ {
+ "t": "2025-06-13 00:00:00",
+ "diff": -0.03,
+ "dea": -0.014,
+ "macd": -0.031,
+ "ema12": 11.7404,
+ "ema26": 11.7704
+ },
+ {
+ "t": "2025-06-16 00:00:00",
+ "diff": -0.024,
+ "dea": -0.016,
+ "macd": -0.015,
+ "ema12": 11.748,
+ "ema26": 11.7718
+ },
+ {
+ "t": "2025-06-17 00:00:00",
+ "diff": -0.021,
+ "dea": -0.017,
+ "macd": -0.008,
+ "ema12": 11.7499,
+ "ema26": 11.7709
+ },
+ {
+ "t": "2025-06-18 00:00:00",
+ "diff": -0.018,
+ "dea": -0.017,
+ "macd": -0.001,
+ "ema12": 11.753,
+ "ema26": 11.7709
+ },
+ {
+ "t": "2025-06-19 00:00:00",
+ "diff": -0.021,
+ "dea": -0.018,
+ "macd": -0.006,
+ "ema12": 11.7448,
+ "ema26": 11.7656
+ },
+ {
+ "t": "2025-06-20 00:00:00",
+ "diff": -0.012,
+ "dea": -0.017,
+ "macd": 0.01,
+ "ema12": 11.7595,
+ "ema26": 11.7711
+ },
+ {
+ "t": "2025-06-23 00:00:00",
+ "diff": 0.003,
+ "dea": -0.013,
+ "macd": 0.031,
+ "ema12": 11.7857,
+ "ema26": 11.7829
+ },
+ {
+ "t": "2025-06-24 00:00:00",
+ "diff": 0.014,
+ "dea": -0.007,
+ "macd": 0.043,
+ "ema12": 11.8079,
+ "ema26": 11.7938
+ },
+ {
+ "t": "2025-06-25 00:00:00",
+ "diff": 0.033,
+ "dea": 0.001,
+ "macd": 0.065,
+ "ema12": 11.8467,
+ "ema26": 11.8135
+ },
+ {
+ "t": "2025-06-26 00:00:00",
+ "diff": 0.076,
+ "dea": 0.016,
+ "macd": 0.12,
+ "ema12": 11.9333,
+ "ema26": 11.8577
+ },
+ {
+ "t": "2025-06-27 00:00:00",
+ "diff": 0.091,
+ "dea": 0.031,
+ "macd": 0.121,
+ "ema12": 11.9744,
+ "ema26": 11.8831
+ }
+]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_macd("000001.SH", "d")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_macd · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_macd("000001.SH", "d");
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_macd · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexMacd("000001.SH", "d");
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexMacd · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexMacd("000001.SH", "d")
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexMacd · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/history/macd/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexMacdAsync("000001.SH", "d");
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexMacdAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ 分时级别(如d)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时MA
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/history/ma/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：根据《指数列表》得到的指数代码和分时级别获取历史MA数据，交易时间升序。目前分时级别支持5分钟、15分钟、30分钟、60分钟、日线、周线、月线、年线，对应的请求参数分别为5、15、30、60、d、w、m、y。开始时间以及结束时间的格式均为 YYYYMMDD 或 YYYYMMDDhhmmss，例如：'20240101' 或'20241231235959'。不设置开始时间和结束时间则为全部历史数据。同时可以指定获取数据条数，例如指定lt=10，则获取最新的10条数据。
+【重要】1分钟级别技术指标已改为量化Pro专属，请使用 /…/pro/history/{macd|ma|boll|kdj}/…/1/… ；普通本路径的 period=1 已停止开放。其它周期（5/15/30/60/d/w/m/y）不变。
+ 
+更新：分钟级别数据盘中更新，分时越小越优先更新，如5分钟级别会每5分钟更新，15分钟级别会每15分钟更新，以此类推，日线及以上级别每日15:35更新
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，短分时级别格式为yyyy-MM-ddHH:mm:ss，日线级别为yyyy-MM-dd
+
+ | ma3
+ | number
+ | MA3，没有则为null
+
+ | ma5
+ | number
+ | MA5，没有则为null
+
+ | ma10
+ | number
+ | MA10，没有则为null
+
+ | ma15
+ | number
+ | MA15，没有则为null
+
+ | ma20
+ | number
+ | MA20，没有则为null
+
+ | ma30
+ | number
+ | MA30，没有则为null
+
+ | ma60
+ | number
+ | MA60，没有则为null
+
+ | ma120
+ | number
+ | MA120，没有则为null
+
+ | ma200
+ | number
+ | MA200，没有则为null
+
+ | ma250
+ | number
+ | MA250，没有则为null
+
+ [
+ {
+ "t": "2025-07-21 15:00",
+ "ma3": 12.6,
+ "ma5": 12.598,
+ "ma10": 12.597,
+ "ma15": 12.5927,
+ "ma20": 12.591,
+ "ma30": 12.5903,
+ "ma60": 12.6127,
+ "ma120": 12.6279,
+ "ma200": 12.6154,
+ "ma250": 12.6638
+ },
+ {
+ "t": "2025-07-22 09:35",
+ "ma3": 12.6,
+ "ma5": 12.596,
+ "ma10": 12.595,
+ "ma15": 12.5933,
+ "ma20": 12.5915,
+ "ma30": 12.5897,
+ "ma60": 12.6115,
+ "ma120": 12.628,
+ "ma200": 12.6146,
+ "ma250": 12.6622
+ }
+]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_ma("000001.SH", "d")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_ma · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_ma("000001.SH", "d");
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_ma · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexMa("000001.SH", "d");
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexMa · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexMa("000001.SH", "d")
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexMa · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/history/ma/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexMaAsync("000001.SH", "d");
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexMaAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ 分时级别(如d)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时BOLL
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/history/boll/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：根据《指数列表》得到的指数代码和分时级别获取历史BOLL数据，交易时间升序。目前分时级别支持5分钟、15分钟、30分钟、60分钟、日线、周线、月线、年线，对应的请求参数分别为5、15、30、60、d、w、m、y。开始时间以及结束时间的格式均为 YYYYMMDD 或 YYYYMMDDhhmmss，例如：'20240101' 或'20241231235959'。不设置开始时间和结束时间则为全部历史数据。同时可以指定获取数据条数，例如指定lt=10，则获取最新的10条数据。
+【重要】1分钟级别技术指标已改为量化Pro专属，请使用 /…/pro/history/{macd|ma|boll|kdj}/…/1/… ；普通本路径的 period=1 已停止开放。其它周期（5/15/30/60/d/w/m/y）不变。
+ 
+更新：分钟级别数据盘中更新，分时越小越优先更新，如5分钟级别会每5分钟更新，15分钟级别会每15分钟更新，以此类推，日线及以上级别每日15:35更新
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，短分时级别格式为yyyy-MM-ddHH:mm:ss，日线级别为yyyy-MM-dd
+
+ | u
+ | number
+ | 上轨
+
+ | d
+ | number
+ | 下轨
+
+ | m
+ | number
+ | 中轨
+
+ [ 
+ {
+ "t": "2025-07-18 14:00",
+ "u": 13.11,
+ "d": 12.38,
+ "m": 12.75
+ },
+ {
+ "t": "2025-07-18 15:00",
+ "u": 13.09,
+ "d": 12.38,
+ "m": 12.74
+ }
+]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_boll("000001.SH", "d")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_boll · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_boll("000001.SH", "d");
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_boll · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexBoll("000001.SH", "d");
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexBoll · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexBoll("000001.SH", "d")
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexBoll · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/history/boll/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexBollAsync("000001.SH", "d");
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexBollAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ 分时级别(如d)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时KDJ
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/history/kdj/000001.SH/d/LICENCE-66D8-9F96-0C7F0FBCD073
+ 
+说明：根据《指数列表》得到的指数代码和分时级别获取历史KDJ数据，交易时间升序。目前分时级别支持5分钟、15分钟、30分钟、60分钟、日线、周线、月线、年线，对应的请求参数分别为5、15、30、60、d、w、m、y。开始时间以及结束时间的格式均为 YYYYMMDD 或 YYYYMMDDhhmmss，例如：'20240101' 或'20241231235959'。不设置开始时间和结束时间则为全部历史数据。同时可以指定获取数据条数，例如指定lt=10，则获取最新的10条数据。
+【重要】1分钟级别技术指标已改为量化Pro专属，请使用 /…/pro/history/{macd|ma|boll|kdj}/…/1/… ；普通本路径的 period=1 已停止开放。其它周期（5/15/30/60/d/w/m/y）不变。
+ 
+更新：分钟级别数据盘中更新，分时越小越优先更新，如5分钟级别会每5分钟更新，15分钟级别会每15分钟更新，以此类推，日线及以上级别每日15:35更新
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，短分时级别格式为yyyy-MM-ddHH:mm:ss，日线级别为yyyy-MM-dd
+
+ | k
+ | number
+ | K值
+
+ | d
+ | number
+ | D值
+
+ | j
+ | number
+ | J值
+
+ [ 
+ {
+ "t": "2025-07-18 14:00",
+ "k": 57.73,
+ "d": 43.01,
+ "j": 87.16
+ },
+ {
+ "t": "2025-07-18 15:00",
+ "k": 63.88,
+ "d": 49.97,
+ "j": 91.71
+ }
+]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+ from mairui import Client
+
+with Client(licence="您的licence") as api:
+ data = api.index_kdj("000001.SH", "d")
+ print(data)
+
+对应 SDK v1.2.0 · 方法 api.index_kdj · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+ import { Client } from "@mairuiapi/mairui";
+
+const api = new Client({ licence: "您的licence" });
+const data = await api.index_kdj("000001.SH", "d");
+console.log(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.index_kdj · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+ import com.mairui.MairuiClient;
+
+MairuiClient api = new MairuiClient("您的licence");
+Object data = api.indexKdj("000001.SH", "d");
+System.out.println(data);
+api.close();
+
+对应 SDK v1.2.0 · 方法 api.indexKdj · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+ package main
+
+import (
+ "fmt"
+ "github.com/MaiRuiApi/mairui-go"
+)
+
+func main() {
+ api, _ := mairui.NewClient(mairui.ClientOptions{Licence: "您的licence"})
+ defer api.Close()
+ data, _ := api.IndexKdj("000001.SH", "d")
+ fmt.Println(data)
+}
+
+对应 SDK v1.2.0 · 方法 api.IndexKdj · 安装与对照
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/history/kdj/指数代码(如000001.SH)/分时级别(如d)/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+ using MairuiSdk;
+
+var api = new MairuiClient("您的licence");
+var data = await api.IndexKdjAsync("000001.SH", "d");
+Console.WriteLine(data);
+
+对应 SDK v1.2.0 · 方法 api.IndexKdjAsync · 安装与对照
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ 分时级别(如d)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 最新分时交易（Pro版）
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001.SH）/1/您的licence?lt=最新条数(如5)
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/pro/latest/000001.SH/1/您的licence?lt=5
+ 
+说明：Quant Pro 增强包专属。路径须含 /pro/。获取沪深指数最新 1 分钟 K 线（period 固定为 1），数据来自 Redis 集群。基础证过期时只要 Pro 仍有效仍可调用。
+ 
+更新：1 分钟级数据由 Redis 集群提供；盘中增量更新，需已开通「Quant Pro 增强包」
+ · 频率：需付费 licence + Quant Pro 增强包有效；基础证过期时只要 Pro 未到期仍可调用本接口。限流同证书档位
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001.SH
+
+ | 分时级别
+ | 固定为 1（1 分钟），需Quant Pro 增强包
+
+ | licence
+ | 已开通Quant Pro 增强包的付费证书
+
+ | lt
+ | 最新条数，可选，最大 5
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间（北京时间）
+
+ | o
+ | float
+ | 开盘价
+
+ | h
+ | float
+ | 最高价
+
+ | l
+ | float
+ | 最低价
+
+ | c
+ | float
+ | 收盘价
+
+ | v
+ | float
+ | 成交量
+
+ | a
+ | float
+ | 成交额（若有）
+
+ | pc
+ | float
+ | 涨跌幅（若有）
+
+ | sf
+ | float
+ | 涨跌额（若有）
+
+ [{"t":"2026-07-25 14:59:00","o":11.2,"h":11.25,"l":11.18,"c":11.22,"v":123456,"a":1380000}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001.SH）/1/您的licence?lt=最新条数(如5)'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001.SH）/1/您的licence?lt=最新条数(如5)'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001.SH）/1/您的licence?lt=最新条数(如5)".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001.SH）/1/您的licence?lt=最新条数(如5)', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/pro/latest/指数代码.市场（如000001.SH）/1/您的licence?lt=最新条数(如5)".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码.市场（如000001.SH）
+
+ lt
+
+ st（可选）
+
+ et（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时交易（Pro版）
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如000001.SH）/1/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/pro/history/000001.SH/1/您的licence?lt=100
+ 
+说明：Quant Pro 增强包专属。路径须含 /pro/。获取沪深指数 1 分钟历史 K 线（period 固定为 1），数据来自 Redis 集群。基础证过期时只要 Pro 仍有效仍可调用。
+ 
+更新：1 分钟级数据由 Redis 集群提供；盘中增量更新，需已开通「Quant Pro 增强包」
+ · 频率：需付费 licence + Quant Pro 增强包有效；基础证过期时只要 Pro 未到期仍可调用本接口。限流同证书档位
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001.SH
+
+ | 分时级别
+ | 固定为 1（1 分钟），需Quant Pro 增强包
+
+ | licence
+ | 已开通Quant Pro 增强包的付费证书
+
+ | st
+ | 开始时间，可选
+
+ | et
+ | 结束时间，可选
+
+ | lt
+ | 返回最近 N 条，可选
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间（北京时间）
+
+ | o
+ | float
+ | 开盘价
+
+ | h
+ | float
+ | 最高价
+
+ | l
+ | float
+ | 最低价
+
+ | c
+ | float
+ | 收盘价
+
+ | v
+ | float
+ | 成交量
+
+ | a
+ | float
+ | 成交额（若有）
+
+ | pc
+ | float
+ | 涨跌幅（若有）
+
+ | sf
+ | float
+ | 涨跌额（若有）
+
+ [{"t":"2026-07-25 14:59:00","o":11.2,"h":11.25,"l":11.18,"c":11.22,"v":123456,"a":1380000}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如000001.SH）/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如000001.SH）/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如000001.SH）/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如000001.SH）/1/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/pro/history/指数代码.市场（如000001.SH）/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码.市场（如000001.SH）
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 完整历史分时交易（Pro版）
+
+API 地址：
+ https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/{period}/{licence}
+
+演示 URL：
+ https://pro.mairuiapi.com/hsindex/history/full/000001/5/{licence}?year=2024
+ 
+说明：量化Pro增强包专属。根据指数代码与分时级别获取该指数完整历史分钟K线。请求路径：https://pro.mairuiapi.com/hsindex/history/full/{指数代码}/{分时级别}/{licence}。分时级别支持 1、5、15、30、60。可选查询参数 year=YYYY，仅获取指定年份；不传 year 则按时间顺序返回全部历史。本接口托管于 Pro 专用域名，推荐直接请求 https://pro.mairuiapi.com；若仍请求 api.mairuiapi.com 同路径，网关将 302 跳转至 Pro 域名。历史完整年份按年片提供；本年度数据每月更新 1 次，获取本年度最新分钟线请使用常规历史分时或最新分时接口（路径不含 /history/full/）。响应 Content-Type 为 application/json（传输层可能启用 gzip）。未开通或已过期的量化Pro增强包将返回 108；本接口限流为每分钟 60 次。
+ 
+更新：历史完整年份数据按年片提供；本年度数据每月更新 1 次。若需本年度最新分钟线，建议改用常规历史/最新分时接口
+ · 频率：1分钟60次；仅量化Pro增强包可用
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001
+
+ | 分时级别
+ | 1 / 5 / 15 / 30 / 60（分钟）
+
+ | licence
+ | 已开通量化Pro增强包的证书
+
+ | year
+ | 可选查询参数；传 YYYY 时仅返回该年数据，不传则返回全部历史
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，格式 yyyy-MM-dd HH:mm:ss
+
+ | o
+ | number
+ | 开盘价
+
+ | h
+ | number
+ | 最高价
+
+ | l
+ | number
+ | 最低价
+
+ | c
+ | number
+ | 收盘价
+
+ | v
+ | number
+ | 成交量
+
+ | a
+ | number
+ | 成交额
+
+ | pc
+ | number
+ | 前收价
+
+ | sf
+ | number
+ | 停牌标志，0 表示正常交易，非 0 表示停牌
+
+ [{"t":"2010-01-04 10:30:00","o":24.52,"h":24.56,"l":24.21,"c":24.24,"v":40553.0,"a":98799520.0,"pc":24.37,"sf":0}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/{period}/{licence}'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/{period}/{licence}'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/{period}/{licence}".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/{period}/{licence}', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://pro.mairuiapi.com/hsindex/history/full/{stock_code}/{period}/{licence}".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ st（可选）
+
+ et（可选）
+
+ lt（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时MACD（Pro版·1分钟）
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/pro/history/macd/000001.SH/1/您的licence?lt=5
+ 
+说明：量化Pro增强包专属。路径须含 /pro/history/macd/。根据《指数列表》代码获取<strong>1分钟</strong>历史MACD（period 固定为 1）。支持 st/et/lt。请勿再使用普通路径 /hsindex/history/macd/…/1/…（已停止开放）。
+ 
+更新：基于 1 分钟历史分时实时计算；盘中可结合 Redis :today 合并。须已开通且未过期的「量化Pro增强包」。
+ · 频率：需付费 licence + 量化Pro增强包有效；基础证过期时只要 Pro 未到期仍可调用。限流同证书档位。普通路径 /history/{指标}/…/1/ 已关闭。
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001.SH
+
+ | 分时级别
+ | 固定为 1（1 分钟），需量化Pro增强包
+
+ | licence
+ | 已开通量化Pro增强包的付费证书
+
+ | st
+ | 开始时间，可选
+
+ | et
+ | 结束时间，可选
+
+ | lt
+ | 返回最近 N 条，可选
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，分钟级格式为 yyyy-MM-dd HH:mm:ss
+
+ | diff
+ | number
+ | DIFF值
+
+ | dea
+ | number
+ | DEA值
+
+ | macd
+ | number
+ | MACD值
+
+ | ema12
+ | number
+ | EMA（12）值
+
+ | ema26
+ | number
+ | EMA（26）值
+
+ [{"t":"2026-09-30 14:59:00","diff":-0.005,"dea":-0.004,"macd":-0.002,"ema12":11.5868,"ema26":11.5921},{"t":"2026-09-30 15:00:00","diff":-0.006,"dea":-0.005,"macd":-0.003,"ema12":11.5842,"ema26":11.5905}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/pro/history/macd/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时MA（Pro版·1分钟）
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/pro/history/ma/000001.SH/1/您的licence?lt=5
+ 
+说明：量化Pro增强包专属。路径须含 /pro/history/ma/。根据《指数列表》代码获取<strong>1分钟</strong>历史MA（period 固定为 1）。支持 st/et/lt。请勿再使用普通路径 /hsindex/history/ma/…/1/…（已停止开放）。
+ 
+更新：基于 1 分钟历史分时实时计算；盘中可结合 Redis :today 合并。须已开通且未过期的「量化Pro增强包」。
+ · 频率：需付费 licence + 量化Pro增强包有效；基础证过期时只要 Pro 未到期仍可调用。限流同证书档位。普通路径 /history/{指标}/…/1/ 已关闭。
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001.SH
+
+ | 分时级别
+ | 固定为 1（1 分钟），需量化Pro增强包
+
+ | licence
+ | 已开通量化Pro增强包的付费证书
+
+ | st
+ | 开始时间，可选
+
+ | et
+ | 结束时间，可选
+
+ | lt
+ | 返回最近 N 条，可选
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，分钟级格式为 yyyy-MM-dd HH:mm:ss
+
+ | ma3
+ | number
+ | MA3，没有则为null
+
+ | ma5
+ | number
+ | MA5，没有则为null
+
+ | ma10
+ | number
+ | MA10，没有则为null
+
+ | ma15
+ | number
+ | MA15，没有则为null
+
+ | ma20
+ | number
+ | MA20，没有则为null
+
+ | ma30
+ | number
+ | MA30，没有则为null
+
+ | ma60
+ | number
+ | MA60，没有则为null
+
+ | ma120
+ | number
+ | MA120，没有则为null
+
+ | ma200
+ | number
+ | MA200，没有则为null
+
+ | ma250
+ | number
+ | MA250，没有则为null
+
+ [{"t":"2026-09-30 15:00:00","ma3":11.58,"ma5":11.582,"ma10":11.59,"ma15":11.595,"ma20":11.6,"ma30":11.61,"ma60":11.62,"ma120":null,"ma200":null,"ma250":null}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/pro/history/ma/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时BOLL（Pro版·1分钟）
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/pro/history/boll/000001.SH/1/您的licence?lt=5
+ 
+说明：量化Pro增强包专属。路径须含 /pro/history/boll/。根据《指数列表》代码获取<strong>1分钟</strong>历史BOLL（period 固定为 1）。支持 st/et/lt。请勿再使用普通路径 /hsindex/history/boll/…/1/…（已停止开放）。
+ 
+更新：基于 1 分钟历史分时实时计算；盘中可结合 Redis :today 合并。须已开通且未过期的「量化Pro增强包」。
+ · 频率：需付费 licence + 量化Pro增强包有效；基础证过期时只要 Pro 未到期仍可调用。限流同证书档位。普通路径 /history/{指标}/…/1/ 已关闭。
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001.SH
+
+ | 分时级别
+ | 固定为 1（1 分钟），需量化Pro增强包
+
+ | licence
+ | 已开通量化Pro增强包的付费证书
+
+ | st
+ | 开始时间，可选
+
+ | et
+ | 结束时间，可选
+
+ | lt
+ | 返回最近 N 条，可选
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，分钟级格式为 yyyy-MM-dd HH:mm:ss
+
+ | u
+ | number
+ | 上轨
+
+ | d
+ | number
+ | 下轨
+
+ | m
+ | number
+ | 中轨
+
+ [{"t":"2026-09-30 15:00:00","u":11.65,"d":11.49,"m":11.57}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/pro/history/boll/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 历史分时KDJ（Pro版·1分钟）
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/pro/history/kdj/000001.SH/1/您的licence?lt=5
+ 
+说明：量化Pro增强包专属。路径须含 /pro/history/kdj/。根据《指数列表》代码获取<strong>1分钟</strong>历史KDJ（period 固定为 1）。支持 st/et/lt。请勿再使用普通路径 /hsindex/history/kdj/…/1/…（已停止开放）。
+ 
+更新：基于 1 分钟历史分时实时计算；盘中可结合 Redis :today 合并。须已开通且未过期的「量化Pro增强包」。
+ · 频率：需付费 licence + 量化Pro增强包有效；基础证过期时只要 Pro 未到期仍可调用。限流同证书档位。普通路径 /history/{指标}/…/1/ 已关闭。
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001.SH
+
+ | 分时级别
+ | 固定为 1（1 分钟），需量化Pro增强包
+
+ | licence
+ | 已开通量化Pro增强包的付费证书
+
+ | st
+ | 开始时间，可选
+
+ | et
+ | 结束时间，可选
+
+ | lt
+ | 返回最近 N 条，可选
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，分钟级格式为 yyyy-MM-dd HH:mm:ss
+
+ | k
+ | number
+ | K值
+
+ | d
+ | number
+ | D值
+
+ | j
+ | number
+ | J值
+
+ [{"t":"2026-09-30 15:00:00","k":45.2,"d":48.1,"j":39.4}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/pro/history/kdj/指数代码(如000001.SH)/1/您的licence?st=开始时间&et=结束时间&lt=最新条数".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ 指数代码(如000001.SH)
+
+ st
+
+ et
+
+ lt
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+### 当日分钟K线增量
+
+API 地址：
+ https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的licence?lt=最新条数(可选)
+
+演示 URL：
+ https://api.mairuiapi.com/hsindex/today/000001/15/您的licence
+ 
+说明：根据指数代码与分钟级别获取该指数当日分钟 K 线增量。路径：https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/{licence}。分时级别：1 / 5 / 15 / 30 / 60（或 1m / 5m / 15m / 30m / 60m）；仅支持分钟周期。period=1（1 分钟）需已开通量化Pro增强包（企业专属版通常已含）。推荐用法：首次用历史分时接口拉取全量，之后每个交易日仅调用本接口拉取当日增量，收盘后由客户端自行按时间戳去重合并到本地历史。本接口无全量历史；无数据时返回 []（而非 404），便于判断盘前或非交易日。不支持日/周/月/年等非分钟周期。分钟级无除权类型，路径不含除权参数（与历史分时分钟口径一致：无复权数据）。
+ 
+更新：仅返回当日分钟线增量；盘中随分钟滚动覆盖更新，收盘后合并入历史并清理当日键。盘前/非交易日无数据时返回空数组 []。
+ · 频率：1分钟300次 | 包月版、体验版1分钟1千次| 包年版1分钟3千次 | 钻石版1分钟6千次
+ 
+返回：标准 JSON 数组 [{},…]
+
+ 请求参数
+
+ 字段说明
+
+ 返回示例
+
+ 代码示例
+
+ Playground
+
+ | 参数名称
+ | 说明
+
+ | 指数代码
+ | 如 000001
+
+ | 分时级别
+ | 1 / 5 / 15 / 30 / 60（或 1m / 5m / 15m / 30m / 60m）；仅支持分钟周期
+
+ | licence
+ | 证书；1 分钟需已开通量化Pro增强包
+
+ | lt
+ | 可选；只返回最新 N 条（从当日数组尾部截取）
+
+ | 字段名称
+ | 数据类型
+ | 字段说明
+
+ | t
+ | string
+ | 交易时间，格式 yyyy-MM-dd HH:mm:ss
+
+ | o
+ | number
+ | 开盘价
+
+ | h
+ | number
+ | 最高价
+
+ | l
+ | number
+ | 最低价
+
+ | c
+ | number
+ | 收盘价
+
+ | v
+ | number
+ | 成交量
+
+ | a
+ | number
+ | 成交额
+
+ | pc
+ | number
+ | 前收价
+
+ | sf
+ | number
+ | 停牌标志，0 表示正常交易，非 0 表示停牌
+
+ [{"t":"2026-11-05 15:00:00","o":11.62,"h":11.64,"l":11.62,"c":11.64,"v":20750,"a":24139427.4,"pc":11.63,"sf":0}]
+
+选择语言后，上方为 GET 请求示例，下方为官方 SDK 示例（鉴权与限流规则一致）
+
+ Python
+ mairui
+
+ JavaScript
+ @mairuiapi
+
+ Java
+ Maven
+
+ Go
+ module
+
+ C#
+ NuGet
+
+ GET 请求
+ HTTP
+ 
+ # pip install mairui 或使用 requests
+import requests
+
+LICENCE = "YOUR-LICENCE" # 替换为您的证书
+url = 'https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的licence?lt=最新条数(可选)'.replace("YOUR-LICENCE", LICENCE)
+resp = requests.get(url, timeout=15)
+print(resp.status_code)
+print(resp.json())
+
+ SDK 调用
+ mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ const licence = "YOUR-LICENCE";
+const url = 'https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的licence?lt=最新条数(可选)'.replace("YOUR-LICENCE", licence);
+const resp = await fetch(url);
+console.log(resp.status);
+console.log(await resp.json());
+
+ SDK 调用
+ @mairuiapi/mairui
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class MairuiDemo {
+ public static void main(String[] args) throws Exception {
+ String licence = "YOUR-LICENCE";
+ String url = "https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的licence?lt=最新条数(可选)".replace("YOUR-LICENCE", licence);
+ HttpRequest req = HttpRequest.newBuilder(URI.create(url)).GET().build();
+ HttpResponse<String> resp = HttpClient.newHttpClient()
+ .send(req, HttpResponse.BodyHandlers.ofString());
+ System.out.println(resp.statusCode());
+ System.out.println(resp.body());
+ }
+}
+
+ SDK 调用
+ Maven
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ package main
+
+import (
+ "fmt"
+ "io"
+ "net/http"
+ "strings"
+)
+
+func main() {
+ licence := "YOUR-LICENCE"
+ url := strings.ReplaceAll('https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的licence?lt=最新条数(可选)', "YOUR-LICENCE", licence)
+ resp, err := http.Get(url)
+ if err != nil { panic(err) }
+ defer resp.Body.Close()
+ body, _ := io.ReadAll(resp.Body)
+ fmt.Println(resp.StatusCode)
+ fmt.Println(string(body))
+}
+
+ SDK 调用
+ module
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ GET 请求
+ HTTP
+ 
+ using System;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+class Program {
+ static async Task Main() {
+ var licence = "YOUR-LICENCE";
+ var url = "https://api.mairuiapi.com/hsindex/today/{指数代码}/{分时级别}/您的licence?lt=最新条数(可选)".Replace("YOUR-LICENCE", licence);
+ using var http = new HttpClient();
+ var resp = await http.GetAsync(url);
+ Console.WriteLine((int)resp.StatusCode);
+ Console.WriteLine(await resp.Content.ReadAsStringAsync());
+ }
+}
+
+ SDK 调用
+ NuGet
+
+当前接口在官方多语言 SDK（v1.2.0）中暂无专用方法封装，请使用本页「HTTP 请求」方式调用；鉴权与限流规则与 SDK 完全一致。
+ 
+了解多语言 SDK
+
+ 演示返回数据
+
+ 立即测试
+
+ Playground
+
+ 保存
+ 免费领取
+
+ {指数代码}
+
+ {分时级别}
+
+ lt
+
+ st（可选）
+
+ et（可选）
+
+ 发送请求
+ 打开完整 Playground
+
+ 填写 licence 后发送请求…
+
+ Python
+ Java
+ Go
+ JS
+ 复制
+
+ —
+ 
+ ×
+
+ ☰
+ 目录
+
+实时、准确、全面、专业的金融数据服务平台
+
+### 网站备案：沪ICP备2025117635号
+
+### 公安备案：沪公网安备31012002007167号
+
+客服时间：工作日09:00 - 20:00
+
+## 关于我们
+
+麦蕊简介
+ 
+联系我们
+
+## 法律法规
+
+服务条款
+ 
+隐私政策
+ 
+免责声明
+
+## 快速入口
+
+客户服务
+ 
+常见问题
+ 
+帮助中心
+ 
+博客专栏
+ 
+接入方法
+ 
+多语言 SDK
+ 
+API Playground
+ 
+Postman 测试集
+
+ QQ
+客服
+
+#### 在线客服 QQ
+
+3826425416
+ 
+咨询时请提供证书号或订单号，便于快速处理
+
+ 打开 QQ 对话
+ 
+ 收起
+
+ QQ 客服 3826425416
+ 咨询时请提供证书号或订单号，便于快速处理
+
+ 咨询
+ 
+ ×
+
