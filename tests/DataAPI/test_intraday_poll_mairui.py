@@ -256,3 +256,29 @@ def test_main_passes_selected_source_to_run_once(tmp_path, monkeypatch):
     assert rc == 0
     assert captured["minute_cls"] is DummySource
     assert DummySource.init_calls == 1  # 启动期 do_init 被调用
+
+
+# ---------------------------------------------------------------- 指数分钟任务
+_INDEX_MINUTE_CFG = {
+    "stocks": [
+        {"code": "sh.000001", "kl_types": ["K_5M", "K_DAY"], "autypes": ["QFQ"]},
+    ]
+}
+
+
+def test_mairui_source_keeps_index_minute_jobs():
+    """麦蕊支持指数分钟：--source mairui 时指数 K_5M 任务必须出现在 job 列表。"""
+    minute_cls = ip.resolve_minute_source("mairui")
+    jobs = list(ip.iter_intraday_jobs(_INDEX_MINUTE_CFG, minute_cls))
+
+    assert [(code, kt.name, au.name) for code, kt, au in jobs] == [
+        ("sh.000001", "K_5M", "QFQ")
+    ]
+
+
+def test_akshare_source_drops_index_minute_jobs():
+    """akshare 东财不支持指数分钟：--source akshare 时指数 K_5M 任务被剔除。"""
+    minute_cls = ip.resolve_minute_source("akshare")
+    jobs = list(ip.iter_intraday_jobs(_INDEX_MINUTE_CFG, minute_cls))
+
+    assert jobs == []

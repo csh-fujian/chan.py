@@ -73,6 +73,9 @@ class CMairuiToday:
       在启动期抛出（与 ``CMairui`` 一致）。证书只从环境变量 ``MAIRUI_LICENCE`` 读取。
     """
 
+    #: 麦蕊支持指数分钟（实测），盘中轮询保留指数分钟任务；akshare 东财不支持。
+    supports_index_intraday = True
+
     def __init__(self, code, k_type=KL_TYPE.K_5M, begin_date=None,
                  end_date=None, autype=None):
         self.code = code
@@ -190,9 +193,28 @@ def poll_once(minute_cls, code, k_type, autype, store: KLineStore, now: str, beg
 # ---------------------------------------------------------------------------
 # 单轮：遍历所有股票，退避 + 失败隔离 + 重算通知
 # ---------------------------------------------------------------------------
-def iter_intraday_jobs(cfg: dict):
-    """仅遍历分钟级 (code, kl_type, autype) 条目（盘中不处理日线及以上）。"""
-    for code, kt, au in iter_ingest_jobs(cfg):
+def _include_index_intraday(minute_cls):
+    """指数分钟任务是否保留：麦蕊支持（类属性），其余源（akshare 东财）剔除。
+
+    ``minute_cls`` 为 ``None``（未指定分钟源）时返回 ``None``，交由
+    ``iter_ingest_jobs`` 按配置 source / LEGACY_SOURCE 判定，保持既有行为。
+    """
+    if minute_cls is None:
+        return None
+    return bool(getattr(minute_cls, "supports_index_intraday", False))
+
+
+def iter_intraday_jobs(cfg: dict, minute_cls=None):
+    """仅遍历分钟级 (code, kl_type, autype) 条目（盘中不处理日线及以上）。
+
+    指数分钟按分钟源能力保留/剔除：麦蕊支持（``supports_index_intraday=True``），
+    akshare 东财不支持（保持剔除）。``minute_cls=None`` 时沿用 ``iter_ingest_jobs``
+    对配置 source 的默认判定。
+    """
+    include_index_intraday = _include_index_intraday(minute_cls)
+    for code, kt, au in iter_ingest_jobs(
+        cfg, include_index_intraday=include_index_intraday
+    ):
         if kt.value < KL_TYPE.K_DAY.value:
             yield code, kt, au
 
@@ -255,7 +277,7 @@ def run_once(cfg, store, minute_cls, cursor, recompute_fn, now, backoff=None, be
     返回更新后的 backoff 状态字典。
     """
     backoff = backoff if backoff is not None else {}
-    for code, kt, au in iter_intraday_jobs(cfg):
+    for code, kt, au in iter_intraday_jobs(cfg, minute_cls):
         key = (code, kt.name, au.name)
         bf = backoff.get(key)
         if bf and time.time() < bf["next_retry"]:
