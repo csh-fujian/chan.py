@@ -489,3 +489,34 @@ CREATE TABLE IF NOT EXISTS portfolio_import (
     created_at   TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE (account_id, import_id)
 );
+
+-- 2026-12-12 Phase 1 T9：交易日历与股票元数据换麦蕊（与 update-win.sql 同批变更）
+-- 1) stock 表补麦蕊基础信息列（/hsstock/instrument）：涨停价/跌停价/停牌状态/
+--    股本/上市日快照时间；limit_flag 首次赋值（0=正常 -1=跌停 1=涨停 2=停牌）。
+--    实际加列由 WebAPI/stock_store._ensure_tables() 惰性 DDL 完成，此处为变更记录（幂等）。
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS up_price      NUMERIC(12,4);
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS dp_price      NUMERIC(12,4);
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS is_suspended  BOOLEAN;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS limit_flag    SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS float_shares  BIGINT;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS total_shares  BIGINT;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS instrument_at TIMESTAMPTZ;
+
+-- 2) 交易日历落 PG（麦蕊 /tcalendar/list/{year}/{licence} 替代 exchange_calendars
+--    现场构造；PG 不可用时仍回退 exchange_calendars）。
+--    实际建表由 ChanAnalyse/DataAPI/trade_calendar.py 的 _ensure_tables() 完成。
+CREATE TABLE IF NOT EXISTS trade_calendar (
+    exchange   VARCHAR NOT NULL,
+    trade_date DATE NOT NULL,
+    source     VARCHAR NOT NULL DEFAULT 'mairui',
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (exchange, trade_date)
+);
+
+-- 年度拉取标记（含 404/失败的负缓存，避免每次进程启动重打接口）
+CREATE TABLE IF NOT EXISTS trade_calendar_fetch (
+    exchange   VARCHAR NOT NULL,
+    year       INT NOT NULL,
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (exchange, year)
+);
