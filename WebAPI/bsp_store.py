@@ -161,6 +161,16 @@ def _ensure_tables():
             cur.execute(
                 "ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS grade_qual VARCHAR(8)"
             )
+            # 独立上下文轴（Phase 5 Task 5.5）：资金 15 + 板块 10 + 情绪 5 = 0~30。
+            # 与 `grade_score` 完全独立，不参与三道边界，也不进配置指纹。
+            # NULL = 未评估（存量行 / 当次外部数据缺失），不是 0。
+            # `context_json` 记录三轴明细与 missing 轴名，便于回测与排查。
+            cur.execute(
+                "ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS context_score SMALLINT"
+            )
+            cur.execute(
+                "ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS context_json JSONB"
+            )
             # 阶梯列宽扩容（chan-bsp-ladder-change D5）：三轴组合值如
             # `L2|L2-3|L3-3`（13 字符）超出旧 VARCHAR(2)。幂等：仅当当前宽度
             # 不足时 ALTER，重复执行不报错（information_schema 查当前定义）。
@@ -410,7 +420,8 @@ def query_bsp(
                        COALESCE(s.name, b.code) AS stock_name,
                        b.is_sure, b.ladder,
                        b.entry_point, b.entry_method, b.entry_level,
-                       b.grade_score, b.grade_qual
+                       b.grade_score, b.grade_qual,
+                       b.context_score, b.context_json
                 FROM bsp_index b
                 LEFT JOIN stock s ON b.code = s.code
                 {where_clause}
@@ -427,7 +438,8 @@ def query_bsp(
     items = []
     for row in rows:
         (code_val, kt, at, bd, bt, ib, price, tk, stock_name, sure, ladder_raw,
-         entry_pt, entry_m, entry_lv, grade_score, grade_qual) = row
+         entry_pt, entry_m, entry_lv, grade_score, grade_qual,
+         context_score, context_json) = row
         items.append({
             "code": code_val,
             "name": stock_name,
@@ -455,6 +467,11 @@ def query_bsp(
             # 时回 None，前端按「未评估」处理。
             "grade_score": grade_score,
             "grade_qual": grade_qual,
+            # 独立上下文轴（Phase 5 Task 5.5）：原样返回，不做文案渲染。
+            # NULL = 未评估（存量行 / 当次外部数据缺失），与 grade_score 的
+            # NULL 语义一致，前端显示「未评估」。
+            "context_score": context_score,
+            "context_json": context_json,
         })
 
     return {"items": items, "total": total, "page": page, "page_size": page_size}
@@ -800,20 +817,23 @@ def _delete_bsp_rows(cur, code: str, kl_type: str, autype: str) -> int:
 def _insert_bsp_rows(cur, code: str, kl_type: str, autype: str, bsp_rows) -> int:
     """层 1 幂等：唯一键 + ON CONFLICT DO NOTHING（防并发/集合内重复写）。
 
-    bsp_rows 为 12 元行 (bsp_date, bsp_type, is_buy, price, time_key, is_sure,
-    ladder, entry_point, entry_method, entry_level, grade_score, grade_qual)
+    bsp_rows 为 14 元行 (bsp_date, bsp_type, is_buy, price, time_key, is_sure,
+    ladder, entry_point, entry_method, entry_level, grade_score, grade_qual,
+    context_score, context_json)
     （is_sure 由 bsp-sure-annotation D1/D5、ladder 由 bsp-ladder-change D1、
     介入点三列由 chan-entry-point-candidate D6、分级两列由 chan-bsp-grading
-    均由 incremental_engine 推导后传入）。
+    均由 incremental_engine 推导后传入；context 两列由 Phase 5 Task 5.5
+    **独立**推导——context_json 为可 JSON 序列化的 dict，None = 未评估）。
     """
     if not bsp_rows:
         return 0
     cur.executemany(
-        """INSERT INTO bsp_index (code, kl_type, autype, bsp_date, bsp_type, is_buy, price, time_key, is_sure, ladder, entry_point, entry_method, entry_level, grade_score, grade_qual)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """INSERT INTO bsp_index (code, kl_type, autype, bsp_date, bsp_type, is_buy, price, time_key, is_sure, ladder, entry_point, entry_method, entry_level, grade_score, grade_qual, context_score, context_json)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
            ON CONFLICT (code, kl_type, autype, bsp_date, bsp_type, is_buy, time_key) DO NOTHING""",
-        [(code, kl_type, autype, bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq)
-         for (bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq) in bsp_rows],
+        [(code, kl_type, autype, bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq,
+          cs, None if cj is None else json.dumps(cj, ensure_ascii=False))
+         for (bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq, cs, cj) in bsp_rows],
     )
     return cur.rowcount
 

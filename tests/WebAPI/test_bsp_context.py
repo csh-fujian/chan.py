@@ -1,0 +1,325 @@
+"""买卖点独立上下文轴（Phase 5 Task 5.5）测试。
+
+覆盖面：
+- 纯函数：三轴 0~30、缺失记 ``None`` 不写 0、单轴上限之和 = 30；
+- 🔴 护栏：同批样本加轴前后 ``score/grade/advice/blocked_by`` 逐字一致；
+- 🔴 护栏：``config_fingerprint.LADDER_SCHEMA_VERSION`` 未 bump；
+- 落库：``_ensure_tables`` 幂等补两列、14 元组写入、``query_bsp`` 透传、
+  存量行保持 NULL；
+- 接线：``_context_inputs`` 当前为桩（三轴 None），异常只影响 context 两列。
+
+PG 用例需要 ``TEST_PG_DSN``，未设置时跳过（预期行为）。
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from tests.conftest import use_pg
+from WebAPI import bsp_store, incremental_engine
+from WebAPI.bsp_context import (
+    CONTEXT_MAX,
+    MONEY_AXIS_MAX,
+    SECTOR_AXIS_MAX,
+    SENTIMENT_AXIS_MAX,
+    compute_context_score,
+    score_money_axis,
+    score_sector_axis,
+    score_sentiment_axis,
+)
+from WebAPI.bsp_grade import grade_from_feature
+from WebAPI.config_fingerprint import LADDER_SCHEMA_VERSION
+
+TEST_PG_DSN = os.environ.get("TEST_PG_DSN")
+_pg_only = pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
+
+CODE = "sz.000001"
+
+
+def _ideal_buy_inputs():
+    return {
+        "money_flow": {
+            "main_net": 10_000_000.0,
+            "main_net_ratio": 0.06,
+            "consecutive_days": 3,
+            "retail_net": -3_000_000.0,
+        },
+        "sector": {"is_mainline": True, "trend_aligned": True, "rank_pct": 0.05},
+        "sentiment": {"cycle": "修复", "broken_ratio": 0.15},
+    }
+
+
+def _ideal_sell_inputs():
+    return {
+        "money_flow": {
+            "main_net": -10_000_000.0,
+            "main_net_ratio": -0.06,
+            "consecutive_days": -3,
+            "retail_net": 3_000_000.0,
+        },
+        "sector": {"is_mainline": True, "trend_aligned": True, "rank_pct": 0.05},
+        "sentiment": {"cycle": "退潮", "broken_ratio": 0.15},
+    }
+
+
+# ----------------------------------------------------------------------
+# 纯函数
+# ----------------------------------------------------------------------
+
+def test_context_score_range_0_to_30():
+    score, ctx = compute_context_score(CODE, "2026-12-01", True, **_ideal_buy_inputs())
+    assert score == CONTEXT_MAX == 30
+    assert ctx["score"] == 30 and ctx["max"] == 30
+    assert ctx["missing"] == []
+
+    score_sell, _ = compute_context_score(
+        CODE, "2026-12-01", False, **_ideal_sell_inputs()
+    )
+    assert score_sell == 30
+
+    # 反向资金（买点遇净流出）不应拿到资金分；总分为 0~30 的整数
+    weak, ctx_weak = compute_context_score(
+        CODE, "2026-12-01", True,
+        money_flow={"main_net": -1.0, "main_net_ratio": -0.1,
+                    "consecutive_days": -2, "retail_net": 1.0},
+        sector={"is_mainline": False, "trend_aligned": False, "rank_pct": 0.9},
+        sentiment={"cycle": "高潮", "broken_ratio": 0.9},
+    )
+    assert isinstance(weak, int) and 0 <= weak <= 30
+    assert ctx_weak["score"] == weak
+
+
+def test_three_axes_sum_to_30():
+    assert MONEY_AXIS_MAX == 15
+    assert SECTOR_AXIS_MAX == 10
+    assert SENTIMENT_AXIS_MAX == 5
+    assert CONTEXT_MAX == 30
+
+    money, _, _ = score_money_axis(_ideal_buy_inputs()["money_flow"], True)
+    sector, _, _ = score_sector_axis(_ideal_buy_inputs()["sector"], True)
+    sentiment, _, _ = score_sentiment_axis(_ideal_buy_inputs()["sentiment"], True)
+    assert (money, sector, sentiment) == (15, 10, 5)
+    assert money + sector + sentiment == CONTEXT_MAX
+
+
+def test_missing_data_yields_null_not_zero():
+    score, ctx = compute_context_score(CODE, "2026-12-01", True)
+    assert score is None
+    assert ctx["score"] is None
+    assert ctx["missing"] == ["money_flow", "sector", "sentiment"]
+    # 各轴内部记 0 分（明细可读），但顶层分数必须是 None
+    assert all(ctx["axes"][name]["score"] == 0 for name in ctx["missing"])
+
+
+def test_partial_missing_axis_scores_zero_and_is_recorded():
+    score, ctx = compute_context_score(
+        CODE, "2026-12-01", True,
+        money_flow=_ideal_buy_inputs()["money_flow"],
+    )
+    assert score == MONEY_AXIS_MAX
+    assert ctx["missing"] == ["sector", "sentiment"]
+    assert ctx["axes"]["sector"]["score"] == 0
+    assert ctx["axes"]["sentiment"]["score"] == 0
+
+
+def test_axis_internal_none_fields_are_recorded():
+    score, ctx = compute_context_score(
+        CODE, "2026-12-01", True,
+        money_flow={"main_net": 1.0, "main_net_ratio": None,
+                    "consecutive_days": None, "retail_net": None},
+        sector={"is_mainline": False},
+        sentiment={"cycle": None, "broken_ratio": None},
+    )
+    assert ctx["axes"]["money_flow"]["missing"] == [
+        "consecutive_days", "main_net_ratio", "retail_net"
+    ]
+    assert ctx["axes"]["sector"]["missing"] == ["rank_pct", "trend_aligned"]
+    assert ctx["axes"]["sentiment"]["missing"] == ["broken_ratio", "cycle"]
+    assert 0 <= score <= 30
+
+
+def test_context_json_is_stable_and_serializable():
+    import json
+
+    _, ctx = compute_context_score(CODE, "2026-12-01", True)
+    text = json.dumps(ctx, ensure_ascii=False, sort_keys=True)
+    assert json.loads(text) == ctx
+    # 不塞时间戳/随机量：两次调用结果完全一致
+    assert compute_context_score(CODE, "2026-12-01", True) == (None, ctx)
+
+
+# ----------------------------------------------------------------------
+# 🔴 护栏：grade_score 与三道边界逐字不变
+# ----------------------------------------------------------------------
+
+_SAMPLES = [
+    ({}, "L4", True, True),
+    ({"bsp1_standard_reason": None}, "L2|L2-3|L3-3", True, False),
+    ({"bsp2_reason": "no_bi"}, "P1|S3|C2|K3|T1", False, False),
+    ({"bsp1_standard_reason": "fractal_weak"}, None, True, False),
+    ({"bsp2_reason": None}, None, False, True),
+]
+
+
+def test_grade_score_and_boundaries_untouched():
+    """对同批样本跑 grade_bsp：加轴前后四个关键字段逐字一致。"""
+    keys = ("score", "grade", "advice", "blocked_by")
+    baseline = [
+        {k: grade_from_feature(feat, ladder, is_buy, is_sure)[k] for k in keys}
+        for feat, ladder, is_buy, is_sure in _SAMPLES
+    ]
+
+    # 加轴（理想输入 + 缺失输入各跑一遍）
+    for feat, ladder, is_buy, is_sure in _SAMPLES:
+        compute_context_score(CODE, "2026-12-01", is_buy, **_ideal_buy_inputs())
+        compute_context_score(CODE, "2026-12-01", is_buy)
+
+    after = [
+        {k: grade_from_feature(feat, ladder, is_buy, is_sure)[k] for k in keys}
+        for feat, ladder, is_buy, is_sure in _SAMPLES
+    ]
+    assert after == baseline
+    # 样本本身必须真的产出结论（否则护栏没有意义）
+    assert any(item["score"] is not None for item in baseline)
+
+
+def test_no_fingerprint_bump():
+    """🔴 本任务不 bump LADDER_SCHEMA_VERSION（不触发全量重算）。"""
+    assert LADDER_SCHEMA_VERSION == "bsp3-4axis-v1"
+
+
+# ----------------------------------------------------------------------
+# 接线：桩与异常隔离
+# ----------------------------------------------------------------------
+
+def test_context_inputs_is_stub():
+    assert incremental_engine._context_inputs(CODE, "2026-12-01", True) == (
+        None, None, None
+    )
+    score, ctx = incremental_engine._context_columns(CODE, "2026-12-01", True)
+    assert score is None
+    assert ctx["missing"] == ["money_flow", "sector", "sentiment"]
+
+
+def test_context_columns_swallows_input_errors(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("reader 暂不可用")
+
+    monkeypatch.setattr(incremental_engine, "_context_inputs", boom)
+    score, ctx = incremental_engine._context_columns(CODE, "2026-12-01", True)
+    assert score is None
+    assert ctx["error"] == "context_inputs_failed"
+    assert ctx["code"] == CODE
+
+
+def test_context_columns_swallows_scoring_errors(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("评分失败")
+
+    monkeypatch.setattr(incremental_engine, "compute_context_score", boom)
+    score, ctx = incremental_engine._context_columns(CODE, "2026-12-01", False)
+    assert score is None
+    assert ctx["error"] == "context_score_failed"
+    assert ctx["is_buy"] is False
+
+
+# ----------------------------------------------------------------------
+# PG 落库（无 TEST_PG_DSN 时跳过）
+# ----------------------------------------------------------------------
+
+def _bsp_row(context_score=18, context_json=None):
+    return (
+        "2026-12-01", "1", True, 10.0, "2026-12-01 15:00", True, "L4",
+        False, None, None, 68, "较强", context_score, context_json,
+    )
+
+
+@_pg_only
+def test_ensure_tables_adds_columns_idempotently(pg_conn, monkeypatch):
+    use_pg(monkeypatch, bsp_store, pg_conn)
+    bsp_store._ensure_tables()
+    bsp_store._ensure_tables()  # 幂等
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT column_name, data_type
+              FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = 'bsp_index'
+               AND column_name IN ('context_score', 'context_json')
+             ORDER BY column_name
+            """
+        )
+        rows = cur.fetchall()
+    assert rows == [("context_json", "jsonb"), ("context_score", "smallint")]
+
+
+@_pg_only
+def test_insert_rows_carries_context_columns(pg_conn, monkeypatch):
+    use_pg(monkeypatch, bsp_store, pg_conn)
+    bsp_store._ensure_tables()
+    payload = {"score": 18, "missing": ["sentiment"]}
+    with pg_conn.cursor() as cur:
+        n = bsp_store._insert_bsp_rows(
+            cur, CODE, "K_DAY", "QFQ", [_bsp_row(18, payload)]
+        )
+    pg_conn.commit()
+    assert n == 1
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT context_score, context_json FROM bsp_index")
+        row = cur.fetchone()
+    assert row[0] == 18
+    assert row[1] == payload
+
+
+@_pg_only
+def test_query_returns_context_columns(pg_conn, monkeypatch):
+    use_pg(monkeypatch, bsp_store, pg_conn)
+    bsp_store._ensure_tables()
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS stock "
+            "(code VARCHAR PRIMARY KEY, name VARCHAR, name_py VARCHAR)"
+        )
+        bsp_store._insert_bsp_rows(
+            cur, CODE, "K_DAY", "QFQ", [_bsp_row(18, {"missing": []})]
+        )
+    pg_conn.commit()
+
+    res = bsp_store.query_bsp(kl_type="K_DAY")
+    assert res["total"] == 1
+    item = res["items"][0]
+    assert item["context_score"] == 18
+    assert item["context_json"] == {"missing": []}
+    # 旧列语义不变
+    assert item["grade_score"] == 68
+    assert item["grade_qual"] == "较强"
+
+
+@_pg_only
+def test_legacy_rows_stay_null(pg_conn, monkeypatch):
+    use_pg(monkeypatch, bsp_store, pg_conn)
+    bsp_store._ensure_tables()
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS stock "
+            "(code VARCHAR PRIMARY KEY, name VARCHAR, name_py VARCHAR)"
+        )
+        cur.execute(
+            """
+            INSERT INTO bsp_index
+                (code, kl_type, autype, bsp_date, bsp_type, is_buy, price, time_key)
+            VALUES (%s, 'K_DAY', 'QFQ', '2026-12-01', '1', TRUE, 10.0,
+                    '2026-12-01 15:00')
+            """,
+            (CODE,),
+        )
+    pg_conn.commit()
+
+    res = bsp_store.query_bsp(kl_type="K_DAY")
+    item = res["items"][0]
+    # 存量行 = 未评估（NULL），不是 0
+    assert item["context_score"] is None
+    assert item["context_json"] is None
