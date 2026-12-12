@@ -236,17 +236,20 @@ def test_do_init_and_close_with_licence(api_calls):
     assert CMairui._client is None
 
 
-def test_mairui_error_fails_open(monkeypatch, caplog):
+def test_mairui_transport_error_is_raised_for_retry(monkeypatch, caplog):
+    """传输层/接口错误必须上抛：灌数侧才能重试并统计连续失败（T7 fix round 1）。"""
     monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
 
     def boom(self, path, params=None, *, pro=False):
-        raise MairuiError("麦蕊接口错误", code=107, retryable=False)
+        raise MairuiError("麦蕊接口错误", code=503, retryable=True)
 
     monkeypatch.setattr(MairuiClient, "get", boom)
 
     with caplog.at_level(logging.WARNING, logger="mairui"):
-        assert consume(CMairui("sz.000001")) == []
-    assert any("失败开放" in record.getMessage() for record in caplog.records)
+        with pytest.raises(MairuiError) as exc_info:
+            consume(CMairui("sz.000001"))
+    assert exc_info.value.retryable is True
+    assert any("取数失败" in record.getMessage() for record in caplog.records)
 
 
 # ------------------------------------------------------------ 时间范围参数

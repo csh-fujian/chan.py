@@ -15,14 +15,19 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE
+from ChanAnalyse.Common.CTime import CTime
 from ChanAnalyse.DataAPI.IngestUtil import iter_ingest_jobs
+from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+from ChanAnalyse.DataAPI.mairui_client import MairuiClient, MairuiError
 
 ROOT = Path(__file__).resolve().parents[2]
+LICENCE = "TEST-LICENCE-FAKE-0000"
 
 
 def load_download_kl():
@@ -297,3 +302,133 @@ def test_config_source_field_and_cli_override(dk, monkeypatch, tmp_path):
     # 命令行 --source 覆盖配置
     assert dk.main(["--config", str(path), "--source", "mairui"]) == 0
     assert seen[-1] == "mairui"
+
+
+# ---------------------------------------------------------------- 重试走真实适配器
+def test_fetch_with_retry_retries_mairui_transport_error(dk, monkeypatch):
+    """MairuiError(retryable=True) 必须真的进入外层退避重试（不是死代码）。"""
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    attempts = []
+
+    def boom(self, path, params=None, *, pro=False):
+        attempts.append(path)
+        raise MairuiError("麦蕊接口错误：code=503 retryable=True", code=503, retryable=True)
+
+    monkeypatch.setattr(MairuiClient, "get", boom)
+    sleeps = []
+    relogins = []
+    monkeypatch.setattr(dk.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(dk, "relogin_for", lambda source, reason: relogins.append(source))
+
+    try:
+        with pytest.raises(MairuiError):
+            dk.fetch_with_retry(
+                "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, "2024-01-01", "2024-01-31",
+                source="mairui", retries=2,
+            )
+    finally:
+        CMairui.do_close()
+
+    assert len(attempts) == 3          # 1 次首发 + 2 次重试
+    assert sleeps == [5.0, 10.0]       # BACKOFF_BASE 指数退避
+    assert relogins == ["mairui", "mairui"]
+
+
+def test_fetch_with_retry_does_not_retry_mairui_permanent_error(dk, monkeypatch):
+    """MairuiError(retryable=False)（证书/未开通等）不应退避重试。"""
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    attempts = []
+
+    def boom(self, path, params=None, *, pro=False):
+        attempts.append(path)
+        raise MairuiError("麦蕊接口错误：code=107 retryable=False", code=107, retryable=False)
+
+    monkeypatch.setattr(MairuiClient, "get", boom)
+    sleeps = []
+    monkeypatch.setattr(dk.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(
+        dk, "relogin_for", lambda *a, **kw: pytest.fail("永久错误不应重连")
+    )
+
+    try:
+        with pytest.raises(MairuiError):
+            dk.fetch_with_retry(
+                "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, "2024-01-01", "2024-01-31",
+                source="mairui", retries=3,
+            )
+    finally:
+        CMairui.do_close()
+
+    assert len(attempts) == 1
+    assert sleeps == []
+
+
+# ---------------------------------------------------------------- --full 防误删
+def _fake_klu(day=2):
+    return types.SimpleNamespace(
+        time=CTime(2024, 1, day, 0, 0, auto=True),
+        open=1.0, high=2.0, low=0.5, close=1.5,
+        trade_info=types.SimpleNamespace(metric={}),
+    )
+
+
+def test_full_mairui_empty_keeps_old_rows(dk, monkeypatch):
+    """--full + mairui 拉不到任何数据时不得先清空：旧历史必须原样保留。"""
+    monkeypatch.setattr(dk, "fetch_with_retry", lambda *a, **kw: [])
+    store = RecordingStore()
+    n = dk.ingest(
+        "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+        full=True, manage_auth=False, source="mairui",
+    )
+    assert n == 0
+    assert store.deleted == []
+    assert store.upserted == 0
+
+
+def test_full_mairui_clears_after_first_successful_chunk(dk, monkeypatch):
+    """--full + mairui：首个成功分块到达后才清空，且随后写入。"""
+    monkeypatch.setattr(dk, "fetch_with_retry", lambda *a, **kw: [_fake_klu()])
+    store = RecordingStore()
+    n = dk.ingest(
+        "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+        full=True, manage_auth=False, source="mairui",
+    )
+    assert n == 1
+    assert store.deleted == [("sz.000001", "K_DAY", "QFQ")]  # 全表清空（无区间参数）
+    assert store.upserted == 1
+
+
+def test_full_baostock_still_clears_upfront(dk, monkeypatch):
+    """BaoStock 的既有 --full 语义保持不变：入口先清空。"""
+    monkeypatch.setattr(dk, "fetch_with_retry", lambda *a, **kw: [])
+    store = RecordingStore()
+    n = dk.ingest(
+        "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+        full=True, manage_auth=False, source="baostock",
+    )
+    assert n == 0
+    assert store.deleted == [("sz.000001", "K_DAY", "QFQ")]
+
+
+# ---------------------------------------------------------------- 指数分钟显式覆盖
+def test_include_index_intraday_override():
+    bao_cfg = {
+        "source": "baostock",
+        "stocks": [{"code": "sh.000001", "kl_types": ["K_DAY", "K_5M"]}],
+    }
+    mai_cfg = {
+        "source": "mairui",
+        "stocks": [{"code": "sh.000001", "kl_types": ["K_DAY", "K_5M"]}],
+    }
+
+    # None（缺省）：按源判定
+    assert [kt.name for _, kt, _ in iter_ingest_jobs(bao_cfg)] == ["K_DAY"]
+    assert [kt.name for _, kt, _ in iter_ingest_jobs(mai_cfg)] == ["K_DAY", "K_5M"]
+
+    # 显式覆盖：与源无关
+    assert [
+        kt.name for _, kt, _ in iter_ingest_jobs(bao_cfg, include_index_intraday=True)
+    ] == ["K_DAY", "K_5M"]
+    assert [
+        kt.name for _, kt, _ in iter_ingest_jobs(mai_cfg, include_index_intraday=False)
+    ] == ["K_DAY"]

@@ -303,7 +303,7 @@ def load_config(path: str) -> dict:
         return json.load(f)
 
 
-def iter_ingest_jobs(cfg: dict, source=None):
+def iter_ingest_jobs(cfg: dict, source=None, include_index_intraday=None):
     """按配置文件展开为 (code, KL_TYPE, AUTYPE) 三元组，供批量灌数/状态遍历。
 
     可选 cfg["code_prefix"]（如 "sz."）：只保留该前缀的股票，用于按市场分跑。
@@ -314,9 +314,17 @@ def iter_ingest_jobs(cfg: dict, source=None):
     指数分钟线按源剔除：BaoStock 对指数不提供分钟级别数据（BaoStockAPI 会抛
     「指数是没有分钟级别数据的」），请求必失败，前置剔除；麦蕊支持指数分钟
     （实测），不剔除。
+
+    ``include_index_intraday`` 可显式覆盖上述判定：``None`` 按数据源默认，
+    ``True`` 保留指数分钟，``False`` 剔除。供调用方（如盘中轮询的
+    ``--source {mairui,akshare}``，akshare 不在 ``SUPPORTED_SOURCES`` 内）
+    表达与灌数脚本不同的数据源能力。
     """
     src = resolve_source(source, cfg.get("source"), default=LEGACY_SOURCE)
-    keep_index_intraday = source_supports_index_intraday(src)
+    if include_index_intraday is None:
+        keep_index_intraday = source_supports_index_intraday(src)
+    else:
+        keep_index_intraday = bool(include_index_intraday)
     defaults = cfg.get("defaults", {})
     default_autype = defaults.get("autype", "QFQ")
     prefix = cfg.get("code_prefix")

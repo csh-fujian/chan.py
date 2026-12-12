@@ -78,7 +78,8 @@ ABORT_AFTER = 10                 # 连续失败任务数达到该值 → 中止�
 # 这类错误重试也不会成功（数据本身不存在），直接失败，不浪费退避时间。
 # 按数据源区分：BaoStock 的「指数无分钟线」语义不适用于麦蕊（麦蕊支持指数分钟）。
 NON_RETRYABLE_MARKERS = ("指数是没有分钟级别数据",)          # BaoStock 专用
-MAIRUI_NON_RETRYABLE_MARKERS = ("麦蕊数据源需要环境变量",)   # 缺证书：重试无意义
+# 缺证书 / MairuiError 的永久错误码（消息里带 retryable=False）：重试无意义
+MAIRUI_NON_RETRYABLE_MARKERS = ("麦蕊数据源需要环境变量", "retryable=False")
 
 
 def non_retryable_markers(source) -> tuple:
@@ -164,8 +165,9 @@ def fetch_baostock(code, k_type, autype, begin, end):
 def fetch_mairui(code, k_type, autype, begin, end):
     """麦蕊（Mairui）拉取 [begin, end] 区间的 K 线，返回 CKLine_Unit 列表。
 
-    麦蕊无会话/登录概念，取数失败由适配器失败开放（返回空列表）；
-    分钟级麦蕊只有不复权数据，适配器内部强制 ``n``，忽略传入的 autype。
+    传输层/接口错误以 ``MairuiError`` 上抛，由 ``fetch_with_retry`` 退避重试；
+    行级坏行仍由适配器逐行跳过。分钟级麦蕊只有不复权数据，适配器内部强制 ``n``，
+    忽略传入的 autype。
     """
     from ChanAnalyse.DataAPI.MairuiAPI import CMairui
 
@@ -240,7 +242,10 @@ def fetch_with_retry(code, k_type, autype, begin, end, *, source=None,
         except Exception as e:
             last_err = e
             msg = str(e)
-            if attempt >= retries or any(m in msg for m in markers):
+            # MairuiError 自带 retryable 标记：永久错误（证书/未开通等）直接失败，
+            # 与标记文本判定并行（不同适配器的异常形状可能不同）。
+            permanent = getattr(e, "retryable", True) is False
+            if attempt >= retries or permanent or any(m in msg for m in markers):
                 break
             wait = min(delay, BACKOFF_MAX_SECONDS)
             log.warning(
@@ -330,6 +335,7 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
 
     三种模式（优先级从高到低）：
     - full=True：全量重刷，先清空该 (code, kl_type, autype) 全部行，再从 begin/EARLIEST 拉到 end/今天；
+      麦蕊（mairui）的清空推迟到首个成功分块之后，避免一次网络故障抹掉历史；
     - 指定 begin 或 end：区间重刷，只处理 [begin/EARLIEST, end/今天]，按子区间删除旧行后重写；
     - 都不指定：增量续拉，水位已覆盖「此刻本应存在的最新 K 线」时直接跳过、不请求接口。
 
@@ -352,11 +358,19 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
 
     stop = end or date.today().strftime("%Y-%m-%d")
     refresh = False   # 区间重刷：拉到的子区间先把旧行删掉再写（镜像数据源）
+    pending_full_clear = False  # --full + mairui：首个成功分块后再清空
 
     if full:
-        deleted = store.delete(code, kt_name, au_name)
-        log.info("--full：清空 %s/%s/%s 已有 %d 行", code, kt_name, au_name, deleted)
         start = begin or EARLIEST
+        if src == "mairui":
+            # 麦蕊在入口先不清库：等首个分块真正拉到有效数据再清空。否则一次网络
+            # 故障（或证书缺失）就会抹掉该键全部历史，且命令表面成功。
+            pending_full_clear = True
+            log.info("--full（mairui）：首个成功分块后再清空 %s/%s/%s，避免失败抹掉历史",
+                     code, kt_name, au_name)
+        else:
+            deleted = store.delete(code, kt_name, au_name)
+            log.info("--full：清空 %s/%s/%s 已有 %d 行", code, kt_name, au_name, deleted)
     elif begin is not None or end is not None:
         # 显式区间重刷：只动 [start, stop]，其余历史不变（与 --full 的全清区分）。
         # start 缺省取库内最早一行（区间只覆盖已有历史），库内为空时才退到 EARLIEST。
@@ -407,11 +421,11 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
                                     source=src, retries=retries)
             if not klus:
                 # 数据源已答复该子区间无数据：区间重刷下同步删掉本地旧行（镜像数据源）。
-                # 麦蕊适配器对取数失败失败开放（返回空），无法与「确实无数据」区分；
-                # 这里不删本地行（失败开放优先），避免一次网络故障抹掉历史。
+                # 麦蕊仍可能因非数组响应等失败开放而返回空，无法与「确实无数据」区分；
+                # 这里不删本地行（失败开放优先），避免一次异常抹掉历史。
                 if refresh and src == "mairui":
                     log.warning(
-                        "[%s] %s-%s 麦蕊返回空结果（可能取数失败开放），"
+                        "[%s] %s-%s 麦蕊返回空结果（可能失败开放），"
                         "保留本地旧行（不删除）", code, c_begin, c_end,
                     )
                 elif refresh:
@@ -429,6 +443,12 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
                 log.warning("[%s] %s", code, w)
             if rejected:
                 log.warning("[%s] 拒绝 %d 行非法数据", code, rejected)
+            if pending_full_clear and not valid.empty:
+                # 首个分块确有有效数据：此时才清空旧历史（删除在拉取成功之后）
+                deleted = store.delete(code, kt_name, au_name)
+                log.info("--full（mairui）：首个成功分块已到达，清空 %s/%s/%s 已有 %d 行",
+                         code, kt_name, au_name, deleted)
+                pending_full_clear = False
             # 删除放在拉取成功之后：拉取失败（异常）不会丢数据，只有数据源已答复的子区间才删
             removed = store.delete(code, kt_name, au_name, c_begin, c_end) if refresh else 0
             if not valid.empty:
@@ -441,6 +461,9 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
     finally:
         if manage_auth:
             api_cls.do_close()
+
+    if pending_full_clear:
+        log.warning("[%s] --full（mairui）未获得任何有效数据，保留库内旧行（未清空）", code)
 
     if check_gaps and cal is not None:
         warn_gaps(store, code, k_type, autype, cal)

@@ -117,16 +117,18 @@ def _ensure_kl_data(code: str, period: str) -> bool:
 
     kl_type = KL_TYPE[kl_type_db]
     # 口径按级别决定（30m → NONE、D → QFQ）：写死 QFQ 会读不到迁移后的分钟数据，
-    # 灌数也必须用同一口径（BaoStock adjustflag=3）。
+    # 灌数也必须用同一口径。
     autype = autype_for(kl_type)
     with KLineStore(db) as store:
         wm = store.max_time_key(code, kl_type.name, autype.name)
         if wm is not None:
             return True  # 已有数据，无需灌数
-    # 无数据 → 全量灌（manage_auth=True 自管 BaoStock 登录）
+    # 无数据 → 全量灌。显式指定 source=mairui：不能依赖 download_kl 的库函数缺省
+    # （LEGACY_SOURCE=baostock），否则同一 (code, kl_type, autype) 键会出现
+    # 「BaoStock 历史 + 麦蕊尾部」的混源写入（复权基准/停牌过滤不同）。
     ingest = _load_ingest()
     with KLineStore(db) as store:
-        ingest(code, kl_type, autype, store=store, manage_auth=True)
+        ingest(code, kl_type, autype, store=store, manage_auth=True, source="mairui")
         wm = store.max_time_key(code, kl_type.name, autype.name)
         return wm is not None
 

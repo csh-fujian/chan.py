@@ -483,7 +483,10 @@ class CMairui(CCommonStockApi):
 
     # ------------------------------------------------------------------ 数据
     def get_kl_data(self):
-        """按时间升序 yield ``CKLine_Unit``；取数失败时失败开放（yield 空）。
+        """按时间升序 yield ``CKLine_Unit``。
+
+        传输层/接口错误（``MairuiError``）上抛给调用方，由灌数侧重试/统计连续失败；
+        行级问题（坏行、停牌、未走完周/月）仍失败开放（跳过该行）。
 
         过滤规则：
 
@@ -513,9 +516,12 @@ class CMairui(CCommonStockApi):
         try:
             rows = client.get(path, params)
         except MairuiError as exc:
-            log.warning("麦蕊取数失败开放：code=%s retryable=%s (%s)",
-                        exc.code, exc.retryable, type(self).__name__)
-            return
+            # 传输层/接口错误必须上抛：灌数侧（download_kl.fetch_with_retry）需要据此
+            # 退避重试并统计连续失败；在此吞掉会让重试与批量中止机制变成死代码。
+            # 行级问题（坏行/停牌/未走完）仍在下方逐行失败开放。
+            log.warning("麦蕊取数失败：code=%s retryable=%s code=%s",
+                        self.code, exc.retryable, exc.code)
+            raise
 
         if not isinstance(rows, list):
             log.warning("麦蕊返回不是数组，失败开放：type=%s", type(rows).__name__)
