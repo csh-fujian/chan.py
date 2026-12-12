@@ -874,3 +874,46 @@ CREATE TABLE IF NOT EXISTS prediction_sync_state (
     kind          VARCHAR PRIMARY KEY,
     backfilled_at TIMESTAMPTZ NOT NULL
 );
+
+-- 2026-12-13 Phase 2 Task 2.5：stock_industry 扩展多类型板块归属（sector_map）。
+-- 旧主键 (code, industry_name) → UNIQUE (code, sector_type, industry_name)，使同一
+-- code 可同时保留 sw1/sw2/gn/csrc/region；旧 akshare 行业行 sector_type 为 NULL，
+-- upsert_industries 只替换这部分行。实际演进由 WebAPI/stock_store._ensure_tables()
+-- 惰性完成，此处为变更记录（幂等可重跑）。
+ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS sector_type VARCHAR;
+ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS sector_code VARCHAR;
+ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS source VARCHAR;
+ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+
+DO $$
+DECLARE
+    pk_name text;
+    uq_exists boolean;
+BEGIN
+    SELECT tc.constraint_name INTO pk_name
+    FROM information_schema.table_constraints tc
+    WHERE tc.table_schema = current_schema()
+      AND tc.table_name = 'stock_industry'
+      AND tc.constraint_type = 'PRIMARY KEY';
+
+    IF pk_name IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE stock_industry DROP CONSTRAINT ' || quote_ident(pk_name);
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.table_constraints tc
+        WHERE tc.table_schema = current_schema()
+          AND tc.table_name = 'stock_industry'
+          AND tc.constraint_type = 'UNIQUE'
+          AND tc.constraint_name = 'uq_stock_industry_code_type_name'
+    ) INTO uq_exists;
+
+    IF NOT uq_exists THEN
+        ALTER TABLE stock_industry
+            ADD CONSTRAINT uq_stock_industry_code_type_name
+            UNIQUE (code, sector_type, industry_name);
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_si_type ON stock_industry (sector_type, sector_code);

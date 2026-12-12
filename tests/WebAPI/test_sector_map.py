@@ -1,0 +1,373 @@
+# -*- coding: utf-8 -*-
+"""sector_map：多类型板块归属写入 ``stock_industry``（Phase 2 Task 2.5）。
+
+覆盖两类关注点：
+
+1. ``stock_store._ensure_tables`` 把 ``stock_industry`` 的主键从
+   ``(code, industry_name)`` 迁到 ``UNIQUE (code, sector_type, industry_name)``，
+   并补齐 ``sector_type/sector_code/source/updated_at`` 四列（幂等）；
+2. 新入口 ``upsert_sector_map`` 按 ``(code, sector_type, industry_name)`` 幂等，
+   与旧入口 ``upsert_industries``（整 code 替换，仅限 ``sector_type IS NULL`` 的旧行）
+   互不干扰；
+3. ``Data/sync_sector_map.py`` 只调 ``/hszg/*``（不碰 ``/hslt/sectors*``），
+   成分股未知代码记 warning 跳过。
+
+PG 用例需要 ``TEST_PG_DSN``，未设置时整条跳过；脚本层用例不触网、不连 PG。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import use_pg
+from WebAPI import stock_store
+
+TEST_PG_DSN = os.environ.get("TEST_PG_DSN")
+pg_only = pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
+
+ROOT = Path(__file__).resolve().parents[2]
+LICENCE = "TEST-LICENCE-FAKE-0000"
+
+
+def _load_script(name: str):
+    """按文件路径加载 Data/ 下的脚本（不在包里，不能直接 import）。"""
+    path = ROOT / "Data" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeMairui:
+    """按路径返回预设响应；记录全部请求路径。"""
+
+    def __init__(self, responses=None):
+        self.responses = responses or {}
+        self.paths = []
+
+    def get(self, path, params=None, *, pro=False):
+        self.paths.append(path)
+        try:
+            return self.responses[path]
+        except KeyError:  # pragma: no cover - 测试自身错误
+            raise AssertionError(f"未预期的麦蕊路径：{path}")
+
+
+# ---------------------------------------------------------------------------
+# PG 辅助
+# ---------------------------------------------------------------------------
+
+
+def _seed_stock(conn, code: str, name: str = "测试股") -> None:
+    """在测试 schema 的 stock 表插入一行（满足 stock_industry 外键）。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO stock (code, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (code, name),
+        )
+
+
+def _industry_columns(conn) -> dict[str, str]:
+    """返回 ``stock_industry`` 的 列名 → is_nullable。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT column_name, is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'stock_industry'
+            """
+        )
+        return {name: nullable for name, nullable in cur.fetchall()}
+
+
+def _industry_constraints(conn, constraint_type: str) -> list[str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT constraint_name
+            FROM information_schema.table_constraints
+            WHERE table_schema = current_schema()
+              AND table_name = 'stock_industry'
+              AND constraint_type = %s
+            """,
+            (constraint_type,),
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
+def _industry_rows(conn, code: str) -> list[tuple]:
+    """返回 (sector_type, industry_name, rank, sector_code)。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT sector_type, industry_name, rank, sector_code
+            FROM stock_industry
+            WHERE code = %s
+            ORDER BY sector_type NULLS FIRST, industry_name
+            """,
+            (code,),
+        )
+        return cur.fetchall()
+
+
+# ---------------------------------------------------------------------------
+# 1. DDL：补列 + 主键迁移幂等
+# ---------------------------------------------------------------------------
+
+
+@pg_only
+def test_ensure_tables_adds_new_columns_idempotently(pg_conn, monkeypatch):
+    use_pg(monkeypatch, stock_store, pg_conn)
+
+    # 连调两次：第二次不得因「列/约束已存在」报错（幂等）
+    stock_store._ensure_tables()
+    stock_store._ensure_tables()
+
+    columns = _industry_columns(pg_conn)
+    for name in ("sector_type", "sector_code", "source", "updated_at"):
+        assert name in columns, f"stock_industry 缺少列 {name}"
+        assert columns[name] == "YES", f"{name} 应为可空（旧行没有此值）"
+
+    # 旧主键 (code, industry_name) 已迁移掉；新唯一约束存在
+    assert _industry_constraints(pg_conn, "PRIMARY KEY") == []
+    assert "uq_stock_industry_code_type_name" in _industry_constraints(
+        pg_conn, "UNIQUE"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2/3. upsert_sector_map：多类型共存 + 幂等
+# ---------------------------------------------------------------------------
+
+
+@pg_only
+def test_upsert_sector_map_keeps_multiple_types_for_same_code(pg_conn, monkeypatch):
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+
+    written = stock_store.upsert_sector_map(
+        [
+            {
+                "code": "sz.000001",
+                "sector_type": "sw1",
+                "industry_name": "A股-申万行业-银行",
+                "sector_code": "sw_yh",
+                "source": "mairui",
+            },
+            {
+                "code": "sz.000001",
+                "sector_type": "gn",
+                "industry_name": "A股-概念板块-贬值受益",
+                "sector_code": "gn_bzsy",
+                "source": "mairui",
+            },
+        ]
+    )
+    assert written == 2
+
+    rows = _industry_rows(pg_conn, "sz.000001")
+    # 关键断言：同一 code 的 sw1 与 gn 两行都在（不再互相删除）
+    assert len(rows) == 2
+    assert {(r[0], r[1]) for r in rows} == {
+        ("sw1", "A股-申万行业-银行"),
+        ("gn", "A股-概念板块-贬值受益"),
+    }
+
+
+@pg_only
+def test_upsert_sector_map_is_idempotent(pg_conn, monkeypatch):
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+
+    def rows(sector_code: str):
+        return [
+            {
+                "code": "sz.000001",
+                "sector_type": "sw1",
+                "industry_name": "A股-申万行业-银行",
+                "sector_code": sector_code,
+                "source": "mairui",
+                "rank": 0,
+                "is_primary": True,
+            },
+            {
+                "code": "sz.000001",
+                "sector_type": "gn",
+                "industry_name": "A股-概念板块-贬值受益",
+                "sector_code": "gn_bzsy",
+                "source": "mairui",
+            },
+        ]
+
+    assert stock_store.upsert_sector_map(rows("sw_old")) == 2
+    # 同一 (code, sector_type, industry_name) 再写：只更新，不新增
+    assert stock_store.upsert_sector_map(rows("sw_new")) == 2
+
+    result = _industry_rows(pg_conn, "sz.000001")
+    assert len(result) == 2
+    sw1 = [r for r in result if r[0] == "sw1"]
+    assert len(sw1) == 1
+    assert sw1[0][3] == "sw_new"
+
+
+# ---------------------------------------------------------------------------
+# 4. 旧入口 upsert_industries：整 code 替换语义不变（只碰 sector_type IS NULL）
+# ---------------------------------------------------------------------------
+
+
+@pg_only
+def test_legacy_upsert_industries_behavior_unchanged(pg_conn, monkeypatch):
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+
+    # 先有一条新语义的板块行
+    stock_store.upsert_sector_map(
+        [
+            {
+                "code": "sz.000001",
+                "sector_type": "sw1",
+                "industry_name": "A股-申万行业-银行",
+                "sector_code": "sw_yh",
+                "source": "mairui",
+            }
+        ]
+    )
+
+    # 旧路径仍表现为「整体替换」：A → B
+    stock_store.upsert_industries("sz.000001", [{"name": "行业A", "rank": 1}])
+    stock_store.upsert_industries("sz.000001", [{"name": "行业B", "rank": 2}])
+
+    rows = _industry_rows(pg_conn, "sz.000001")
+    legacy = [(r[1], r[2]) for r in rows if r[0] is None]
+    assert legacy == [("行业B", 2)], "旧路径应整 code 替换自己的行"
+    # 新语义行不受旧路径删除影响
+    assert any(r[0] == "sw1" and r[1] == "A股-申万行业-银行" for r in rows)
+
+
+# ---------------------------------------------------------------------------
+# 5. 成分股未知代码：warning 跳过，不中断、不写库
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_code_is_skipped_with_warning(caplog):
+    mod = _load_script("sync_sector_map")
+    leaf = {"code": "gn_test", "name": "A股-概念板块-测试概念", "isleaf": 1}
+    client = FakeMairui(
+        {
+            f"/hszg/gg/gn_test/{LICENCE}": [
+                {"dm": "000001", "mc": "平安银行", "jys": "sz"},
+                {"dm": "999999", "mc": "库外股", "jys": "sz"},
+            ]
+        }
+    )
+    written: list[dict] = []
+
+    caplog.set_level(logging.WARNING, logger="sync_sector_map")
+    stats = mod.collect_constituents(
+        client,
+        LICENCE,
+        [leaf],
+        known_codes={"sz.000001"},
+        writer=lambda batch: written.extend(batch) or len(batch),
+    )
+
+    assert stats["skipped_unknown"] == 1
+    assert [row["code"] for row in written] == ["sz.000001"]
+    assert written[0]["sector_type"] == "gn"
+    assert any("sz.999999" in rec.getMessage() for rec in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# 6. 只走 /hszg/*：不调已被实测否定的 /hslt/sectors*
+# ---------------------------------------------------------------------------
+
+
+def test_sectors_endpoint_uses_primary_market_name():
+    mod = _load_script("sync_sector_map")
+    client = FakeMairui(
+        {
+            f"/hszg/list/{LICENCE}": [
+                {
+                    "name": "A股-申万行业-银行",
+                    "code": "sw_yh",
+                    "level": 2,
+                    "pcode": "swhy",
+                    "isleaf": 1,
+                },
+                {
+                    "name": "A股-概念板块-测试概念",
+                    "code": "gn_test",
+                    "level": 2,
+                    "pcode": "gainianbankuai",
+                    "isleaf": 1,
+                },
+            ],
+            f"/hszg/gg/sw_yh/{LICENCE}": [
+                {"dm": "000001", "mc": "平安银行", "jys": "sz"}
+            ],
+            f"/hszg/zg/000001/{LICENCE}": [
+                {"code": "sw_yh", "name": "A股-申万行业-银行"},
+                {"code": "gn_test", "name": "A股-概念板块-测试概念"},
+            ],
+        }
+    )
+
+    mod.run_tree(client, LICENCE)  # 树：/hszg/list/
+    mod.collect_constituents(
+        client,
+        LICENCE,
+        mod.leaves_of(mod.fetch_tree(client, LICENCE)),
+        writer=lambda batch: len(batch),
+    )
+    mod.collect_reverse(
+        client,
+        LICENCE,
+        ["sz.000001"],
+        writer=lambda batch: len(batch),
+    )
+
+    assert client.paths, "应至少发出一次请求"
+    # 全部只走 /hszg/*；被放弃的 /hslt/sectorslist、/hslt/primarylist、
+    # /hslt/sectors/{一级市场板块名称} 一律不出现。
+    assert all(path.startswith("/hszg/") for path in client.paths)
+    assert not any("sectors" in path for path in client.paths)
+    assert not any("primarylist" in path for path in client.paths)
+
+
+def test_legacy_upsert_dedupes_duplicate_names(pg_conn, monkeypatch):
+    """旧路径同一次输入含重名行业时只落一行。
+
+    主键迁移为 UNIQUE(code, sector_type, industry_name) 后，旧行 sector_type 为
+    NULL，而 PostgreSQL 的 UNIQUE 认为 NULL 互不相等 → ON CONFLICT 不再生效。
+    若不显式去重，旧路径会从「去重」退化为「重复插入」。
+    """
+    from WebAPI import stock_store
+
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+
+    stock_store.upsert_industries(
+        "sz.000001",
+        [
+            {"name": "银行", "rank": 1, "is_primary": True},
+            {"name": "银行", "rank": 2, "is_primary": False},
+        ],
+    )
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM stock_industry "
+            "WHERE code='sz.000001' AND industry_name='银行'"
+        )
+        assert cur.fetchone()[0] == 1
