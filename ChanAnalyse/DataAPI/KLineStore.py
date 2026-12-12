@@ -12,6 +12,8 @@ Data/download_kl.py）与回读（回读见 DataAPI/DuckDBAPI.py 的 CDuckDB 适
 - kl_type / autype 存枚举的 `.name` 字符串（如 "K_DAY" / "QFQ"），由读适配器还原为枚举。
 - time_key 存规范化的「无时区北京时间」字符串 "YYYY-MM-DD HH:MM:SS"（而非 TIMESTAMP），
   以便日线（时分秒均为 0）与分钟线都能无损往返，且不受 DuckDB TIMESTAMP 隐式时区影响。
+- source 记录该行数据的来源（如 "mairui" / "baostock"）；不提供时为 NULL（不写占位值），
+  存量库在没有该列时由惰性 DDL 补列（见 _LAZY_DDL）。
 """
 
 import logging
@@ -45,6 +47,7 @@ _COLUMNS = [
     "volume",
     "turnover",
     "turnover_rate",
+    "source",
 ]
 
 _TABLE_SCHEMA = """
@@ -60,9 +63,15 @@ CREATE TABLE IF NOT EXISTS kline (
   volume        DOUBLE,
   turnover      DOUBLE,
   turnover_rate DOUBLE,
+  source        VARCHAR,
   PRIMARY KEY (code, kl_type, autype, time_key)
 )
 """
+
+# 惰性迁移：source 列是后加的，存量库的表已存在，CREATE TABLE IF NOT EXISTS 不会
+# 改动其结构。因此建表后再执行一次 ADD COLUMN IF NOT EXISTS（幂等），兼容存量库。
+# 注意：只能在读写连接上执行；只读打开不会迁移，需先有一次写打开。
+_LAZY_DDL = "ALTER TABLE kline ADD COLUMN IF NOT EXISTS source VARCHAR"
 
 
 def ctime_to_str(ct) -> str:
@@ -163,12 +172,14 @@ class KLineStore:
             self._conn = self._connect(db_path, read_only)
             if not read_only:
                 self._conn.execute(_TABLE_SCHEMA)
+                self._conn.execute(_LAZY_DDL)
         else:
             self._conn = None
             if not read_only:
                 # 文件库只在写模式下建表；读模式首次查询时自然校验表存在
                 with self._open() as conn:
                     conn.execute(_TABLE_SCHEMA)
+                    conn.execute(_LAZY_DDL)
 
     # ------------------------------------------------------------------
     # 连接管理：短连接 + 锁冲突自旋
@@ -227,7 +238,8 @@ class KLineStore:
         """幂等写入：按主键 (code, kl_type, autype, time_key) 去重，后写覆盖前写。
 
         返回实际写入行数（INSERT OR REPLACE 对重复键亦计为一行）。
-        入参 DataFrame 需包含 _COLUMNS 中的列；缺失列以 NULL 填充。
+        入参 DataFrame 需包含 _COLUMNS 中的列；缺失列以 NULL 填充
+        （``source`` 为可选列，缺失即 NULL，不写默认占位值）。
         """
         if df is None or len(df) == 0:
             return 0

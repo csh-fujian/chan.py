@@ -2,7 +2,8 @@
 
 全部用例只写 ``tmp_path`` 下的临时库文件：不触网、不连 PG、不碰默认库
 ``Data/kl_store.duckdb``。覆盖写入-读回往返、同主键幂等覆盖、begin/end
-闭区间与空 code 水位（缺失为 ``None``，不是 0）。
+闭区间与空 code 水位（缺失为 ``None``，不是 0），以及 ``source`` 列
+（缺省为 NULL、提供时落库可读、旧 schema 库惰性补列）。
 """
 
 from __future__ import annotations
@@ -30,6 +31,27 @@ _COLUMNS = [
     "turnover",
     "turnover_rate",
 ]
+
+# query() 返回的完整列序：数据列 + 末尾的 source 来源列。
+_EXPECTED_COLUMNS = [*_COLUMNS, "source"]
+
+# 加入 source 之前的旧表结构：用于验证存量库的惰性迁移（ADD COLUMN IF NOT EXISTS）。
+_LEGACY_SCHEMA = """
+CREATE TABLE kline (
+  code          VARCHAR,
+  kl_type       VARCHAR,
+  autype        VARCHAR,
+  time_key      VARCHAR,
+  open          DOUBLE,
+  high          DOUBLE,
+  low           DOUBLE,
+  close         DOUBLE,
+  volume        DOUBLE,
+  turnover      DOUBLE,
+  turnover_rate DOUBLE,
+  PRIMARY KEY (code, kl_type, autype, time_key)
+)
+"""
 
 
 def _bar(time_key: str, close: float) -> dict:
@@ -72,16 +94,18 @@ def test_upsert_then_query_roundtrip(tmp_db_path):
     with KLineStore(tmp_db_path, read_only=True) as store:
         got = store.query(CODE, KL_TYPE, AUTYPE)
 
-    assert list(got.columns) == _COLUMNS
+    assert list(got.columns) == _EXPECTED_COLUMNS
     assert len(got) == 3
     assert list(got["time_key"]) == [
         "2024-01-02 00:00:00",
         "2024-01-03 00:00:00",
         "2024-01-04 00:00:00",
     ]
+    # 未提供 source：整列为 NULL。
+    assert got["source"].isna().all()
     expected = written.sort_values("time_key").reset_index(drop=True)
     pd.testing.assert_frame_equal(
-        got.reset_index(drop=True), expected, check_dtype=False
+        got[_COLUMNS].reset_index(drop=True), expected, check_dtype=False
     )
 
 
@@ -122,3 +146,67 @@ def test_max_time_key_returns_none_for_empty_code(tmp_db_path):
         store.upsert(_frame([_bar("2024-01-02 00:00:00", 11.0)]))
 
         assert store.max_time_key("sz.999999", "K_DAY", "QFQ") is None
+
+
+def test_source_column_defaults_to_null_when_absent(tmp_db_path):
+    """写入时不带 source：落库为 NULL，而非空串或占位串（缺失就是 None）。"""
+    with KLineStore(tmp_db_path) as store:
+        store.upsert(_frame([_bar("2024-01-02 00:00:00", 11.0)]))
+        got = store.query(CODE, KL_TYPE, AUTYPE)
+
+    assert "source" in got.columns
+    assert got["source"].isna().all()
+    # 确认不是 "" / "unknown" 之类的默认值。
+    assert got["source"].tolist() == [None]
+
+
+def test_source_column_persists_when_provided(tmp_db_path):
+    """提供 source 时逐行落库可读；同表内多来源与缺省 NULL 可共存。"""
+    rows = [
+        {**_bar("2024-01-02 00:00:00", 11.0), "source": "mairui"},
+        {**_bar("2024-01-03 00:00:00", 11.1), "source": "baostock"},
+        {**_bar("2024-01-04 00:00:00", 11.2), "source": None},
+    ]
+    frame = pd.DataFrame(rows).reindex(columns=_EXPECTED_COLUMNS)
+
+    with KLineStore(tmp_db_path) as store:
+        store.upsert(frame)
+
+    # 换只读实例重开，验证 source 确实落盘。
+    with KLineStore(tmp_db_path, read_only=True) as store:
+        got = store.query(CODE, KL_TYPE, AUTYPE)
+
+    assert got["source"].tolist()[:2] == ["mairui", "baostock"]
+    assert pd.isna(got["source"].iloc[2])
+
+
+def test_existing_db_gets_column_via_lazy_ddl(tmp_db_path):
+    """旧 schema（无 source）建库后，KLineStore 打开即惰性补列，旧数据仍可读。"""
+    import duckdb
+
+    # 1) 用不含 source 的旧表结构造库并插入一行旧数据。
+    conn = duckdb.connect(tmp_db_path)
+    try:
+        conn.execute(_LEGACY_SCHEMA)
+        conn.execute(
+            "INSERT INTO kline VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                CODE, KL_TYPE, AUTYPE, "2024-01-02 00:00:00",
+                10.9, 11.2, 10.7, 11.0, 1000.0, 10000.0, 0.5,
+            ],
+        )
+    finally:
+        conn.close()
+
+    # 2) 默认（读写）打开：__init__ 的惰性 DDL 应把 source 列补上。
+    with KLineStore(tmp_db_path) as store:
+        # PRAGMA table_info 的列：cid, name, type, notnull, ...
+        cols = [row[1] for row in store.execute("PRAGMA table_info('kline')")]
+        got = store.query(CODE, KL_TYPE, AUTYPE)
+
+    assert "source" in cols
+    assert list(got.columns) == _EXPECTED_COLUMNS
+    assert list(got["time_key"]) == ["2024-01-02 00:00:00"]
+    assert got["close"].iloc[0] == 11.0
+    # 旧行没有来源信息 → NULL。
+    assert got["source"].isna().all()
