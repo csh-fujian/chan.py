@@ -1,0 +1,313 @@
+# -*- coding: utf-8 -*-
+"""``Data/snapshot_money_flow.py`` 单元测试。
+
+全部用例不触网：用 ``FakeClient`` 模拟 ``MairuiClient.get``，只验证
+路径/参数、字段口径与合并逻辑；写库用例只写 ``tmp_path`` 下的临时库。
+
+覆盖计划 Task 2.4 Step 1 的 7 个用例（另加 1 个 DuckStore 写入用例）。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from ChanAnalyse.DataAPI.DuckStore import DuckStore
+from ChanAnalyse.DataAPI.mairui_client import MairuiError
+from Data.snapshot_money_flow import (
+    backfill_from_transaction,
+    collect_daily_cross_section,
+    write_rows,
+)
+
+#: FakeClient 自带证书，避免用例依赖进程环境变量。
+LIC = "TESTLIC"
+
+MAIN_NET_PATH = f"/higg/zljlr/{LIC}"
+MAIN_RATE_PATH = f"/higg/zljlrl/{LIC}"
+RETAIL_NET_PATH = f"/higg/shzlr/{LIC}"
+RETAIL_RATE_PATH = f"/higg/shjlrl/{LIC}"
+STREAK_PATH = f"/hizj/lxlr/{LIC}"
+
+TRANSACTION_PATH = f"/hsstock/history/transaction/000001.SZ/{LIC}"
+
+
+class FakeClient:
+    """最小 ``MairuiClient`` 替身：记录调用并按路径返回数据。"""
+
+    def __init__(self, handler, licence: str = LIC):
+        self._licence = licence
+        self._handler = handler
+        self.calls: list[tuple[str, dict]] = []
+
+    def get(self, path, params=None, pro=False):
+        self.calls.append((path, dict(params or {})))
+        result = self._handler(path, params)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def _ranking_handler(by_path: dict):
+    """按路径返回排名数据；未声明的路径返回空列表。"""
+
+    def handler(path, params):
+        return by_path.get(path, [])
+
+    return handler
+
+
+def test_daily_cross_section_uses_ranking_endpoints():
+    """4 个排名接口各 1 次 + lxlr 1 次，按归一代码合并成截面行。"""
+    client = FakeClient(
+        _ranking_handler(
+            {
+                MAIN_NET_PATH: [
+                    {
+                        "t": "2026-12-1116:12:02",
+                        "dm": "688825",
+                        "zljlr": 698120448.0,
+                        "zljlrl": 3.45,
+                        # 以下三列实测恒为 0，不得落库。
+                        "hsl": 0.0,
+                        "cje": 0.0,
+                        "lczj": 0.0,
+                    }
+                ],
+                MAIN_RATE_PATH: [
+                    {"dm": "688825", "zljlrl": 3.45},
+                    {"dm": "000001", "zljlrl": 2.5},
+                ],
+                RETAIL_NET_PATH: [{"dm": "688825", "shjlr": -1000.0}],
+                RETAIL_RATE_PATH: [{"dm": "688825", "shjlrl": -1.25}],
+                STREAK_PATH: [{"dm": "688825", "ts": 242}],
+            }
+        )
+    )
+
+    rows = collect_daily_cross_section(client, "2026-12-11")
+
+    assert [path for path, _ in client.calls] == [
+        MAIN_NET_PATH,
+        MAIN_RATE_PATH,
+        RETAIL_NET_PATH,
+        RETAIL_RATE_PATH,
+        STREAK_PATH,
+    ]
+    by_code = {row["code"]: row for row in rows}
+    assert set(by_code) == {"sh.688825", "sz.000001"}
+
+    row = by_code["sh.688825"]
+    assert row["trade_date"] == "2026-12-11"
+    assert row["main_net_inflow"] == pytest.approx(698120448.0)
+    assert row["main_net_inflow_rate"] == pytest.approx(3.45)
+    assert row["retail_net_inflow"] == pytest.approx(-1000.0)
+    assert row["retail_net_inflow_rate"] == pytest.approx(-1.25)
+    assert row["main_streak_days"] == 242
+    assert row["source"] == "higg_ranking"
+    assert row["raw_main_buy"] is None
+    assert row["raw_main_sell"] is None
+    # hsl / cje / lczj 恒为 0，不得出现在落库行里。
+    assert not {"hsl", "cje", "lczj"} & set(row)
+
+
+def test_streak_computed_from_series_when_lxlr_unavailable(caplog):
+    """lxlr 失败时截面照常返回，``main_streak_days`` 留 None 并告警。"""
+
+    def handler(path, params):
+        if path == STREAK_PATH:
+            return MairuiError("503", code=503, retryable=True)
+        return [{"t": "2026-12-1116:12:02", "dm": "688825", "zljlr": 1.0}]
+
+    client = FakeClient(handler)
+    with caplog.at_level("WARNING"):
+        rows = collect_daily_cross_section(client, "2026-12-11")
+
+    assert len(rows) == 1
+    assert rows[0]["main_net_inflow"] == pytest.approx(1.0)
+    assert rows[0]["main_streak_days"] is None
+    assert any("lxlr" in record.message for record in caplog.records)
+
+
+def test_backfill_requires_both_st_and_et():
+    """只给 st 不发请求；422 视为不可回补，只请求一次、不重试。"""
+    client = FakeClient(lambda path, params: [])
+    assert backfill_from_transaction(client, ["sz.000001"], "2026-01-01", None) == []
+    assert client.calls == []
+
+    def raise_422(path, params):
+        return MairuiError("422 参数不完整", code=422, retryable=False)
+
+    client_422 = FakeClient(raise_422)
+    rows = backfill_from_transaction(
+        client_422, ["sz.000001"], "2026-01-01", "2026-01-10"
+    )
+    assert rows == []
+    assert len(client_422.calls) == 1
+
+
+def test_backfill_chunks_by_365_days():
+    """单次区间不超过 365 自然日，st/et 成对下发。"""
+    client = FakeClient(lambda path, params: [])
+    backfill_from_transaction(client, ["sz.000001"], "2024-01-01", "2025-06-30")
+
+    assert client.calls == [
+        (TRANSACTION_PATH, {"st": "20240101", "et": "20241230"}),
+        (TRANSACTION_PATH, {"st": "20241231", "et": "20250630"}),
+    ]
+    for _, params in client.calls:
+        start = datetime.strptime(params["st"], "%Y%m%d").date()
+        end = datetime.strptime(params["et"], "%Y%m%d").date()
+        assert (end - start).days + 1 <= 365
+
+
+def test_backfill_skips_missing_days():
+    """区间内缺失的交易日不补行；无法解析的 ``t`` 直接跳过。"""
+
+    def handler(path, params):
+        return [
+            {
+                "t": "2026-12-10",
+                "zmbddcje": 10.0,
+                "zmbtdcje": 0.0,
+                "zmsddcje": 4.0,
+                "zmstdcje": 0.0,
+            },
+            {"t": "not-a-date", "zmbddcje": 999.0},
+            {
+                "t": "2026-12-12",
+                "zmbddcje": 20.0,
+                "zmbtdcje": 0.0,
+                "zmsddcje": 5.0,
+                "zmstdcje": 0.0,
+            },
+        ]
+
+    client = FakeClient(handler)
+    rows = backfill_from_transaction(
+        client, ["sz.000001"], "2026-12-10", "2026-12-12"
+    )
+
+    assert [row["trade_date"] for row in rows] == ["2026-12-10", "2026-12-12"]
+    assert [row["main_net_inflow"] for row in rows] == [
+        pytest.approx(6.0),
+        pytest.approx(15.0),
+    ]
+
+
+def test_main_net_formula_matches_manual_calc():
+    """主力净额 = 主动大单+特大单买入 − 主动大单+特大单卖出（手算一致）。
+
+    实测 ``jlrddcjzl`` / ``jlrcddcjzl`` 恒为 0（phase2_probe 23 个交易日全 0），
+    因此实现回退到主动买卖差；``bdmb*``/``bdms*`` 是同一笔成交的另一侧，
+    不参与主力净额计算。
+    """
+    row = {
+        "t": "2026-12-11",
+        "zmbtdcje": 1000.0,
+        "zmbddcje": 500.0,
+        "zmstdcje": 200.0,
+        "zmsddcje": 100.0,
+        "zmbzdcje": 300.0,
+        "zmbxdcje": 50.0,
+        "zmszdcje": 80.0,
+        "zmsxdcje": 20.0,
+        # 官方净额字段实测恒为 0，回退到自算。
+        "jlrddcjzl": 0.0,
+        "jlrcddcjzl": 0.0,
+        # 被动侧与主动侧互为同一笔成交，若混入会让买卖差恒为 0。
+        "bdmbddcjzl": 999.0,
+        "bdmbtdcjzl": 999.0,
+        "bdmsddcjzl": 888.0,
+        "bdmstdcjzl": 888.0,
+    }
+    client = FakeClient(lambda path, params: [row])
+
+    rows = backfill_from_transaction(
+        client, ["sz.000001"], "2026-12-11", "2026-12-11"
+    )
+    assert len(rows) == 1
+    result = rows[0]
+    # 手算：1000 + 500 − 200 − 100 = 1200。
+    assert result["main_net_inflow"] == pytest.approx(1200.0)
+    assert result["raw_main_buy"] == pytest.approx(1500.0)
+    assert result["raw_main_sell"] == pytest.approx(300.0)
+    # 手算散户净额：(300 + 50) − (80 + 20) = 250。
+    assert result["retail_net_inflow"] == pytest.approx(250.0)
+    assert result["main_net_inflow_rate"] is None
+    assert result["retail_net_inflow_rate"] is None
+    assert result["main_streak_days"] == 1
+    assert result["source"] == "transaction"
+
+
+def test_missing_fields_are_none():
+    """数值字段缺失一律 None（不能伪装成 0）。"""
+
+    def daily_handler(path, params):
+        if path == STREAK_PATH:
+            return MairuiError("404", code=404, retryable=False)
+        return [{"dm": "688825"}]
+
+    daily_rows = collect_daily_cross_section(
+        FakeClient(daily_handler), "2026-12-11"
+    )
+    assert len(daily_rows) == 1
+    for column in (
+        "main_net_inflow",
+        "main_net_inflow_rate",
+        "retail_net_inflow",
+        "retail_net_inflow_rate",
+        "main_streak_days",
+        "raw_main_buy",
+        "raw_main_sell",
+    ):
+        assert daily_rows[0][column] is None
+
+    hist_rows = backfill_from_transaction(
+        FakeClient(lambda path, params: [{"t": "2026-12-11"}]),
+        ["sz.000001"],
+        "2026-12-11",
+        "2026-12-11",
+    )
+    assert len(hist_rows) == 1
+    for column in (
+        "main_net_inflow",
+        "main_net_inflow_rate",
+        "retail_net_inflow",
+        "retail_net_inflow_rate",
+        "main_streak_days",
+        "raw_main_buy",
+        "raw_main_sell",
+    ):
+        assert hist_rows[0][column] is None
+
+
+def test_write_rows_upserts_money_flow_daily(tmp_db_path):
+    """落库走 DuckStore.upsert，主键 (trade_date, code) 可回读。"""
+    rows = [
+        {
+            "trade_date": "2026-12-11",
+            "code": "sz.000001",
+            "main_net_inflow": 1200.0,
+            "main_net_inflow_rate": None,
+            "retail_net_inflow": 250.0,
+            "retail_net_inflow_rate": None,
+            "main_streak_days": 1,
+            "raw_main_buy": 1500.0,
+            "raw_main_sell": 300.0,
+            "source": "transaction",
+            "collected_at": "2026-12-11T16:30:00",
+        }
+    ]
+
+    assert write_rows(tmp_db_path, rows) == 1
+
+    stored = DuckStore(tmp_db_path, read_only=True).query("money_flow_daily")
+    assert len(stored) == 1
+    assert stored.loc[0, "code"] == "sz.000001"
+    assert stored.loc[0, "main_net_inflow"] == pytest.approx(1200.0)
+
+    # 同一主键再写一次是覆盖而非追加。
+    assert write_rows(tmp_db_path, rows) == 1
+    assert len(DuckStore(tmp_db_path, read_only=True).query("money_flow_daily")) == 1
