@@ -179,12 +179,13 @@ def test_closed_bar_filter_still_applies(mairui_client):
     with KLineStore(":memory:") as store:
         wm = ip.poll_once(
             ip.CMairuiToday, "sz.000001", KL_TYPE.K_5M, AUTYPE.QFQ,
-            store, "2026-12-11 09:37:00",
+            store, "2026-12-11 09:37:00", source="mairui",
         )
         df = store.query("sz.000001", "K_5M", "QFQ")
 
     assert wm == "2026-12-11 09:35:00"
     assert list(df["time_key"]) == ["2026-12-11 09:30:00", "2026-12-11 09:35:00"]
+    assert df["source"].tolist() == ["mairui", "mairui"]  # 分钟行也带来源标记
 
 
 # ---------------------------------------------------------------- 失败开放 / 参数校验
@@ -240,8 +241,8 @@ def test_main_passes_selected_source_to_run_once(tmp_path, monkeypatch):
     monkeypatch.setattr(ip, "resolve_minute_source", lambda source: DummySource)
     monkeypatch.setattr(
         ip, "run_once",
-        lambda cfg, store, minute_cls, cursor, rec, now: captured.update(
-            minute_cls=minute_cls
+        lambda cfg, store, minute_cls, cursor, rec, now, **kw: captured.update(
+            minute_cls=minute_cls, **kw
         ),
     )
 
@@ -255,6 +256,7 @@ def test_main_passes_selected_source_to_run_once(tmp_path, monkeypatch):
 
     assert rc == 0
     assert captured["minute_cls"] is DummySource
+    assert captured["source"] == "mairui"  # 落库来源标记与 --source 一致
     assert DummySource.init_calls == 1  # 启动期 do_init 被调用
 
 

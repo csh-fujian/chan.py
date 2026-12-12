@@ -164,8 +164,12 @@ class CMairuiToday:
 # ---------------------------------------------------------------------------
 # 拉取与落库
 # ---------------------------------------------------------------------------
-def poll_once(minute_cls, code, k_type, autype, store: KLineStore, now: str, begin=None):
-    """拉取一次分钟线、过滤未收盘 bar、校验、upsert，返回新水位（无新数据返回 None）。"""
+def poll_once(minute_cls, code, k_type, autype, store: KLineStore, now: str, begin=None,
+              source=None):
+    """拉取一次分钟线、过滤未收盘 bar、校验、upsert，返回新水位（无新数据返回 None）。
+
+    ``source`` 写入 kline.source（mairui/akshare），与日线灌数保持同一口径。
+    """
     if begin is None:
         wm = store.max_time_key(code, k_type.name, autype.name)
         begin = wm or "2000-01-01 09:30:00"
@@ -175,7 +179,7 @@ def poll_once(minute_cls, code, k_type, autype, store: KLineStore, now: str, beg
     if not klus:
         return None
 
-    df = pd.DataFrame([klu_to_row(k, code, k_type, autype) for k in klus])
+    df = pd.DataFrame([klu_to_row(k, code, k_type, autype, source=source) for k in klus])
     closed = filter_closed_bars(df, now)
     if closed.empty:
         return None
@@ -270,7 +274,8 @@ def exclude_st_codes_from_cfg(cfg: dict, pg_dsn: str) -> list[str]:
     return st_codes
 
 
-def run_once(cfg, store, minute_cls, cursor, recompute_fn, now, backoff=None, begin=None):
+def run_once(cfg, store, minute_cls, cursor, recompute_fn, now, backoff=None, begin=None,
+             source=None):
     """一轮拉取：对每只股票拉取已收盘 bar、落库、推进重算游标。
 
     单股失败不影响其余（隔离），并按指数退避延后重试。
@@ -284,7 +289,7 @@ def run_once(cfg, store, minute_cls, cursor, recompute_fn, now, backoff=None, be
             continue  # 仍在退避窗口内，本轮跳过
 
         try:
-            wm = poll_once(minute_cls, code, kt, au, store, now, begin=begin)
+            wm = poll_once(minute_cls, code, kt, au, store, now, begin=begin, source=source)
             if wm is not None:
                 last = cursor.get(code, kt.name, au.name)
                 if last is None or wm > last:
@@ -335,7 +340,7 @@ def resolve_minute_source(source: str):
     raise ValueError(f"未知分钟数据源：{source!r}")
 
 
-def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *,
+def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *, source=None,
              poll_interval=None, sessions=None, max_iterations=None, sleep_fn=time.sleep):
     """盘中轮询主循环：交易时段内反复 run_once，间隔 poll_interval 秒。"""
     poll_interval = poll_interval or cfg.get("poll_interval_seconds", 60)
@@ -346,7 +351,8 @@ def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *,
         now_dt = datetime.now()
         now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         if is_in_session(now_dt, sessions):
-            backoff = run_once(cfg, store, minute_cls, cursor, recompute_fn, now, backoff=backoff)
+            backoff = run_once(cfg, store, minute_cls, cursor, recompute_fn, now,
+                               backoff=backoff, source=source)
         else:
             log.debug("非交易时段，跳过本轮")
         i += 1
@@ -402,9 +408,11 @@ def main(argv=None):
     with KLineStore(db_path) as store:
         if args.once:
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            run_once(cfg, store, minute_cls, cursor, recompute_fn, now)
+            run_once(cfg, store, minute_cls, cursor, recompute_fn, now,
+                     source=args.source)
         else:
             run_loop(cfg, store, minute_cls, cursor, recompute_fn,
+                     source=args.source,
                      poll_interval=cfg.get("poll_interval_seconds", 60))
     return 0
 

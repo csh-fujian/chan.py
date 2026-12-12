@@ -52,8 +52,14 @@ _PERIOD_MAP = {
 }
 
 #: 项目复权类型 → 麦蕊除权方式参数。
+#:
+#: 麦蕊前复权有两种口径：``f`` 为**价差（减法）**前复权（高分红老股早期会算出
+#: 负价，且与 BaoStock 的等比前复权差异可达 -100%+），``fr`` 为**等比**前复权。
+#: 项目 ``AUTYPE.QFQ`` 与 BaoStock ``adjustflag=2`` 都是等比口径，必须用 ``fr``
+#: （实测 5 只 × 2010/2015/2020/2024 与 BaoStock 差异 <0.5%，且无 ≤0 价格）。
+#: ``b``/``br`` 的 HFQ 口径尚未做等价性验证，本任务不对 HFQ 做变更。
 _DIVIDEND_MAP = {
-    AUTYPE.QFQ: "f",
+    AUTYPE.QFQ: "fr",
     AUTYPE.HFQ: "b",
     AUTYPE.NONE: "n",
 }

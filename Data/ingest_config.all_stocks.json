@@ -17,214 +17,817 @@
   ],
   "stocks": [
     {
+      "code": "sh.600000",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600004",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600006",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600007",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600008",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600009",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600010",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600011",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600012",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600015",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600016",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600017",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600018",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600019",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600020",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600021",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600022",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600023",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600025",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600026",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600027",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600028",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600029",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600030",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600031",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600032",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600033",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600035",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600036",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600037",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600038",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600039",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600048",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600050",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600051",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600052",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600054",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600055",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600056",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600057",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600153",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600237",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600333",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600433",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600528",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600612",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600698",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600778",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600860",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.600967",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.601099",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.601360",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.601789",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603002",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603078",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603161",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603231",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603321",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603416",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603601",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603707",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603860",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.603977",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.605166",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.605599",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688001",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688029",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688062",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688093",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688120",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688153",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688182",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688212",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688239",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688276",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688305",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688331",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688363",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688391",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688439",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688501",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688531",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688568",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688597",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688627",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688667",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688699",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688755",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.688798",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sh.689009",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
       "code": "sz.000001",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000002",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000006",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000007",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000008",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000009",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000011",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000012",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000014",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000017",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000019",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000020",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000021",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000025",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000026",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000027",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000028",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000029",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000030",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000031",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000032",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000034",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000035",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000036",
       "kl_types": [
         "K_DAY"
       ],
@@ -242,421 +845,7 @@
       ]
     },
     {
-      "code": "sz.000039",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000042",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000045",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000048",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000049",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000050",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000055",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000058",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000059",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000060",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000061",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000062",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000063",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000065",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000066",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000068",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000069",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000070",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000088",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000089",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000090",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000096",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000099",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
       "code": "sz.000100",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000151",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000153",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000155",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000156",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000157",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000158",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000159",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000166",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000301",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000333",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000338",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000400",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000401",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000402",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000403",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000404",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000407",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000408",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000409",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000410",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000411",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000415",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000417",
       "kl_types": [
         "K_DAY"
       ],
@@ -674,421 +863,7 @@
       ]
     },
     {
-      "code": "sz.000420",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000421",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000422",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000423",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000425",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000426",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000428",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000429",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000430",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000498",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000501",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000503",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000504",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000505",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000506",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000507",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000509",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000510",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000513",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000514",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000516",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000517",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000518",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
       "code": "sz.000519",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000520",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000521",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000523",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000524",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000525",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000526",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000528",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000529",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000530",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000531",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000532",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000533",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000534",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000536",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000537",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000538",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000539",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000541",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000543",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000544",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000545",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000546",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000547",
       "kl_types": [
         "K_DAY"
       ],
@@ -1106,421 +881,7 @@
       ]
     },
     {
-      "code": "sz.000550",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000551",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000552",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000553",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000554",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000555",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000557",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000558",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000559",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000560",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000561",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000563",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000564",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000565",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000566",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000567",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000568",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000570",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000571",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000572",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000573",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000576",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000581",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
       "code": "sz.000582",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000586",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000589",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000590",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000591",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000592",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000593",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000595",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000596",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000597",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000598",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000599",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000600",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000601",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000603",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000605",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000607",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000608",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000612",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000617",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000619",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000620",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000623",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000625",
       "kl_types": [
         "K_DAY"
       ],
@@ -1538,213 +899,6 @@
       ]
     },
     {
-      "code": "sz.000628",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000629",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000630",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000631",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000633",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000635",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000636",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000637",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000650",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000651",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000652",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000655",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000656",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000657",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000659",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000661",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000663",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000665",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000668",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000670",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000672",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000676",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
-      "code": "sz.000678",
-      "kl_types": [
-        "K_DAY"
-      ],
-      "autypes": [
-        "QFQ"
-      ]
-    },
-    {
       "code": "sz.000679",
       "kl_types": [
         "K_DAY"
@@ -1754,7 +908,7 @@
       ]
     },
     {
-      "code": "sz.000680",
+      "code": "sz.000712",
       "kl_types": [
         "K_DAY"
       ],
@@ -1763,7 +917,7 @@
       ]
     },
     {
-      "code": "sz.000681",
+      "code": "sz.000753",
       "kl_types": [
         "K_DAY"
       ],
@@ -1772,7 +926,7 @@
       ]
     },
     {
-      "code": "sz.000682",
+      "code": "sz.000795",
       "kl_types": [
         "K_DAY"
       ],
@@ -1781,7 +935,7 @@
       ]
     },
     {
-      "code": "sz.000683",
+      "code": "sz.000830",
       "kl_types": [
         "K_DAY"
       ],
@@ -1790,7 +944,7 @@
       ]
     },
     {
-      "code": "sz.000685",
+      "code": "sz.000886",
       "kl_types": [
         "K_DAY"
       ],
@@ -1799,7 +953,7 @@
       ]
     },
     {
-      "code": "sz.000686",
+      "code": "sz.000922",
       "kl_types": [
         "K_DAY"
       ],
@@ -1808,7 +962,853 @@
       ]
     },
     {
-      "code": "sz.000688",
+      "code": "sz.000959",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.000997",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.001225",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.001268",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.001313",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.001360",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.001696",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002022",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002047",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002074",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002101",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002129",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002155",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002181",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002208",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002238",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002264",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002290",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002317",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002345",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002371",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002395",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002421",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002451",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002478",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002510",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002539",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002565",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002591",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002623",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002649",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002676",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002707",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002738",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002771",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002801",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002830",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002858",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002884",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002911",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002939",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002966",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.002992",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.003018",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.003816",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300001",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300035",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300067",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300102",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300136",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300168",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300200",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300233",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300263",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300296",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300331",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300366",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300401",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300432",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300461",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300492",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300522",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300553",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300583",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300612",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300641",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300672",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300700",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300732",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300765",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300792",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300822",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300851",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300880",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300908",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300939",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300969",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.300998",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301027",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301059",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301090",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301122",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301161",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301192",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301223",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301263",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301296",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301326",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301367",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301408",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301505",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301552",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301592",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.301655",
+      "kl_types": [
+        "K_DAY"
+      ],
+      "autypes": [
+        "QFQ"
+      ]
+    },
+    {
+      "code": "sz.302132",
       "kl_types": [
         "K_DAY"
       ],

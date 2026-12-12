@@ -13,7 +13,7 @@
     PYTHONPATH=. python Data/gen_stock_list.py                         # 生成全部 A 股个股（K_DAY/QFQ）
     PYTHONPATH=. python Data/gen_stock_list.py --kl-types K_DAY,K_60M --autypes QFQ,HFQ
     PYTHONPATH=. python Data/gen_stock_list.py --include-index         # 含非个股（麦蕊列表本身无指数）
-    PYTHONPATH=. python Data/gen_stock_list.py --limit 20              # 调试：只取前 20 只
+    PYTHONPATH=. python Data/gen_stock_list.py --limit 20              # 调试：分层抽样 20 只
     PYTHONPATH=. python Data/gen_stock_list.py --source baostock       # 备份源
 
 生成的文件随后喂给灌数脚本：
@@ -60,6 +60,156 @@ _ST_NAME_RE = re.compile(r"^\*?ST", re.IGNORECASE)
 def is_st_name(name: str) -> bool:
     """名称前缀判定 ST/*ST（大小写不敏感，忽略首尾空白）；None/空串不算 ST。"""
     return _ST_NAME_RE.match((name or "").strip()) is not None
+
+
+#: 扩池前的生产股池（2026-12 之前 `Data/ingest_config.all_stocks.json` 的 40 只沪市）。
+#: 扩池时始终保留现存且非 ST 的成员，其余名额按板块分层抽样补齐——避免「按接口
+#: 返回顺序截断」把整池变成单一交易所/单一板块（麦蕊 /hslt/list 深市在前）。
+_LEGACY_POOL = (
+    "sh.600000", "sh.600004", "sh.600006", "sh.600007", "sh.600008",
+    "sh.600009", "sh.600010", "sh.600011", "sh.600012", "sh.600015",
+    "sh.600016", "sh.600017", "sh.600018", "sh.600019", "sh.600020",
+    "sh.600021", "sh.600022", "sh.600023", "sh.600025", "sh.600026",
+    "sh.600027", "sh.600028", "sh.600029", "sh.600030", "sh.600031",
+    "sh.600032", "sh.600033", "sh.600035", "sh.600036", "sh.600037",
+    "sh.600038", "sh.600039", "sh.600048", "sh.600050", "sh.600051",
+    "sh.600052", "sh.600053", "sh.600054", "sh.600055", "sh.600056",
+)
+
+#: 200 只股池的板块配额（分层抽样，合计 200）。
+#: 北交所当前 `/hslt/list` 未返回任何代码（实测 5230 只仅 sz/sh），故配额为 0；
+#: 若接口恢复 BJ，应显式上调本项并同额度下调其它板块。
+_BOARD_QUOTAS = {
+    "sh_main": 65,   # 沪主板 600/601/603/605（含旧池 40 只）
+    "star": 25,      # 科创板 688/689
+    "sz_main": 60,   # 深主板 000/001/002/003
+    "chinext": 50,   # 创业板 300/301/302
+    "bj": 0,         # 北交所
+}
+_BOARD_ORDER = ("sh_main", "sz_main", "star", "chinext", "bj")
+
+#: 数据源当前不可用的代码 → 扩池时跳过并替换为同板块最近的可选代码。
+#: sz.301639（优邦科技）：2026-12-12 实测 `/hsstock/history/.../d/fr/` 持续 503，
+#: 批量（3 次重试）与单股补数（多轮重试）均失败；待数据源恢复后可移出本表。
+_UNAVAILABLE_CODES = {"sz.301639"}
+
+
+def stock_board(code: str) -> str:
+    """代码 → 板块（沪主板/科创板/深主板/创业板/北交所）。"""
+    exch, num = code.split(".")
+    if exch == "bj":
+        return "bj"
+    if exch == "sh":
+        return "star" if num[:3] in ("688", "689") else "sh_main"
+    return "chinext" if num[:3] in ("300", "301", "302") else "sz_main"
+
+
+def _evenly_spaced(codes: list[str], n: int) -> list[str]:
+    """升序代码中等距取 n 只（含首尾），稳定且覆盖整个代码区间。"""
+    if n <= 0 or not codes:
+        return []
+    if n >= len(codes):
+        return list(codes)
+    if n == 1:
+        return [codes[0]]
+    step = (len(codes) - 1) / (n - 1)
+    return [codes[int(round(i * step))] for i in range(n)]
+
+
+def _allocate_quotas(total: int, available: dict, quotas: dict) -> dict:
+    """按配额比例分配 total 个名额；超出板块可用量的缺口按固定顺序重分配。"""
+    base_total = sum(quotas.values()) or 1
+    exact = {b: quotas.get(b, 0) * total / base_total for b in quotas}
+    alloc = {b: int(exact[b]) for b in quotas}
+    # 最大余数法补齐向下取整损失（同余数按配额从大到小，结果稳定）
+    remainder = total - sum(alloc.values())
+    for b in sorted(quotas, key=lambda x: (exact[x] - alloc[x], quotas[x]),
+                    reverse=True):
+        if remainder <= 0:
+            break
+        alloc[b] += 1
+        remainder -= 1
+    # 板块供给不足：回收缺口，按固定顺序补给仍有余量的板块
+    spare = 0
+    for b in list(alloc):
+        if alloc[b] > available.get(b, 0):
+            spare += alloc[b] - available.get(b, 0)
+            alloc[b] = available.get(b, 0)
+    while spare > 0:
+        progressed = False
+        for b in _BOARD_ORDER:
+            if spare <= 0:
+                break
+            room = available.get(b, 0) - alloc[b]
+            if room > 0:
+                take = min(room, spare)
+                alloc[b] += take
+                spare -= take
+                progressed = True
+        if not progressed:
+            break
+    return alloc
+
+
+def _replace_unavailable(picked: list[str], board_codes: list[str],
+                         selected: set[str]) -> list[str]:
+    """把不可用代码替换为同板块内最近的未选代码（先向后、再向前）。"""
+    result: list[str] = []
+    for code in picked:
+        if code not in _UNAVAILABLE_CODES:
+            result.append(code)
+            continue
+        idx = board_codes.index(code)
+        candidates = board_codes[idx + 1:] + list(reversed(board_codes[:idx]))
+        replacement = next(
+            (c for c in candidates
+             if c not in selected and c not in result
+             and c not in _UNAVAILABLE_CODES),
+            None,
+        )
+        if replacement is None:
+            raise RuntimeError(f"{code} 不可用，且同板块内没有可替换代码")
+        print(f"警告：{code} 在数据源不可用，替换为同板块 {replacement}")
+        result.append(replacement)
+    return result
+
+
+def select_pool(stocks, limit: int | None = None):
+    """旧池保留 + 板块分层抽样，返回按代码排序的 ``[(code, name), ...]``。
+
+    ``limit=None`` 保持原语义：返回全部证券（仅按代码排序）。给定 ``limit`` 时，
+    旧池成员（现存且非 ST）优先入选，剩余名额按 ``_BOARD_QUOTAS`` 比例在板块间
+    分配，并在板块内等距抽样。名单只取决于「代码集合 + 配额」，与接口返回顺序
+    无关，可稳定复现。
+    """
+    if limit is None or limit >= len(stocks):
+        return sorted(stocks, key=lambda item: item[0])
+
+    by_code = {code: name for code, name in stocks}
+    boards = {
+        b: sorted(c for c, _ in stocks if stock_board(c) == b)
+        for b in _BOARD_QUOTAS
+    }
+    available = {b: len(cs) for b, cs in boards.items()}
+    alloc = _allocate_quotas(limit, available, _BOARD_QUOTAS)
+
+    selected: set[str] = set()
+    for b in _BOARD_ORDER:
+        quota = alloc.get(b, 0)
+        if quota <= 0:
+            continue
+        board_codes = boards[b]
+        legacy = [c for c in _LEGACY_POOL if c in by_code]
+        legacy = [c for c in legacy if stock_board(c) == b][:quota]
+        picked = list(legacy)
+        if len(picked) < quota:
+            rest = [c for c in board_codes if c not in selected and c not in picked]
+            picked += _evenly_spaced(rest, quota - len(picked))
+        # 抽样后再替换不可用代码：只动单个成员，不让等距网格整体漂移
+        picked = _replace_unavailable(picked, board_codes, selected)
+        selected.update(picked)
+
+    return [(c, by_code[c]) for c in sorted(selected)]
 
 
 def latest_trading_day() -> str:
@@ -210,7 +360,9 @@ def main(argv=None):
     p.add_argument("--db-path", default="Data/kl_store.duckdb", help="DuckDB 库路径")
     p.add_argument("--include-index", action="store_true",
                    help="包含指数/基金/B股（默认仅 A 股个股；麦蕊列表本身不含指数）")
-    p.add_argument("--limit", type=int, default=None, help="调试用：只取前 N 只")
+    p.add_argument("--limit", type=int, default=None,
+                   help="目标只数（缺省生成全部 A 股）；给定值按板块分层抽样，"
+                        "保留旧池并跨交易所")
     args = p.parse_args(argv)
 
     source = args.source
@@ -229,21 +381,31 @@ def main(argv=None):
         print(f"数据源：麦蕊 /hslt/list（include_index={args.include_index}）")
     stocks = query_all_a_share(day or "", args.include_index, source=source)
 
-    # 剔除 ST/*ST（名称前缀判定）。发生在 --limit 截断之前：
-    # --limit 是最终输出规模的调试上限，应先满足「排除 ST」这一正确性约束，
-    # 保证 `--limit 20` 得到的是 20 只非 ST 股票（而非「20 只原始证券再剔 ST」）。
+    # 剔除 ST/*ST（名称前缀判定）。发生在分层抽样之前：
+    # 先满足「排除 ST」这一正确性约束，再按板块配额选股。
     st_codes = {code for code, name in stocks if is_st_name(name)}
     if st_codes:
         print(f"剔除 ST 股票 {len(st_codes)} 只：{', '.join(sorted(st_codes))}")
     stocks = [(code, name) for code, name in stocks if code not in st_codes]
 
-    if args.limit:
-        stocks = stocks[: args.limit]
+    # 旧池成员若已退市/戴帽/不在数据源列表中，显式告警并跳过
+    available_codes = {code for code, _ in stocks}
+    missing_legacy = [c for c in _LEGACY_POOL if c not in available_codes]
+    if missing_legacy:
+        print(f"旧池中已不可用（退市/ST/数据源缺失）{len(missing_legacy)} 只："
+              f"{', '.join(missing_legacy)}")
+
+    # 分层抽样（旧池优先），与接口返回顺序无关
+    stocks = select_pool(stocks, args.limit)
     print(f"命中证券 {len(stocks)} 只")
 
-    # 交易所分布统计
     dist = collections.Counter(c.split(".")[0] for c, _ in stocks)
+    board_dist = collections.Counter(stock_board(c) for c, _ in stocks)
     print("交易所分布：", dict(dist))
+    print("板块分布：", dict(board_dist))
+    if len(stocks) > 1 and len(dist) < 2:
+        p.error("股池只含单一交易所（疑似按接口返回顺序截断），已中止；"
+                "请检查 select_pool 的分层抽样逻辑")
 
     cfg = build_config(stocks, kl_types, autypes, args.db_path, source=source)
     with open(args.output, "w", encoding="utf-8") as f:

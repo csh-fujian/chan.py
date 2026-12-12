@@ -75,14 +75,15 @@ def test_period_mapping(api_calls):
         consume(CMairui("sz.000001", k_type=k_type))
         assert calls[-1]["path"].split("/")[4] == period
 
-    assert calls[-1]["path"] == f"/hsstock/history/000001.SZ/m/f/{LICENCE}"
+    assert calls[-1]["path"] == f"/hsstock/history/000001.SZ/m/fr/{LICENCE}"
 
 
 # ---------------------------------------------------------------- 除权映射
 def test_dividend_mapping_and_minute_forced_to_n(api_calls):
     calls, _ = api_calls
 
-    for autype, dividend in ((AUTYPE.QFQ, "f"), (AUTYPE.HFQ, "b"), (AUTYPE.NONE, "n")):
+    # QFQ 必须是等比前复权 fr（f 是减法口径，会算出负价）
+    for autype, dividend in ((AUTYPE.QFQ, "fr"), (AUTYPE.HFQ, "b"), (AUTYPE.NONE, "n")):
         consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY, autype=autype))
         assert calls[-1]["path"].split("/")[5] == dividend
 
