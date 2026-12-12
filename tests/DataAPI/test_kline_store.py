@@ -76,6 +76,24 @@ def _frame(rows: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(rows).reindex(columns=_COLUMNS)
 
 
+def _make_legacy_db(db_path: str) -> None:
+    """按加入 source 之前的旧表结构建库，并插入一行旧数据。"""
+    import duckdb
+
+    conn = duckdb.connect(db_path)
+    try:
+        conn.execute(_LEGACY_SCHEMA)
+        conn.execute(
+            "INSERT INTO kline VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                CODE, KL_TYPE, AUTYPE, "2024-01-02 00:00:00",
+                10.9, 11.2, 10.7, 11.0, 1000.0, 10000.0, 0.5,
+            ],
+        )
+    finally:
+        conn.close()
+
+
 def test_upsert_then_query_roundtrip(tmp_db_path):
     """写入后重新打开库读回：行数、内容与 time_key 升序均一致。"""
     # 故意乱序写入，验证读回按 time_key 升序而非写入顺序。
@@ -182,23 +200,9 @@ def test_source_column_persists_when_provided(tmp_db_path):
 
 def test_existing_db_gets_column_via_lazy_ddl(tmp_db_path):
     """旧 schema（无 source）建库后，KLineStore 打开即惰性补列，旧数据仍可读。"""
-    import duckdb
+    _make_legacy_db(tmp_db_path)
 
-    # 1) 用不含 source 的旧表结构造库并插入一行旧数据。
-    conn = duckdb.connect(tmp_db_path)
-    try:
-        conn.execute(_LEGACY_SCHEMA)
-        conn.execute(
-            "INSERT INTO kline VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-                CODE, KL_TYPE, AUTYPE, "2024-01-02 00:00:00",
-                10.9, 11.2, 10.7, 11.0, 1000.0, 10000.0, 0.5,
-            ],
-        )
-    finally:
-        conn.close()
-
-    # 2) 默认（读写）打开：__init__ 的惰性 DDL 应把 source 列补上。
+    # 默认（读写）打开：__init__ 的惰性 DDL 应把 source 列补上。
     with KLineStore(tmp_db_path) as store:
         # PRAGMA table_info 的列：cid, name, type, notnull, ...
         cols = [row[1] for row in store.execute("PRAGMA table_info('kline')")]
@@ -210,3 +214,35 @@ def test_existing_db_gets_column_via_lazy_ddl(tmp_db_path):
     assert got["close"].iloc[0] == 11.0
     # 旧行没有来源信息 → NULL。
     assert got["source"].isna().all()
+
+
+def test_legacy_db_readable_via_read_only_path(tmp_db_path):
+    """旧 schema 库走只读路径（无法 ALTER）也能读回：source 兜底为 NULL。"""
+    _make_legacy_db(tmp_db_path)
+
+    # 只读连接不能执行 ALTER，查询层必须自行降级，避免 Binder Error。
+    with KLineStore(tmp_db_path, read_only=True) as store:
+        got = store.query(CODE, KL_TYPE, AUTYPE)
+
+    assert list(got.columns) == _EXPECTED_COLUMNS
+    assert list(got["time_key"]) == ["2024-01-02 00:00:00"]
+    assert got["close"].iloc[0] == 11.0
+    assert got["source"].tolist() == [None]
+
+
+def test_lazy_ddl_is_idempotent_across_write_opens(tmp_db_path):
+    """连续两次写打开：建表 + ADD COLUMN IF NOT EXISTS 均不报错，数据仍可读。"""
+    with KLineStore(tmp_db_path) as store:
+        store.upsert(_frame([_bar("2024-01-02 00:00:00", 11.0)]))
+
+    # 第二次写打开会再次执行 _TABLE_SCHEMA 与 _LAZY_DDL（幂等保证）。
+    with KLineStore(tmp_db_path) as store:
+        store.upsert(_frame([_bar("2024-01-03 00:00:00", 11.1)]))
+        got = store.query(CODE, KL_TYPE, AUTYPE)
+
+    assert len(got) == 2
+    assert "source" in got.columns
+    assert list(got["time_key"]) == [
+        "2024-01-02 00:00:00",
+        "2024-01-03 00:00:00",
+    ]

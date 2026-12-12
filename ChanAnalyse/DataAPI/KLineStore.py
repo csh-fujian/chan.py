@@ -30,6 +30,8 @@ import duckdb
 log = logging.getLogger("KLineStore")
 
 # 字段顺序固定，upsert 与 query 均按此对齐。
+# 新增列必须追加在末尾，并同步更新 _TABLE_SCHEMA；upsert 已改用显式列名写入，
+# query 按此顺序输出（缺列的存量库由 _select_columns 兜底）。
 # 默认 DuckDB 单文件路径（灌数脚本与读适配器共用；可用 KLineStore 构造参数覆盖）。
 # 相对路径基于项目根目录（CLAUDE.md 约定所有脚本从根目录运行）。
 DEFAULT_DB_PATH = "Data/kl_store.duckdb"
@@ -69,9 +71,27 @@ CREATE TABLE IF NOT EXISTS kline (
 """
 
 # 惰性迁移：source 列是后加的，存量库的表已存在，CREATE TABLE IF NOT EXISTS 不会
-# 改动其结构。因此建表后再执行一次 ADD COLUMN IF NOT EXISTS（幂等），兼容存量库。
-# 注意：只能在读写连接上执行；只读打开不会迁移，需先有一次写打开。
+# 改动其结构。因此建表后再执行一次 ADD COLUMN IF NOT EXISTS（幂等）。
+# 注意：只读连接不能执行 ALTER，故只读打开不会迁移；此时 query 通过
+# _select_columns 以 NULL 兜底缺失列，保证旧库在读路径上照常可用。
 _LAZY_DDL = "ALTER TABLE kline ADD COLUMN IF NOT EXISTS source VARCHAR"
+
+
+def _select_columns(conn) -> list[str]:
+    """返回 query 的 SELECT 列清单（按 _COLUMNS 顺序）。
+
+    存量库可能仍是加 source 之前的 schema，而只读路径无法执行 ALTER 迁移；
+    此时用 CAST(NULL AS VARCHAR) AS source 兜底，避免 Binder Error（列不存在）。
+    """
+    existing = {
+        row[1] for row in conn.execute("PRAGMA table_info('kline')").fetchall()
+    }
+    has_source = "source" in existing
+    return [
+        col if col != "source" or has_source
+        else "CAST(NULL AS VARCHAR) AS source"
+        for col in _COLUMNS
+    ]
 
 
 def ctime_to_str(ct) -> str:
@@ -245,11 +265,14 @@ class KLineStore:
             return 0
         # 对齐列序，缺失列补 NULL，多余列丢弃。
         normalized = df.reindex(columns=_COLUMNS)
+        cols = ", ".join(_COLUMNS)
         with self._open() as conn:
             conn.register("_upsert_df", normalized)
             try:
+                # 显式列名：不依赖入参 DataFrame 与物理列序一致。
                 conn.execute(
-                    "INSERT OR REPLACE INTO kline SELECT * FROM _upsert_df"
+                    f"INSERT OR REPLACE INTO kline ({cols}) "
+                    f"SELECT {cols} FROM _upsert_df"
                 )
             finally:
                 conn.unregister("_upsert_df")
@@ -259,6 +282,7 @@ class KLineStore:
         """按 code/kl_type/autype 与可选时间区间查询，按 time_key 升序返回。
 
         begin/end 支持纯日期（补零/补满）或完整时间字符串。
+        存量库尚未迁移出 ``source`` 列时（如只读打开），该列以 NULL 兜底返回。
         """
         params = [code, kl_type, autype]
         where = "WHERE code = ? AND kl_type = ? AND autype = ?"
@@ -268,8 +292,9 @@ class KLineStore:
         if end is not None:
             where += " AND time_key <= ?"
             params.append(_normalize_time(end, is_end=True))
-        sql = f"SELECT {', '.join(_COLUMNS)} FROM kline {where} ORDER BY time_key"
         with self._open() as conn:
+            cols = ", ".join(_select_columns(conn))
+            sql = f"SELECT {cols} FROM kline {where} ORDER BY time_key"
             return conn.execute(sql, params).fetchdf()
 
     def latest_bars(
