@@ -1,0 +1,1739 @@
+{
+  "generated_at": "2026-12-13T01:31:06",
+  "probe_date": "2026-12-11",
+  "sample_code": "000001",
+  "endpoint_count": 37,
+  "ok_count": 36,
+  "error_count": 1,
+  "results": [
+    {
+      "group": "股池",
+      "name": "涨停股池",
+      "method": "GET",
+      "endpoint": "/hslt/ztgc/2026-12-11/{licence}",
+      "params": {},
+      "note": "字段名 lbc/zbc/zj/cje/hy/tj；hy 是否重复 6 次；回溯深度需另测",
+      "status": 200,
+      "result_type": "list",
+      "count": 57,
+      "sample": [
+        {
+          "dm": "000721",
+          "mc": "西安饮食",
+          "zf": 9.98796558380127,
+          "p": 9.14,
+          "cje": 137239650,
+          "lt": 4682973215.12,
+          "zsz": 5245576738.56,
+          "hs": 2.9306092262268066,
+          "zj": 371787780,
+          "fbt": "092500",
+          "lbt": "092500",
+          "zbc": 0,
+          "tj": "8/6",
+          "lbc": 5,
+          "hy": "酒店餐饮"
+        },
+        {
+          "dm": "000888",
+          "mc": "峨眉山Ａ",
+          "zf": 9.992372512817383,
+          "p": 14.42,
+          "cje": 253136366,
+          "lt": 7598086930.84,
+          "zsz": 7598086959.68,
+          "hs": 3.33158016204834,
+          "zj": 226126754,
+          "fbt": "092500",
+          "lbt": "092500",
+          "zbc": 0,
+          "tj": "3/3",
+          "lbc": 3,
+          "hy": "旅游及景"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 344.0
+    },
+    {
+      "group": "股池",
+      "name": "跌停股池",
+      "method": "GET",
+      "endpoint": "/hslt/dtgc/2026-12-11/{licence}",
+      "params": {},
+      "note": "字段名是否与文档一致；回溯深度",
+      "status": 200,
+      "result_type": "list",
+      "count": 6,
+      "sample": [
+        {
+          "dm": "002086",
+          "mc": "东方海洋",
+          "zf": -9.939759254455566,
+          "p": 5.98,
+          "cje": 4467531008,
+          "lt": 9454208194.6,
+          "zsz": 11714500046.08,
+          "pe": -129.33502197265625,
+          "hs": 44.43063735961914,
+          "zj": 20417017,
+          "lbt": "145500",
+          "fba": 310033110,
+          "lbc": 1,
+          "zbc": 1,
+          "hy": "农产品加"
+        },
+        {
+          "dm": "002855",
+          "mc": "捷荣技术",
+          "zf": -9.972105979919434,
+          "p": 12.91,
+          "cje": 301153136,
+          "lt": 3178793565.12,
+          "zsz": 3181278094.62,
+          "pe": -36.77975845336914,
+          "hs": 9.365129470825195,
+          "zj": 39266178,
+          "lbt": "132115",
+          "fba": 62950035,
+          "lbc": 1,
+          "zbc": 10,
+          "hy": "消费电子"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 31.0
+    },
+    {
+      "group": "股池",
+      "name": "炸板股池",
+      "method": "GET",
+      "endpoint": "/hslt/zbgc/2026-12-11/{licence}",
+      "params": {},
+      "note": "字段名是否与文档一致；回溯深度",
+      "status": 200,
+      "result_type": "list",
+      "count": 15,
+      "sample": [
+        {
+          "dm": "002786",
+          "mc": "银宝山新",
+          "zdf": 1.9379844665527344,
+          "p": 7.89,
+          "ztp": 8.51,
+          "cje": 887077088,
+          "lt": 3880785262.5,
+          "zsz": 3910378680.0,
+          "hs": 21.806900024414062,
+          "zs": 0.0,
+          "fbt": "093018",
+          "zbc": 1,
+          "tj": "4/3",
+          "zf": 9.560723304748535,
+          "hy": "专用设备"
+        },
+        {
+          "dm": "600748",
+          "mc": "上实发展",
+          "zdf": 3.154573917388916,
+          "p": 3.27,
+          "ztp": 3.49,
+          "cje": 92792507,
+          "lt": 6031720656.84,
+          "zsz": 6031720669.92,
+          "hs": 1.5365233421325684,
+          "zs": 0.0,
+          "fbt": "093033",
+          "zbc": 1,
+          "tj": "0/0",
+          "zf": 9.779179573059082,
+          "hy": "房地产开"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 62.0
+    },
+    {
+      "group": "股池",
+      "name": "强势股池",
+      "method": "GET",
+      "endpoint": "/hslt/qsgc/2026-12-11/{licence}",
+      "params": {},
+      "note": "字段名是否与文档一致；回溯深度",
+      "status": 200,
+      "result_type": "list",
+      "count": 183,
+      "sample": [
+        {
+          "dm": "301287",
+          "mc": "康力源",
+          "zf": 20.005435943603516,
+          "p": 44.15,
+          "ztp": 44.15,
+          "cje": 194833172,
+          "lt": 744843612.5,
+          "zsz": 2943480500.0,
+          "hs": 27.27492332458496,
+          "zs": 0.0,
+          "nh": "是",
+          "lb": 6.9487409591674805,
+          "tj": "1/1",
+          "rx": "60日新高",
+          "hy": "文娱用品"
+        },
+        {
+          "dm": "300766",
+          "mc": "每日互动",
+          "zf": 20.0,
+          "p": 24.24,
+          "ztp": 24.24,
+          "cje": 1844073008,
+          "lt": 8675690841.119999,
+          "zsz": 10692130583.039999,
+          "hs": 22.707046508789062,
+          "zs": 0.0,
+          "nh": "是",
+          "lb": 6.034923076629639,
+          "tj": "1/1",
+          "rx": "60日新高",
+          "hy": "软件开发"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 157.0
+    },
+    {
+      "group": "股池",
+      "name": "次新股池",
+      "method": "GET",
+      "endpoint": "/hslt/cxgc/2026-12-11/{licence}",
+      "params": {},
+      "note": "字段名是否与文档一致；回溯深度",
+      "status": 200,
+      "result_type": "list",
+      "count": 155,
+      "sample": [
+        {
+          "dm": "920113",
+          "mc": "N邦泽",
+          "zf": 35.516605377197266,
+          "p": 44.07,
+          "ztp": null,
+          "cje": 387186976,
+          "lt": 374595000.0,
+          "zsz": 2762244623.97,
+          "hs": 95.54573822021484,
+          "kb": 1,
+          "od": "2026-12-11",
+          "ipod": "2026-12-11",
+          "nh": "否",
+          "tj": "0/0",
+          "hy": "文娱用品"
+        },
+        {
+          "dm": "301661",
+          "mc": "C猎奇",
+          "zf": -1.6495592594146729,
+          "p": 460.88,
+          "ztp": null,
+          "cje": 1723592656,
+          "lt": 4212910532.32,
+          "zsz": 25348400000.0,
+          "hs": 42.080078125,
+          "kb": 4,
+          "od": "2026-12-08",
+          "ipod": "2026-12-08",
+          "nh": "否",
+          "tj": "0/0",
+          "hy": "专用设备"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 93.0
+    },
+    {
+      "group": "涨跌停表现",
+      "name": "个股涨跌停表现",
+      "method": "GET",
+      "endpoint": "/hsstock/lup/limit/000001/{licence}",
+      "params": {
+        "st": "20261111",
+        "et": "20261211"
+      },
+      "note": "vr 封成比 / fr 封流比 / bu 炸板次数 / sc 几板 / dy 几天 的实际字段与量纲",
+      "status": 404,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hsstock/lup/limit/000001/*** code=None retryable=False"
+      },
+      "elapsed_ms": 47.0
+    },
+    {
+      "group": "集合竞价",
+      "name": "个股集合竞价",
+      "method": "GET",
+      "endpoint": "/hsstock/lup/auction/000001/{licence}",
+      "params": {
+        "st": "20261111",
+        "et": "20261211"
+      },
+      "note": "bp 竞昨比等字段是否存在",
+      "status": 200,
+      "result_type": "list",
+      "count": 23,
+      "sample": [
+        {
+          "bp": 0.235949,
+          "cv": 21261,
+          "fv": 252,
+          "ov": 1767,
+          "t": "2026-11-11"
+        },
+        {
+          "bp": 0.659863,
+          "cv": 12430,
+          "fv": 123,
+          "ov": 6975,
+          "t": "2026-11-12"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 47.0
+    },
+    {
+      "group": "板块资金",
+      "name": "概念板块资金",
+      "method": "GET",
+      "endpoint": "/hibk/gnbk/{licence}",
+      "params": {},
+      "note": "🔴 dm 实际是 gn_* 还是 BK*；记录数；t 格式；ac3/net3/... 是否齐全",
+      "status": 200,
+      "result_type": "list",
+      "count": 576,
+      "sample": [
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "贬值受益",
+          "dm": "BK0812",
+          "jj": 1469.55,
+          "zdf": 0.92,
+          "lrzj": 4086854400.0,
+          "lczj": 0.0,
+          "jlr": 4086854400.0,
+          "jlrl": 4.64,
+          "lzgmc": "长鑫科技",
+          "lzgdm": "688825",
+          "lzgjlrl": 0.0
+        },
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "2026中报扭亏",
+          "dm": "BK1750",
+          "jj": 815.69,
+          "zdf": 0.59,
+          "lrzj": 3384165376.0,
+          "lczj": 0.0,
+          "jlr": 3384165376.0,
+          "jlrl": 4.13,
+          "lzgmc": "长鑫科技",
+          "lzgdm": "688825",
+          "lzgjlrl": 0.0
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 516.0
+    },
+    {
+      "group": "板块资金",
+      "name": "证监会行业资金",
+      "method": "GET",
+      "endpoint": "/hibk/zjhhy/{licence}",
+      "params": {},
+      "note": "dm 实际取值（文档 hangye_ZC39）；记录数；字段齐全性",
+      "status": 200,
+      "result_type": "list",
+      "count": 496,
+      "sample": [
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "电力",
+          "dm": "BK0428",
+          "jj": 17166.98,
+          "zdf": 1.61,
+          "lrzj": 1786594032.0,
+          "lczj": 0.0,
+          "jlr": 1786594032.0,
+          "jlrl": 4.96,
+          "lzgmc": "华电新能",
+          "lzgdm": "600930",
+          "lzgjlrl": 0.0
+        },
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "半导体设备",
+          "dm": "BK1326",
+          "jj": 38984.17,
+          "zdf": -3.7,
+          "lrzj": 1751934720.0,
+          "lczj": 0.0,
+          "jlr": 1751934720.0,
+          "jlrl": 2.78,
+          "lzgmc": "屹唐股份",
+          "lzgdm": "688729",
+          "lzgjlrl": 0.0
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 578.0
+    },
+    {
+      "group": "板块资金",
+      "name": "板块资金排名",
+      "method": "GET",
+      "endpoint": "/hizj/bk/{licence}",
+      "params": {},
+      "note": "t 是否同一快照；ac3/net3/ra3/... 是否齐全",
+      "status": 200,
+      "result_type": "list",
+      "count": 576,
+      "sample": [
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "昨日首板",
+          "dm": "BK1630",
+          "ac3": 6.6,
+          "net3": -597530816.0,
+          "ra3": -0.5,
+          "ac5": 11.91,
+          "net5": -2718926112.0,
+          "ra5": -1.61,
+          "ac10": 19.09,
+          "net10": 11171149040.0,
+          "ra10": 1.23
+        },
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "高带宽内存",
+          "dm": "BK1152",
+          "ac3": -2.04,
+          "net3": 2512316416.0,
+          "ra3": 1.43,
+          "ac5": -1.8,
+          "net5": 4244610816.0,
+          "ra5": 1.56,
+          "ac10": 7.02,
+          "net10": 8396202240.0,
+          "ra10": 1.45
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 844.0
+    },
+    {
+      "group": "板块资金",
+      "name": "证监会行业资金排名",
+      "method": "GET",
+      "endpoint": "/hizj/zjh/{licence}",
+      "params": {},
+      "note": "t 是否同一快照；字段齐全性",
+      "status": 200,
+      "result_type": "list",
+      "count": 496,
+      "sample": [
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "半导体设备",
+          "dm": "BK1326",
+          "ac3": -0.38,
+          "net3": 6645200048.0,
+          "ra3": 3.9,
+          "ac5": -0.07,
+          "net5": 8060591024.0,
+          "ra5": 3.26,
+          "ac10": 7.45,
+          "net10": 11871108528.0,
+          "ra10": 2.38
+        },
+        {
+          "t": "2026-12-1115:39:57",
+          "mc": "半导体",
+          "dm": "BK1036",
+          "ac3": -1.14,
+          "net3": 8756839936.0,
+          "ra3": 1.14,
+          "ac5": -0.24,
+          "net5": 11302255872.0,
+          "ra5": 0.94,
+          "ac10": 3.35,
+          "net10": 5744286208.0,
+          "ra10": 0.22
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 1218.0
+    },
+    {
+      "group": "个股资金",
+      "name": "净流入排名",
+      "method": "GET",
+      "endpoint": "/higg/jlr/{licence}",
+      "params": {},
+      "note": "排名是否含全市场；字段名",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "zxj": 39.77,
+          "zdf": -4.74,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 2334314240.0,
+          "jlr": 2334314240.0,
+          "jlrl": 11.55
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "zxj": 28.84,
+          "zdf": 1.94,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 2016492256.0,
+          "jlr": 2016492256.0,
+          "jlrl": 30.86
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 9094.0
+    },
+    {
+      "group": "个股资金",
+      "name": "净流入率排名",
+      "method": "GET",
+      "endpoint": "/higg/jlrl/{licence}",
+      "params": {},
+      "note": "字段名与量纲",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "西安饮食",
+          "dm": "000721",
+          "zxj": 9.14,
+          "zdf": 9.99,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 100876160.0,
+          "jlr": 100876160.0,
+          "jlrl": 73.5
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "传智教育",
+          "dm": "003032",
+          "zxj": 9.67,
+          "zdf": 10.01,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 69579518.0,
+          "jlr": 69579518.0,
+          "jlrl": 69.14
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 7875.0
+    },
+    {
+      "group": "个股资金",
+      "name": "主力净流入排名",
+      "method": "GET",
+      "endpoint": "/higg/zljlr/{licence}",
+      "params": {},
+      "note": "zljlr 字段名与量纲",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "zxj": 39.77,
+          "zdf": -4.74,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 698120448.0,
+          "jlr": 698120448.0,
+          "jlrl": 3.45,
+          "zllczj": 0.0,
+          "zllrzj": 698120448.0,
+          "zljlr": 698120448.0,
+          "zljlrl": 3.45
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "摩尔线程-U",
+          "dm": "688795",
+          "zxj": 346.1,
+          "zdf": 1.12,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 584498512.0,
+          "jlr": 584498512.0,
+          "jlrl": 10.05,
+          "zllczj": 0.0,
+          "zllrzj": 584498512.0,
+          "zljlr": 584498512.0,
+          "zljlrl": 10.05
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 2984.0
+    },
+    {
+      "group": "个股资金",
+      "name": "主力净流入率排名",
+      "method": "GET",
+      "endpoint": "/higg/zljlrl/{licence}",
+      "params": {},
+      "note": "zljlrl 字段名与量纲",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "西安饮食",
+          "dm": "000721",
+          "zxj": 9.14,
+          "zdf": 9.99,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 126074226.0,
+          "jlr": 126074226.0,
+          "jlrl": 91.86,
+          "zllczj": 0.0,
+          "zllrzj": 126074226.0,
+          "zljlr": 126074226.0,
+          "zljlrl": 91.86
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "传智教育",
+          "dm": "003032",
+          "zxj": 9.67,
+          "zdf": 10.01,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 80230056.0,
+          "jlr": 80230056.0,
+          "jlrl": 79.73,
+          "zllczj": 0.0,
+          "zllrzj": 80230056.0,
+          "zljlr": 80230056.0,
+          "zljlrl": 79.73
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 2641.0
+    },
+    {
+      "group": "个股资金",
+      "name": "散户净流入排名",
+      "method": "GET",
+      "endpoint": "/higg/shzlr/{licence}",
+      "params": {},
+      "note": "shjlr/shzlr 字段名与量纲",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "四川长虹",
+          "dm": "600839",
+          "zxj": 7.88,
+          "zdf": -9.94,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 1256172288.0,
+          "jlr": 1256172288.0,
+          "jlrl": 23.91,
+          "shlczj": 0.0,
+          "shlrzj": 1256172288.0,
+          "shjlr": 1256172288.0,
+          "shjlrl": 23.91
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "华胜天成",
+          "dm": "600410",
+          "zxj": 25.34,
+          "zdf": -8.95,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 1104337472.0,
+          "jlr": 1104337472.0,
+          "jlrl": 8.35,
+          "shlczj": 0.0,
+          "shlrzj": 1104337472.0,
+          "shjlr": 1104337472.0,
+          "shjlrl": 8.35
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 859.0
+    },
+    {
+      "group": "个股资金",
+      "name": "散户净流入率排名",
+      "method": "GET",
+      "endpoint": "/higg/shjlrl/{licence}",
+      "params": {},
+      "note": "字段名与量纲",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "金桥Ｂ股",
+          "dm": "900911",
+          "zxj": 0.671,
+          "zdf": -0.15,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 56054.0,
+          "jlr": 56054.0,
+          "jlrl": 60.92,
+          "shlczj": 0.0,
+          "shlrzj": 56054.0,
+          "shjlr": 56054.0,
+          "shjlrl": 60.92
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "市北B股",
+          "dm": "900902",
+          "zxj": 0.151,
+          "zdf": -0.66,
+          "hsl": 0.0,
+          "cje": 0.0,
+          "lczj": 0.0,
+          "lrzj": 13373.0,
+          "jlr": 13373.0,
+          "jlrl": 58.09,
+          "shlczj": 0.0,
+          "shlrzj": 13373.0,
+          "shjlr": 13373.0,
+          "shjlrl": 58.09
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 594.0
+    },
+    {
+      "group": "个股资金",
+      "name": "连续净流入",
+      "method": "GET",
+      "endpoint": "/hizj/lxlr/{licence}",
+      "params": {},
+      "note": "ts 是否可用（文档演示 URL 为空）",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "ts": 242,
+          "zxj": 39.77,
+          "jdzdf": -4.74,
+          "jdhsl": 0.0,
+          "jdjlr": 2334314240.0,
+          "jdjlrl": 11.55,
+          "zljlr": 2334314240.0
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "ts": 22,
+          "zxj": 28.84,
+          "jdzdf": 1.94,
+          "jdhsl": 0.0,
+          "jdjlr": 2016492256.0,
+          "jdjlrl": 30.86,
+          "zljlr": 2016492256.0
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 359.0
+    },
+    {
+      "group": "个股资金",
+      "name": "个股阶段净流入 3 日",
+      "method": "GET",
+      "endpoint": "/hizj/ggjd/3/{licence}",
+      "params": {},
+      "note": "路径参数是否真为 3/5/10/20",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "jdjsj": 39.77,
+          "jdzdf": -0.33,
+          "jdhsl": 0.0,
+          "jdjlr": 3925544464.0,
+          "jdjlrl": 8.48,
+          "jdzljlr": 3925544464.0,
+          "jdzljlrl": 8.48
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "jdjsj": 28.84,
+          "jdzdf": 13.19,
+          "jdhsl": 0.0,
+          "jdjlr": 2387643333.0,
+          "jdjlrl": 21.86,
+          "jdzljlr": 2387643333.0,
+          "jdzljlrl": 21.86
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 360.0
+    },
+    {
+      "group": "个股资金",
+      "name": "个股阶段净流入 5 日",
+      "method": "GET",
+      "endpoint": "/hizj/ggjd/5/{licence}",
+      "params": {},
+      "note": "路径参数是否真为 3/5/10/20",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "jdjsj": 39.77,
+          "jdzdf": 1.2,
+          "jdhsl": 0.0,
+          "jdjlr": 3658673072.0,
+          "jdjlrl": 5.52,
+          "jdzljlr": 3658673072.0,
+          "jdzljlrl": 5.52
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "jdjsj": 28.84,
+          "jdzdf": 18.68,
+          "jdhsl": 0.0,
+          "jdjlr": 2375219982.0,
+          "jdjlrl": 18.06,
+          "jdzljlr": 2375219982.0,
+          "jdzljlrl": 18.06
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 359.0
+    },
+    {
+      "group": "个股资金",
+      "name": "个股阶段净流入 10 日",
+      "method": "GET",
+      "endpoint": "/hizj/ggjd/10/{licence}",
+      "params": {},
+      "note": "路径参数是否真为 3/5/10/20",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "jdjsj": 39.77,
+          "jdzdf": 7.69,
+          "jdhsl": 0.0,
+          "jdjlr": 3987000720.0,
+          "jdjlrl": 2.75,
+          "jdzljlr": 3987000720.0,
+          "jdzljlrl": 2.75
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "jdjsj": 28.84,
+          "jdzdf": 28.06,
+          "jdhsl": 0.0,
+          "jdjlr": 2393993590.0,
+          "jdjlrl": 11.93,
+          "jdzljlr": 2393993590.0,
+          "jdzljlrl": 11.93
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 312.0
+    },
+    {
+      "group": "个股资金",
+      "name": "个股阶段净流入 20 日",
+      "method": "GET",
+      "endpoint": "/hizj/ggjd/20/{licence}",
+      "params": {},
+      "note": "路径参数是否真为 3/5/10/20",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "jdjsj": 39.77,
+          "jdzdf": 7.69,
+          "jdhsl": 0.0,
+          "jdjlr": 3987000720.0,
+          "jdjlrl": 2.75,
+          "jdzljlr": 3987000720.0,
+          "jdzljlrl": 2.75
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "jdjsj": 28.84,
+          "jdzdf": 28.06,
+          "jdhsl": 0.0,
+          "jdjlr": 2393993590.0,
+          "jdjlrl": 11.93,
+          "jdzljlr": 2393993590.0,
+          "jdzljlrl": 11.93
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 313.0
+    },
+    {
+      "group": "个股资金",
+      "name": "个股资金总览",
+      "method": "GET",
+      "endpoint": "/hizj/ggzl/{licence}",
+      "params": {},
+      "note": "字段名与量纲",
+      "status": 200,
+      "result_type": "list",
+      "count": 5303,
+      "sample": [
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "长鑫科技",
+          "dm": "688825",
+          "zxj": 39.77,
+          "zdf": -4.74,
+          "hsl": 0.0,
+          "jlrl3": 8.48,
+          "jlrl5": 5.52,
+          "jlrl10": 2.75,
+          "jlrl20": 0.0,
+          "jlrl60": 0.0
+        },
+        {
+          "t": "2026-12-1116:12:02",
+          "mc": "屹唐股份",
+          "dm": "688729",
+          "zxj": 28.84,
+          "zdf": 1.94,
+          "hsl": 0.0,
+          "jlrl3": 21.86,
+          "jlrl5": 18.06,
+          "jlrl10": 11.93,
+          "jlrl20": 0.0,
+          "jlrl60": 0.0
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 250.0
+    },
+    {
+      "group": "资金历史",
+      "name": "个股历史成交",
+      "method": "GET",
+      "endpoint": "/hsstock/history/transaction/000001/{licence}",
+      "params": {
+        "st": "20261111",
+        "et": "20261211"
+      },
+      "note": "73 字段实际名称；单侧 st/et 是否 422；主力净流入口径能否手算",
+      "status": 200,
+      "result_type": "list",
+      "count": 23,
+      "sample": [
+        {
+          "bdmbddcje": 286291043,
+          "bdmbddcjl": 243119,
+          "bdmbddcjzl": 286291043,
+          "bdmbddcjzlv": 243119,
+          "bdmbljcje": 746565999,
+          "bdmbljcjl": 633927,
+          "bdmbljcjzl": 746565999,
+          "bdmbljcjzlv": 633927,
+          "bdmbtdcje": 352989008,
+          "bdmbtdcjl": 299788,
+          "bdmbtdcjzl": 352989008,
+          "bdmbtdcjzlv": 299788,
+          "bdmbxdcje": 12268935,
+          "bdmbxdcjl": 10397,
+          "bdmbxdcjzl": 12268935,
+          "bdmbxdcjzlv": 10397,
+          "bdmbzdcje": 95017013,
+          "bdmbzdcjl": 80623,
+          "bdmbzdcjzl": 95017013,
+          "bdmbzdcjzlv": 80623,
+          "bdmsddcje": 187372216,
+          "bdmsddcjl": 159034,
+          "bdmsddcjzl": 187372216,
+          "bdmsddcjzlv": 159034,
+          "bdmsljcje": 498775419,
+          "bdmsljcjl": 423111,
+          "bdmsljcjzl": 498775419,
+          "bdmsljcjzlv": 423111,
+          "bdmstdcje": 222714624,
+          "bdmstdcjl": 188876,
+          "bdmstdcjzl": 222714624,
+          "bdmstdcjzlv": 188876,
+          "bdmsxdcje": 11686923,
+          "bdmsxdcjl": 9900,
+          "bdmsxdcjzl": 11686923,
+          "bdmsxdcjzlv": 9900,
+          "bdmszdcje": 77001656,
+          "bdmszdcjl": 65301,
+          "bdmszdcjzl": 77001656,
+          "bdmszdcjzlv": 65301,
+          "cjbszl": 100712,
+          "ddcf": -4.68,
+          "dddx": -10.04,
+          "jlrcdcje": 0,
+          "jlrcdcjl": 0,
+          "jlrcdcjzl": 0,
+          "jlrcdcjzlv": 0,
+          "jlrddcje": 0,
+          "jlrddcjl": 0,
+          "jlrddcjzl": 0,
+          "jlrddcjzlv": 0,
+          "jlrxdcje": 0,
+          "jlrxdcjl": 0,
+          "jlrxdcjzl": 0,
+          "jlrxdcjzlv": 0,
+          "jlrzdcje": 0,
+          "jlrzdcjl": 0,
+          "jlrzdcjzl": 0,
+          "jlrzdcjzlv": 0,
+          "t": "2026-11-11",
+          "zddy": 8.64,
+          "zmbddcje": 187372216,
+          "zmbddcjl": 159034,
+          "zmbddcjzl": 187372216,
+          "zmbddcjzlv": 159034,
+          "zmbljcje": 498775419,
+          "zmbljcjl": 423111,
+          "zmbljcjzl": 498775419,
+          "zmbljcjzlv": 423111,
+          "zmbtdcje": 222714624,
+          "zmbtdcjl": 188876,
+          "zmbtdcjzl": 222714624,
+          "zmbtdcjzlv": 188876,
+          "zmbxdcje": 11686923,
+          "zmbxdcjl": 9900,
+          "zmbxdcjzl": 11686923,
+          "zmbxdcjzlv": 9900,
+          "zmbzdcje": 77001656,
+          "zmbzdcjl": 65301,
+          "zmbzdcjzl": 77001656,
+          "zmbzdcjzlv": 65301,
+          "zmbzds": 2028,
+          "zmbzdszl": 2028,
+          "zmsddcje": 286291043,
+          "zmsddcjl": 243119,
+          "zmsddcjzl": 286291043,
+          "zmsddcjzlv": 243119,
+          "zmsljcje": 746565999,
+          "zmsljcjl": 633927,
+          "zmsljcjzl": 746565999,
+          "zmsljcjzlv": 633927,
+          "zmstdcje": 352989008,
+          "zmstdcjl": 299788,
+          "zmstdcjzl": 352989008,
+          "zmstdcjzlv": 299788,
+          "zmsxdcje": 12268935,
+          "zmsxdcjl": 10397,
+          "zmsxdcjzl": 12268935,
+          "zmsxdcjzlv": 10397,
+          "zmszdcje": 95017013,
+          "zmszdcjl": 80623,
+          "zmszdcjzl": 95017013,
+          "zmszdcjzlv": 80623,
+          "zmszds": 2412,
+          "zmszdszl": 2412
+        },
+        {
+          "bdmbddcje": 178677893,
+          "bdmbddcjl": 151902,
+          "bdmbddcjzl": 178677893,
+          "bdmbddcjzlv": 151902,
+          "bdmbljcje": 591941867,
+          "bdmbljcjl": 503475,
+          "bdmbljcjzl": 591941867,
+          "bdmbljcjzlv": 503475,
+          "bdmbtdcje": 307614990,
+          "bdmbtdcjl": 261792,
+          "bdmbtdcjzl": 307614990,
+          "bdmbtdcjzlv": 261792,
+          "bdmbxdcje": 17846022,
+          "bdmbxdcjl": 15164,
+          "bdmbxdcjzl": 17846022,
+          "bdmbxdcjzlv": 15164,
+          "bdmbzdcje": 87802962,
+          "bdmbzdcjl": 74617,
+          "bdmbzdcjzl": 87802962,
+          "bdmbzdcjzlv": 74617,
+          "bdmsddcje": 208191107,
+          "bdmsddcjl": 176919,
+          "bdmsddcjzl": 208191107,
+          "bdmsddcjzlv": 176919,
+          "bdmsljcje": 681412969,
+          "bdmsljcjl": 579246,
+          "bdmsljcjzl": 681412969,
+          "bdmsljcjzlv": 579246,
+          "bdmstdcje": 396281685,
+          "bdmstdcjl": 336938,
+          "bdmstdcjzl": 396281685,
+          "bdmstdcjzlv": 336938,
+          "bdmsxdcje": 11068045,
+          "bdmsxdcjl": 9405,
+          "bdmsxdcjzl": 11068045,
+          "bdmsxdcjzlv": 9405,
+          "bdmszdcje": 65872132,
+          "bdmszdcjl": 55984,
+          "bdmszdcjzl": 65872132,
+          "bdmszdcjzlv": 55984,
+          "cjbszl": 107901,
+          "ddcf": 1.89,
+          "dddx": 5.16,
+          "jlrcdcje": 0,
+          "jlrcdcjl": 0,
+          "jlrcdcjzl": 0,
+          "jlrcdcjzlv": 0,
+          "jlrddcje": 0,
+          "jlrddcjl": 0,
+          "jlrddcjzl": 0,
+          "jlrddcjzlv": 0,
+          "jlrxdcje": 0,
+          "jlrxdcjl": 0,
+          "jlrxdcjzl": 0,
+          "jlrxdcjzlv": 0,
+          "jlrzdcje": 0,
+          "jlrzdcjl": 0,
+          "jlrzdcjzl": 0,
+          "jlrzdcjzlv": 0,
+          "t": "2026-11-12",
+          "zddy": 9.58,
+          "zmbddcje": 208191107,
+          "zmbddcjl": 176919,
+          "zmbddcjzl": 208191107,
+          "zmbddcjzlv": 176919,
+          "zmbljcje": 681412969,
+          "zmbljcjl": 579246,
+          "zmbljcjzl": 681412969,
+          "zmbljcjzlv": 579246,
+          "zmbtdcje": 396281685,
+          "zmbtdcjl": 336938,
+          "zmbtdcjzl": 396281685,
+          "zmbtdcjzlv": 336938,
+          "zmbxdcje": 11068045,
+          "zmbxdcjl": 9405,
+          "zmbxdcjzl": 11068045,
+          "zmbxdcjzlv": 9405,
+          "zmbzdcje": 65872132,
+          "zmbzdcjl": 55984,
+          "zmbzdcjzl": 65872132,
+          "zmbzdcjzlv": 55984,
+          "zmbzds": 2032,
+          "zmbzdszl": 2032,
+          "zmsddcje": 178677893,
+          "zmsddcjl": 151902,
+          "zmsddcjzl": 178677893,
+          "zmsddcjzlv": 151902,
+          "zmsljcje": 591941867,
+          "zmsljcjl": 503475,
+          "zmsljcjzl": 591941867,
+          "zmsljcjzlv": 503475,
+          "zmstdcje": 307614990,
+          "zmstdcjl": 261792,
+          "zmstdcjzl": 307614990,
+          "zmstdcjzlv": 261792,
+          "zmsxdcje": 17846022,
+          "zmsxdcjl": 15164,
+          "zmsxdcjzl": 17846022,
+          "zmsxdcjzlv": 15164,
+          "zmszdcje": 87802962,
+          "zmszdcjl": 74617,
+          "zmszdcjzl": 87802962,
+          "zmszdcjzlv": 74617,
+          "zmszds": 2463,
+          "zmszdszl": 2463
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 156.0
+    },
+    {
+      "group": "板块归属",
+      "name": "板块树",
+      "method": "GET",
+      "endpoint": "/hszg/list/{licence}",
+      "params": {},
+      "note": "树节点数与 gn_* 计数；isleaf 语义",
+      "status": 200,
+      "result_type": "list",
+      "count": 1464,
+      "sample": [
+        {
+          "name": "A股-申万行业-煤炭",
+          "code": "sw_mt",
+          "type1": 0,
+          "type2": 0,
+          "level": 2,
+          "pcode": "swhy",
+          "pname": "A股-申万行业",
+          "isleaf": 1
+        },
+        {
+          "name": "A股-申万行业-石油石化",
+          "code": "sw_sysh",
+          "type1": 0,
+          "type2": 0,
+          "level": 2,
+          "pcode": "swhy",
+          "pname": "A股-申万行业",
+          "isleaf": 1
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 94.0
+    },
+    {
+      "group": "板块归属",
+      "name": "板块成分股",
+      "method": "GET",
+      "endpoint": "/hszg/gg/sw_sysh/{licence}",
+      "params": {},
+      "note": "返回是数组还是含 stocks 的对象；leaf_code 取值",
+      "status": 200,
+      "result_type": "list",
+      "count": 48,
+      "sample": [
+        {
+          "dm": "920088",
+          "mc": "科力股份",
+          "jys": "bj"
+        },
+        {
+          "dm": "603798",
+          "mc": "康普顿",
+          "jys": "sh"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 93.0
+    },
+    {
+      "group": "板块归属",
+      "name": "个股所属板块",
+      "method": "GET",
+      "endpoint": "/hszg/zg/000001/{licence}",
+      "params": {},
+      "note": "返回结构；代码格式（000001 或 000001.SZ）",
+      "status": 200,
+      "result_type": "list",
+      "count": 31,
+      "sample": [
+        {
+          "code": "sw_yx",
+          "name": "A股-申万行业-银行"
+        },
+        {
+          "code": "sw2_480300",
+          "name": "A股-申万二级-股份制银行Ⅱ"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 32.0
+    },
+    {
+      "group": "板块归属",
+      "name": "板块清单",
+      "method": "GET",
+      "endpoint": "/hslt/sectorslist/{licence}",
+      "params": {},
+      "note": "一级/二级结构；gn_* 计数",
+      "status": 200,
+      "result_type": "list",
+      "count": 2257,
+      "sample": [
+        {
+          "dm": "101075.BKZS",
+          "mc": "GNPM2.5",
+          "jys": "BK"
+        },
+        {
+          "dm": "101076.BKZS",
+          "mc": "GN玻璃",
+          "jys": "BK"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 109.0
+    },
+    {
+      "group": "板块归属",
+      "name": "一级板块清单",
+      "method": "GET",
+      "endpoint": "/hslt/primarylist/{licence}",
+      "params": {},
+      "note": "一级市场板块名称列表",
+      "status": 200,
+      "result_type": "list",
+      "count": 8638,
+      "sample": [
+        {
+          "mc": "000809"
+        },
+        {
+          "mc": "000946"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 78.0
+    },
+    {
+      "group": "板块归属",
+      "name": "板块成分（按名称）",
+      "method": "GET",
+      "endpoint": "/hslt/sectors/1000SW1交通运输/{licence}",
+      "params": {},
+      "note": "参数是否必须是「一级市场板块名称」；返回结构",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "count",
+        "sector_name",
+        "stocks"
+      ],
+      "count": 1,
+      "sample": {
+        "sector_name": "1000SW1交通运输",
+        "count": 26,
+        "stocks": [
+          {
+            "dm": "000089.SZ",
+            "mc": "深圳机场",
+            "jys": "SZ"
+          },
+          {
+            "dm": "000099.SZ",
+            "mc": "中信海直",
+            "jys": "SZ"
+          },
+          {
+            "dm": "000828.SZ",
+            "mc": "东莞控股",
+            "jys": "SZ"
+          },
+          {
+            "dm": "002010.SZ",
+            "mc": "传化智联",
+            "jys": "SZ"
+          },
+          {
+            "dm": "002320.SZ",
+            "mc": "海峡股份",
+            "jys": "SZ"
+          },
+          {
+            "dm": "002468.SZ",
+            "mc": "申通快递",
+            "jys": "SZ"
+          },
+          {
+            "dm": "002928.SZ",
+            "mc": "华夏航空",
+            "jys": "SZ"
+          },
+          {
+            "dm": "600012.SH",
+            "mc": "皖通高速",
+            "jys": "SH"
+          },
+          {
+            "dm": "600017.SH",
+            "mc": "日照港",
+            "jys": "SH"
+          },
+          {
+            "dm": "600033.SH",
+            "mc": "福建高速",
+            "jys": "SH"
+          },
+          {
+            "dm": "600057.SH",
+            "mc": "厦门象屿",
+            "jys": "SH"
+          },
+          {
+            "dm": "600179.SH",
+            "mc": "安通控股",
+            "jys": "SH"
+          },
+          {
+            "dm": "600269.SH",
+            "mc": "赣粤高速",
+            "jys": "SH"
+          },
+          {
+            "dm": "600428.SH",
+            "mc": "中远海特",
+            "jys": "SH"
+          },
+          {
+            "dm": "600717.SH",
+            "mc": "天津港",
+            "jys": "SH"
+          },
+          {
+            "dm": "600751.SH",
+            "mc": "海航科技",
+            "jys": "SH"
+          },
+          {
+            "dm": "600787.SH",
+            "mc": "中储股份",
+            "jys": "SH"
+          },
+          {
+            "dm": "601022.SH",
+            "mc": "宁波远洋",
+            "jys": "SH"
+          },
+          {
+            "dm": "601083.SH",
+            "mc": "锦江航运",
+            "jys": "SH"
+          },
+          {
+            "dm": "601107.SH",
+            "mc": "四川成渝",
+            "jys": "SH"
+          },
+          {
+            "dm": "601326.SH",
+            "mc": "秦港股份",
+            "jys": "SH"
+          },
+          {
+            "dm": "601333.SH",
+            "mc": "广深铁路",
+            "jys": "SH"
+          },
+          {
+            "dm": "601975.SH",
+            "mc": "招商南油",
+            "jys": "SH"
+          },
+          {
+            "dm": "603162.SH",
+            "mc": "海通发展",
+            "jys": "SH"
+          },
+          {
+            "dm": "603713.SH",
+            "mc": "密尔克卫",
+            "jys": "SH"
+          },
+          {
+            "dm": "603871.SH",
+            "mc": "嘉友国际",
+            "jys": "SH"
+          }
+        ]
+      },
+      "error": null,
+      "elapsed_ms": 94.0
+    },
+    {
+      "group": "因子",
+      "name": "因子列表",
+      "method": "GET",
+      "endpoint": "/factor/list/{licence}",
+      "params": {},
+      "note": "实际因子数与 tier 分布（不硬编码）",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "code",
+        "data",
+        "msg"
+      ],
+      "count": 85,
+      "sample": [
+        {
+          "category": "valuation",
+          "description": "(市值+有息负债-现金)÷营业利润；迅投DA缺失故降级自原ev_ebitda",
+          "factor_id": "ev_ebit",
+          "name": "企业价值/EBIT",
+          "tier": "plus"
+        },
+        {
+          "category": "valuation",
+          "description": "√(22.5×EPS×BVPS)",
+          "factor_id": "graham_value",
+          "name": "格雷厄姆价值",
+          "tier": "pro"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 31.0
+    },
+    {
+      "group": "因子",
+      "name": "因子分类",
+      "method": "GET",
+      "endpoint": "/factor/categories/{licence}",
+      "params": {},
+      "note": "分类清单",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "code",
+        "data",
+        "msg"
+      ],
+      "count": 11,
+      "sample": [
+        {
+          "id": "valuation",
+          "name": "估值"
+        },
+        {
+          "id": "quality",
+          "name": "质量"
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 78.0
+    },
+    {
+      "group": "因子",
+      "name": "批量因子查询",
+      "method": "POST",
+      "endpoint": "/factor/batch/{licence}",
+      "params": {},
+      "note": "50 股 × 20 因子上限；trade_date 历史截面是否可用；计 10 次",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "code",
+        "data",
+        "msg"
+      ],
+      "count": 1,
+      "sample": {
+        "code": 200,
+        "data": {
+          "items": {
+            "000001": {
+              "pe_ttm": 2.043918918918919
+            },
+            "600519": {
+              "pe_ttm": 8.835663534265413
+            }
+          },
+          "trade_date": "20261211"
+        },
+        "msg": "success"
+      },
+      "error": null,
+      "elapsed_ms": 47.0
+    },
+    {
+      "group": "因子",
+      "name": "多因子筛选",
+      "method": "POST",
+      "endpoint": "/factor/screen/{licence}",
+      "params": {},
+      "note": "POST /factor/screen；未加购返回 403；计 10 次",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "code",
+        "data",
+        "msg"
+      ],
+      "count": 1,
+      "sample": {
+        "code": 400,
+        "data": null,
+        "msg": "unsupported operator"
+      },
+      "error": null,
+      "elapsed_ms": 1063.0
+    },
+    {
+      "group": "因子",
+      "name": "因子历史",
+      "method": "GET",
+      "endpoint": "/factor/history/pe_ttm/600519/{licence}",
+      "params": {},
+      "note": "单股单因子 ≤365 点；计 5 次",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "code",
+        "data",
+        "msg"
+      ],
+      "count": 365,
+      "sample": [
+        {
+          "trade_date": "20261211",
+          "value": 8.835663534265413
+        },
+        {
+          "trade_date": "20261210",
+          "value": 8.741233096493238
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 46.0
+    },
+    {
+      "group": "因子",
+      "name": "因子分位",
+      "method": "GET",
+      "endpoint": "/factor/percentile/pe_ttm/600519/{licence}",
+      "params": {},
+      "note": "字段与历史区间",
+      "status": 200,
+      "result_type": "dict",
+      "keys": [
+        "code",
+        "data",
+        "msg"
+      ],
+      "count": 1,
+      "sample": {
+        "code": 200,
+        "data": {
+          "code": "600519",
+          "factor_id": "pe_ttm",
+          "percentile": 100,
+          "period": 252,
+          "sample_size": 252,
+          "value": 8.835663534265413
+        },
+        "msg": "success"
+      },
+      "error": null,
+      "elapsed_ms": 79.0
+    },
+    {
+      "group": "全市场",
+      "name": "全市场实时快照",
+      "method": "GET",
+      "endpoint": "/hsrl/ssjy/all/{licence}",
+      "params": {},
+      "note": "文档限 1 次/分钟（只打一次）；响应体积；pc/cje 字段名",
+      "status": 200,
+      "result_type": "list",
+      "count": 7891,
+      "sample": [
+        {
+          "dm": "508060",
+          "tv": 0,
+          "t": "2026-12-11 15:00:00",
+          "pc": 0.0,
+          "tr": 0.0,
+          "pv": 3016000,
+          "yc": 3.946,
+          "zf": 0.887,
+          "o": 3.954,
+          "v": 30160,
+          "l": 3.919,
+          "p": 3.946,
+          "cje": 11861300.0,
+          "pb_ratio": 0,
+          "pe": 0.0,
+          "ud": 0.0,
+          "h": 3.954
+        },
+        {
+          "dm": "512970",
+          "tv": 0,
+          "t": "2026-12-11 15:00:00",
+          "pc": 0.0,
+          "tr": 0.0,
+          "pv": 0,
+          "yc": 1.282,
+          "zf": 0.0,
+          "o": 0.0,
+          "v": 0,
+          "l": 0.0,
+          "p": 1.282,
+          "cje": 0.0,
+          "pb_ratio": 0,
+          "pe": 0.0,
+          "ud": 0.0,
+          "h": 0.0
+        }
+      ],
+      "error": null,
+      "elapsed_ms": 281.0
+    }
+  ]
+}

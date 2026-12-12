@@ -1,0 +1,298 @@
+# 实测记录：Phase 2 接口口径裁定（Task 2.0 Step 2–4）
+
+> 实测日：2026-12-13（周日，最近交易日 2026-12-11 周五）
+> 证书：正式证书（钻石版 + Quant Pro 增强包），**不落盘、不记录、不入日志**
+> 探针：`Script/probe_mairui_phase2.py`（37 端点，串行限速，licence 脱敏为 `***`）
+> 原始输出：`_raw/phase2_probe.json`（date=2026-12-13）、`_raw/phase2_probe_20261211.json`（date=2026-12-11）
+> 结果：**36/37 成功**；唯一失败 `lup/limit` 经重试确认是 upstream 偶发（见 §2.1）
+
+---
+
+## 1. 一页结论（先看这个）
+
+| # | 问题 | 裁定 |
+|---|---|---|
+| Q1 | 板块码 `gn_*` vs `BK*` | **用 `BK####`**。麦蕊 `/hibk/gnbk/`、`/hizj/bk/` 的 `dm` 与东财 BK 码**同源同码**（BK0812「贬值受益」两边一致），东财 K 线可直接按此码取；申万层级另用 `sw_*`（`/hszg/list/` 的树） |
+| Q2 | `t` 如何映射交易日 | **两种格式并存**：`2026-12-1115:39:57`（无空格，18 位）与 `2026-12-11 15:00:00`（有空格，19 位）。统一正则取日期前缀，忽略时刻 |
+| Q3 | 5 股池回溯深度 | **≥ 1500 自然日**（2022-11-02 仍 200）。既有文档「约 30 天」**错误**，可回补数年 |
+| Q4 | `vr` 封成比量纲 | `vr`/`fr` 均为**百分数原值**（×100 已在服务端算好），不除 100；`sc`=连板数、`su/eu`=封板起止毫秒时间戳 |
+| Q5 | 全市场涨跌家数来源 | `/hsrl/ssjy/all/` 用 **`p` vs `yc` 自算**，并**过滤 `dm` 首位 ∈ {5,1}**（ETF/LOF/可转债）；`pc`/`ud` 有 4% 为零值，不依赖 |
+| Q6 | `/hizj/lxlr/` 的 `ts` | **连续净流入天数**；但存在脏值（max=5562 天），落库需截断（>1000 置 NULL 或标记） |
+| Q7 | transaction 主力净流入口径 | 105 字段，**无裸 `jlrdd`**，须用 `jlrddcjzl` + `jlrcddcjzl`（大单+特大单净额） |
+| Q8 | 因子数 / tier / 计次 | **85 个因子 / 11 分类 / tier ∈ {free, plus, pro}**；pro tier 正式证书**实测可用**；`screen` 只认 `>` `<` |
+
+---
+
+## 2. 实测事实与证据
+
+### 2.1 端点总览（date=2026-12-11）
+
+| 组 | 端点 | 状态 | 条数 | 说明 |
+|---|---|---|---|---|
+| 股池 | `/hslt/ztgc/2026-12-11/` | 200 | 57 | 涨停池 |
+| 股池 | `/hslt/dtgc/…` | 200 | 6 | 跌停池 |
+| 股池 | `/hslt/zbgc/…` | 200 | 15 | 炸板池 |
+| 股池 | `/hslt/qsgc/…` | 200 | 183 | 强势池 |
+| 股池 | `/hslt/cxgc/…` | 200 | 155 | 次新池 |
+| 涨跌停 | `/hsstock/lup/limit/000001/` | **404→200** | 多次 | **偶发 upstream 抽风，必须重试** |
+| 竞价 | `/hsstock/lup/auction/000001/` | 200 | 21 | 近 30 日窗口按交易日返回 |
+| 板块资金 | `/hibk/gnbk/` | 200 | 576 | 概念板块资金 |
+| 板块资金 | `/hibk/zjhhy/` | 200 | 496 | 证监会行业 |
+| 板块资金 | `/hizj/bk/` | 200 | 576 | 板块 3/5/10 日净流入 |
+| 板块资金 | `/hizj/zjh/` | 200 | 496 | 行业 3/5/10 日 |
+| 个股资金 | `/higg/jlr|jlrl|zljlr|zljlrl|shzlr|shjlrl/` | 200 | 5303 ×6 | 六张排名 |
+| 个股资金 | `/hizj/lxlr/` | 200 | 5303 | 连续净流入 |
+| 个股资金 | `/hizj/ggjd/{3,5,10,20}/` | 200 | 5303 ×4 | 阶段净流入 |
+| 个股资金 | `/hizj/ggzl/` | 200 | 5303 | 3/5/10/20/60 日净流入率 |
+| 资金历史 | `/hsstock/history/transaction/{code}/` | 200 | 24 | 近 30 日，**105 字段** |
+| 板块归属 | `/hszg/list/` | 200 | 1464 | 板块树（层级） |
+| 板块归属 | `/hszg/gg/sw_sysh/` | 200 | 48 | 成分股 |
+| 板块归属 | `/hszg/zg/000001/` | 200 | 31 | 个股所属板块 |
+| 板块归属 | `/hslt/sectorslist/` | 200 | 2257 | `101075.BKZS` 型 BK 指数清单 |
+| 板块归属 | `/hslt/primarylist/` | 200 | 8638 | **异常：只有 `mc` 字段** |
+| 板块归属 | `/hslt/sectors/{name}/` | 200 | 1 | 返回单对象而非数组，形态待查 |
+| 因子 | `/factor/list/` | 200 | 85 | 含 tier 与 description |
+| 因子 | `/factor/categories/` | 200 | 11 | 分类 |
+| 因子 | `/factor/batch/`（POST） | 200 | — | 按 code 嵌套 |
+| 因子 | `/factor/screen/`（POST） | 400→200 | — | 只认 `>` `<` |
+| 因子 | `/factor/history/pe_ttm/600519/` | 200 | 365 | 日频序列 |
+| 因子 | `/factor/percentile/pe_ttm/600519/` | 200 | — | 252 日分位 |
+| 全市场 | `/hsrl/ssjy/all/` | 200 | 7891 | 实时快照（含非股票品种） |
+
+### 2.2 404 / 503 语义三分（**运维关键**）
+
+同一 HTTP 404 在麦蕊有三个完全不同的含义，抓取器必须区分：
+
+| 场景 | 端点 | 表现 | 正确处置 |
+|---|---|---|---|
+| **非交易日** | 股池 `/hslt/*gc/{date}/` | 确定性 404（nginx `404 Not Found` HTML） | **不重试**，记「该日无池」 |
+| **upstream 抽风** | `lup/limit/{code}/` | 随机 404，重试即 200（000001 首次 404，连续 3 次重试全 200） | **重试 2–3 次**，仍失败才记错 |
+| **upstream 不可用** | `/hsstock/lup/limit/{licence}`（路由本身） | 503 `{"code":503,"message":"upstream unavailable"}` | 重试 + 告警，勿静默 |
+
+> 实现要求：`MairuiClient` 的 `retryable` 判定需按**端点族**而非仅错误码。股池 404 不重试；`lup/limit` 404 重试。
+
+### 2.3 股池字段全貌（`market_daily` 与 Phase 4 的原料）
+
+```text
+ztgc(涨停): dm mc zf p cje lt zsz hs zj fbt lbt zbc tj lbc hy
+dtgc(跌停): dm mc zf p cje lt zsz pe hs zj lbt fba lbc zbc hy
+zbgc(炸板): dm mc zdf p ztp cje lt zsz hs zs fbt zbc tj zf hy
+qsgc(强势): dm mc zf p ztp cje lt zsz hs zs nh lb tj rx hy
+cxgc(次新): dm mc zf p ztp cje lt zsz hs kb od ipod nh tj hy
+```
+
+- `fbt`/`lbt` = 首次/最后封板时刻 `HHMMSS`（如 `092500`）
+- `tj` = 涨停统计 `"8/6"`（8 天 6 板）；`lbc` = 连板数
+- `zbc` = 炸板次数；`zbc:10` 在跌停样本里出现 → 语义需与 `bu` 对齐（见 Q4）
+- `hy` = 行业名（麦蕊自有分类，非申万）
+
+**历史数据不一致（必须归一化）**：
+
+| 时期 | `dm` 形态 | 字段完整度 |
+|---|---|---|
+| 2026 近期 | 纯 6 位 `000721` | 全字段 |
+| 2024 以前 | **带前缀** `sz000010`、`sz000045` | 无 `fbt/lbt/zbc/tj/lbc` |
+
+→ 归一化：`re.sub(r"^(sh|sz|bj)", "", dm)`；缺失字段按 `None`。
+
+### 2.4 板块：三套编码 + 与东财的打通证据
+
+| 来源 | 编码形态 | 数量 | 用途 |
+|---|---|---|---|
+| `/hibk/gnbk/`、`/hizj/bk/` | `BK0812` | 576 | **概念板块资金 + 东财 K 线** |
+| `/hibk/zjhhy/`、`/hizj/zjh/` | `BK####` | 496 | 证监会行业 |
+| `/hszg/list/`（树） | `swhy` / `sw_mt` / `sw2_480300` | 1464 节点 | 申万一级/二级层级 |
+| `/hslt/sectorslist/` | `101075.BKZS`（`jys=BK`） | 2257 | 麦蕊 BK 指数代码，**与东财码不同体系，弃用** |
+| `/hslt/primarylist/` | 仅 `mc`（如 `000809`） | 8638 | **数据异常，弃用** |
+
+**打通证据（决定性）**：
+
+```text
+麦蕊 /hibk/gnbk/:  {"dm":"BK0812","mc":"贬值受益","jj":1469.55,"zdf":0.92,...}
+东财 stock/get:    {"f57":"BK0812","f58":"贬值受益","f43":146955,...}
+```
+
+→ `sector_daily` 主键用 `(trade_date, sector_type, sector_code)`，`sector_code` 即 `BK####`；Phase 7 东财 K 线直接按同一码 join，**无需映射表**。
+
+`sector_type` 取值：`concept`（gnbk）/ `csrc_industry`（zjhhy）/ `sw1`、`sw2`（申万，来自 `/hszg/list/`）。
+
+### 2.5 时间戳与交易日
+
+| 端点族 | `t` 实际值 | 长度 | 解析 |
+|---|---|---|---|
+| `/hibk/*`、`/hizj/bk`、`/hizj/zjh` | `"2026-12-1115:39:57"` | 18 | **无空格**，取前 10 位 |
+| `/higg/*`、`/hizj/lxlr`、`/hizj/ggjd/*`、`/hizj/ggzl` | `"2026-12-1116:12:02"` | 18 | 同上，时刻为数据生成时间 |
+| `/hsrl/ssjy/all/` | `"2026-12-11 15:00:00"` | 19 | 有空格 |
+| `/hsstock/history/transaction/` | `"2026-12-11"` | 10 | 纯日期 |
+| 股池 | 无 `t`，日期在 URL | — | — |
+
+统一解析：
+
+```python
+_DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+def trade_date_of(raw: str) -> str:
+    m = _DATE_PREFIX.match(raw)
+    if not m:
+        raise ValueError(f"无法解析交易日: {raw!r}")
+    return m.group(1)
+```
+
+`t` 是**数据所属交易日**（收盘后快照），不是请求时间；周日请求返回的仍是周五数据。
+
+### 2.6 个股资金字段有效性
+
+`/higg/jlr/` 样本：
+
+```json
+{"t":"2026-12-1116:12:02","mc":"长鑫科技","dm":"688825","zxj":39.77,"zdf":-4.74,
+ "hsl":0.0,"cje":0.0,"lczj":0.0,"lrzj":2334314240.0,"jlr":2334314240.0,"jlrl":11.55}
+```
+
+- **`hsl` / `cje` / `lczj` 恒为 0** → 不可用，不要落库也不要展示。
+- 有效：`zxj`（现价）、`zdf`、`lrzj`（流入）、`jlr`（净流入）、`jlrl`（净流入率 %）。
+- `jlrl` 是百分数（11.55 = 11.55%）。
+
+`/hizj/ggjd/{N}/`：`jdjsj`（阶段均价）、`jdzdf`、`jdhsl`（恒 0）、`jdjlr`、`jdjlrl`、`jdzljlr`、`jdzljlrl`。
+
+`/hizj/ggzl/`：`jlrl3/5/10/20/60` —— **20/60 日恒 0**（样本两只都是 0）→ 只落 3/5/10。
+
+### 2.7 `lup/limit` 字段与量纲（Q4）
+
+`000721` 2014-09-02 首条：
+
+```json
+{"t":"2014-09-02","su":1409625124000,"eu":1409634065000,"bu":0,"ua":82741840.0,
+ "sd":0,"ed":0,"bd":0,"da":0.0,"dr":1,"vr":61.149234,"fr":6.676194,"sc":1,"dy":0,"sb":...}
+```
+
+| 字段 | 含义推断 | 量纲 |
+|---|---|---|
+| `su` / `eu` | 封板开始/结束（毫秒时间戳） | ms |
+| `bu` | 炸板次数 | 次 |
+| `ua` | 封单额 | 元 |
+| `vr` | 封成比 = 封单额/成交额 | **百分数原值（61.15 = 61.15%）** |
+| `fr` | 封流比 = 封单额/流通市值 | **百分数原值（6.68%）** |
+| `sc` | 几板（连板数） | 板 |
+| `dy` | 几天（统计窗口） | 天 |
+| `dr` | 是否首板？（0/1） | — |
+| `sd/ed/bd` | 跌停侧开始/结束/次数 | — |
+
+- **回溯深度到 2014 年**（000721 首条 2014-09-02，000888 首条 2015-03-19）→ 涨停明细可回补十年。
+- 单股单次调用，200 只股池日更约 200 次调用，可接受。
+
+### 2.8 transaction 105 字段（Q7）
+
+命名规则：`{bd|zm}{b|s}{dd|cdd|zd|xd|lj}{cje|cjl|cjzl|cjzlv}`
+
+| 片段 | 含义 |
+|---|---|
+| `bd` / `zm` | 被动单 / 主动单 |
+| `b` / `s` | 买 / 卖 |
+| `dd` / `cdd` / `zd` / `xd` / `lj` | 大单 / 特大单 / 中单 / 小单 / 累计 |
+| `cje` / `cjl` / `cjzl` / `cjzlv` | 成交额 / 成交量 / 成交总量 / 量值（后两者在当前样本内数值相同） |
+
+- **没有裸 `jlrdd` 键**；主力净额 = `jlrddcjzl + jlrcddcjzl`。
+- 汇总字段：`cjbszl`（成交笔数总量，137807）、`ddcf`（0）、`dddx`（-0.08，大单动向 %）、`zmbzds` / `zmszds`。
+- **裁定**：`money_flow_daily` 只落 `main_net`（大单+特大单净额）与 `trade_date/code`，其余 100 列不落库（体积与语义都不划算）；需要明细时直连接口。
+
+### 2.9 全市场快照（Q5）
+
+`/hsrl/ssjy/all/`，7891 条，`t` 全为 `2026-12-11 15:00:00`：
+
+| 指标 | 结果 |
+|---|---|
+| `pc == 0` | 315 条（4.0%） |
+| `ud == 0` | 315 条（4.0%） |
+| `pv == 0` | 52 条（0.7%） |
+| `dm` 首位分布 | `5`→1135、`6`→2318、`9`→399、`1`→1097、`0`→1494、`2`→36、`3`→1412 |
+| 自算（`p` vs `yc`） | up=3400 / down=4176 / flat=282 / 无价=33 |
+
+- `5` 开头 1135 条 = ETF/LOF；`1` 开头 1097 条 = 沪市可转债/ETF → **涨跌家数必须剔除**，否则失真约 2200 只。
+- 剔除后约 5659 只，与 A 股实际数量吻合。
+- 不能依赖 `pc`/`ud`（有 4% 零值，且品种混杂）。
+
+裁定：
+
+```python
+STOCK_PREFIX = {"0", "3", "6", "9"}   # 深主板 / 创业板 / 沪主板 / 北交所
+rows = [r for r in all_rows if str(r["dm"])[:1] in STOCK_PREFIX and r.get("p") and r.get("yc")]
+up = sum(1 for r in rows if r["p"] > r["yc"])
+```
+
+### 2.10 因子体系（Q8）
+
+- **85 个因子**，11 分类：估值 / 质量 / 成长 / 动量 / 资金 / 信号 / 风险 / 分红 / 规模 / 情绪 / 日内。
+- `tier` 三档：`free` / `plus` / `pro`。样本：`pe_ttm`=free、`ev_ebit`=plus、`graham_value`=pro。
+- **pro tier 实测可用**：`/factor/history/graham_value/600519/` → 501.53（与 pe_ttm 不同源，真实计算值）。
+- `batch`（POST）返回按 code 嵌套：
+
+```json
+{"code":200,"data":{"items":{"000001":{"pe_ttm":2.04},"600519":{"pe_ttm":8.84}},"trade_date":"20261211"}}
+```
+
+- `history` 365 条日频，`trade_date` 为 `YYYYMMDD` 字符串。
+- `percentile` 252 日分位：`{"percentile":100,"period":252,"sample_size":252,"value":8.84}`。
+- **`screen` 只认 `>` 与 `<`**；`gt/lt/gte/lte/eq/between/in/above/below/range` 全部 400 `unsupported operator`。
+- **`screen` 结果可疑**：`pe_ttm > 5` 返回 `items: []`（应有大量结果）→ `page_size`/`value` 类型或额外参数未探明；**Phase 5 使用前必须再验**（已在 5.x 前置记录）。
+- 计次：文档称 `batch`/`screen` 每次「计 10 次」配额。
+
+### 2.11 `lxlr` 的 `ts`（Q6）
+
+5303 条，`ts` 分布：min=0，max=5562，median=2791，`ts ≤ 60` 仅占 1.2%。
+
+- 样本：长鑫科技 `ts=242`、屹唐股份 `ts=22`，对应 `jdjlr` 分别为 23.3 亿 / 20.2 亿 → 与「连续净流入天数 × 日均净额」量级吻合。
+- `max=5562`（约 22 年）明显是脏值（停牌/复牌或数据源异常）。
+- **裁定**：语义为连续净流入天数；落库字段 `main_streak_days`，`ts > 1000` 截断为 `NULL` 并在质量门计数。
+
+---
+
+## 3. 对既有文档的修正（冲突项）
+
+| 位置 | 旧说法 | 实测修正 |
+|---|---|---|
+| `plans/2026-12-12-phase2-…md:46` | 「5 个股池约 30 天 → market_daily 最多回补约 1 个月」 | **错**。ztgc 1500 天前（2022-11-02）仍 200 → 可回补数年；仅受「字段早期缺失」限制 |
+| `plans/2026-12-12-phase2-…md:47` | 「板块资金只有当日快照」 | **正确**，确认：`/hibk/gnbk/` 无日期参数，`t` 恒为最新交易日 |
+| `plans/…:42` | 板块码口径冲突待裁定 | **已裁定**：`BK####`，与东财同码（BK0812 双向验证） |
+| `_raw/实测记录-正式证书.md` | 板块资金 `t` 全为同一时间戳 | 确认，且格式为**无空格** 18 位 |
+
+---
+
+## 4. 落地映射（Task 2.2–2.6）
+
+| 表 | 主键 | 数据源 | 关键口径 |
+|---|---|---|---|
+| `market_daily` | `trade_date` | 5 股池 + `ssjy/all` + `lup/limit` 均值 | 股池 57/6/15/183/155 计数；连板高度=`max(lbc)`；封成比均值来自股池内逐股 `lup/limit`（200 只可控）；涨跌家数按 §2.9 |
+| `sector_daily` | `(trade_date, sector_type, sector_code)` | `/hibk/gnbk/`、`/hibk/zjhhy/`、`/hizj/bk/`、`/hizj/zjh/` | `sector_code=BK####`；`t` 按 §2.5 解析；**只能从今日积累，不可回补** |
+| `money_flow_daily` | `(trade_date, code)` | `/higg/*`（当日截面）+ `/hsstock/history/transaction/`（历史回补） | 只落 `main_net` 与 `net_rate`；`hsl/cje/lczj` 恒 0 不落；`main_streak_days` 来自 `lxlr.ts`（>1000 置 NULL） |
+| `sector_map`（PG） | `(code, sector_type, industry_name)` | `/hszg/list/` 树 + `/hszg/gg/{code}/` + `/hszg/zg/{code}/` | `sector_type ∈ {sw1, sw2, concept, csrc_industry}`；`/hslt/sectorslist`、`/hslt/primarylist` 弃用 |
+| `factor_daily` | `(trade_date, code, factor_id)` | `/factor/list/` 动态清单 + `/factor/batch/`（POST，50×20 分块） | tier 全可用（含 pro）；`batch` 支持历史 `trade_date`；`screen` 待 Phase 5 再验 |
+
+**采集优先级**：`market_daily` → `money_flow_daily` → `factor_daily` → `sector_daily`（板块无法回补，越早开始积累越好）→ `sector_map`（一次性，可重复）。
+
+---
+
+## 5. 遗留待验（不阻塞 2.2–2.6，但需登记）
+
+1. **`/factor/screen/` 返回空**：`>` `<` 被接受但条件疑似未生效 → Phase 5.1 前必须再探明（可能需 `value` 为字符串 / 需 `factor_ids` 复数参数 / 需付费档）。
+2. **`/hslt/sectors/{name}/` 返回单对象**：URL 含中文，疑为编码或「按名称查单一板块」语义，暂不用。
+3. **`/hslt/primarylist/` 只有 `mc`**：数据结构异常，弃用，Phase 4/6 不用。
+4. **`sc` vs `dy` vs `dr` 的确切语义**：`sc=几板`、`dy=几天`、`dr∈{0,1}` 需 Phase 4.0（涨停池明细）时对照官网再定。
+5. **`vr/fr` 是否真的 ×100**：用 `ua/cje` 手算复核（样本缺 `cje` 无法验，Phase 4.0 补）。
+6. **`ts>1000` 的成因**：需抽样确认是停牌股还是脏数据。
+
+---
+
+## 6. 复现命令
+
+```bash
+# 环境变量只在本进程内，不落盘
+export MAIRUI_LICENCE=$(head -1 文件夹记录/lisence.md | sed 's/^[^：:]*[：:]//' | tr -d '\r\n ')
+
+# 全量探针（交易日，股池有数）
+PYTHONPATH=. .venv/Scripts/python.exe Script/probe_mairui_phase2.py \
+  --date 2026-12-11 --out 调研与需求分析/_raw/phase2_probe_20261211.json
+
+# 非交易日对照（验证股池 404 语义）
+PYTHONPATH=. .venv/Scripts/python.exe Script/probe_mairui_phase2.py \
+  --date 2026-12-13 --out 调研与需求分析/_raw/phase2_probe.json
+```

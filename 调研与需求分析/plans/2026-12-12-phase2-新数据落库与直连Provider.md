@@ -39,14 +39,14 @@ Phase 1 只完成了 Task 1–3，以下产物是本阶段的前提，**执行�
 
 ## Review Focus
 
-1. **板块码口径冲突（🔴 阻塞 schema 设计）**：`/hibk/gnbk/` 文档示例 `dm=gn_*`（`_raw/hanalyse.txt:10793`），正式证书实测 `BK0812`（`_raw/实测记录-正式证书.md:89`）、东财记录里 `BK0995` 正是麦蕊返回的「华为昇腾」码（`_raw/实测记录-东财板块K线.md:64`）。**Task 2.0 不裁定清楚，`sector_daily` 主键与 Phase 7 的打通都会错。**
-2. **`t` 不是交易日**：`/hibk/*`、`/hizj/*` 的 `t` 是「服务器更新时间 `yyyy-MM-ddHH:mm:ss`」（`_raw/hanalyse.txt:10757-10760`），落库必须用交易日历映射成 `trade_date`，否则周末/盘后跑批会写错日期。
-3. **市场级字段几乎都不存在**：涨停/跌停/炸板家数要自己 count 股池行；**全市场涨跌家数无现成字段**（唯一带 `up/ping/down` 的 `/ht/nbzj/lxgl/` 是沪深股通分板块口径，`_raw/hanalyse.txt:13935`）；**封成比只有个股级 `vr`**（`_raw/hsdata.txt:18152`）。任何「字段直接取」的写法都是错的。
-4. **历史深度**：
-   - 5 个股池约 **30 天**（`_raw/hsdata.txt:2588`）→ `market_daily` 最多回补约 1 个月；
-   - 板块资金三接口**只有当日快照**（实测 `t` 全为同一时间戳，`_raw/实测记录-正式证书.md:96-100`）→ `sector_daily` **不能回补，只能从今天起积累**；
-   - `/higg/*` 资金排名**只有当日截面**（`_raw/hanalyse.txt:11010`）→ 主力/散户净流入的历史必须用 `/hsstock/history/transaction/` 的 73 字段自算（口径见 `01-麦蕊接口能力全景.md:1538`），且 `st`/`et` **必须成对**，单侧返回 422（`_raw/hsdata.txt:10644`），单次 ≤365 自然日。
-5. **因子计次与历史**：`/factor/batch`（≤50 股 × ≤20 因子，可指定 `trade_date`，**计 10 次**，`_raw/factordata.txt:3956-3959`）是唯一可行的落库路径；`/factor/history` 单股单因子 ≤365 点、计 5 次（`_raw/factordata.txt:4636`）→ 回补 200×85 不可行。因子数量三处冲突（85 / 77 / 64）→ **必须动态拉 `/factor/list`，不硬编码**。未加购返回 403（`_raw/factordata.txt:102`）。
+1. **板块码口径（✅ 2.0 已裁定）**：`/hibk/gnbk/` 文档示例 `dm=gn_*`（`_raw/hanalyse.txt:10793`），正式证书实测 `BK0812`（`_raw/实测记录-正式证书.md:89`）。**2.0 用东财反查确认 `BK0812` 两边同为「贬值受益」→ 麦蕊 BK 码与东财同源同码**；`sector_daily.sector_code` 直接用 `BK####`，Phase 7 无需映射表（见 `_raw/实测记录-phase2接口.md` §2.4）。
+2. **`t` 不是交易日（✅ 2.0 已裁定）**：`/hibk/*`、`/hizj/*` 的 `t` 是「服务器更新时间」，且**两种格式并存**——`2026-12-1115:39:57`（无空格，18 位）与 `2026-12-11 15:00:00`（有空格，19 位）；`/hsstock/history/transaction/` 为纯日期 `2026-12-11`。统一用 `^(\d{4}-\d{2}-\d{2})` 取前缀（见 `_raw/实测记录-phase2接口.md` §2.5）。
+3. **市场级字段几乎都不存在**：涨停/跌停/炸板家数要自己 count 股池行；**全市场涨跌家数无现成字段**（唯一带 `up/ping/down` 的 `/ht/nbzj/lxgl/` 是沪深股通分板块口径，`_raw/hanalyse.txt:13935`）→ **2.0 裁定用 `/hsrl/ssjy/all/` 的 `p` vs `yc` 自算，并剔除 `dm` 首位 ∈ {5,1} 的 ETF/LOF/可转债**（7891 条里 2232 条是这类品种，不剔除会失真）；**封成比只有个股级 `vr`**，且 `vr`/`fr` 均为**百分数原值**（不除 100）。任何「字段直接取」的写法都是错的。
+4. **历史深度（✅ 2.0 已实测定量）**：
+   - 5 个股池**≥ 1500 自然日**（`ztgc/2022-11-02/` 仍 200）→ `market_daily` **可回补数年**（旧稿「约 30 天」被实测推翻）；注意 2024 前 `dm` 带 `sh/sz` 前缀且缺 `fbt/lbt/zbc/tj/lbc`；
+   - 板块资金三接口**只有当日快照**（实测 `t` 全为同一时间戳）→ `sector_daily` **不能回补，只能从今天起积累**（**优先级最高，越早开跑越好**）；
+   - `/higg/*` 资金排名**只有当日截面** → 主力/散户净流入的历史必须用 `/hsstock/history/transaction/` 自算（实测 **105 字段**，非 73），`st`/`et` 必须成对（单侧 422），单次 ≤365 自然日；主力净额 = `jlrddcjzl + jlrcddcjzl`（**无裸 `jlrdd` 键**）。
+5. **因子计次与历史**：`/factor/batch`（≤50 股 × ≤20 因子，可指定 `trade_date`，**计 10 次**，`_raw/factordata.txt:3956-3959`）是唯一可行的落库路径；`/factor/history` 单股单因子 ≤365 点、计 5 次（`_raw/factordata.txt:4636`）→ 回补 200×85 不可行。**2.0 实测 `/factor/list` = 85 个、11 分类、tier ∈ {free,plus,pro}，pro 档实测可用**；仍须动态拉清单，不硬编码。`/factor/screen` **只认 `>` `<`**，且 `pe_ttm>5` 返回空 items → 5.x 前必须再验。
 6. **调用量**：封成比均值要逐股调 `lup/limit`（单股接口）→ 200 只股池可控，全市场不可；板块内涨停聚集要用涨停池 `hy` 或 `sector_map` 聚合，不能逐股取。
 7. **`stock_industry` 写入语义冲突**：现有 `upsert_industries(code, industries)` 先 `DELETE FROM stock_industry WHERE code=%s` 再逐条插入（`WebAPI/stock_store.py:741-766`），主键是 `(code, industry_name)`——**多类型（申万/概念/证监会）写入会互相删除**，必须先改语义。
 8. **统一 reader 的口径保持**：`screening/factors.py:68-81` 的批量 SQL 用 `TRY_CAST(time_key AS TIMESTAMP)` + 「全库 max(time_key) 减 N 天」作窗口基准，迁移到 reader 时**口径必须逐字保持**（用回归测试钉住），否则选股结果会变。
@@ -56,9 +56,11 @@ Phase 1 只完成了 Task 1–3，以下产物是本阶段的前提，**执行�
 
 ### Task 2.0: Phase 2 接口实测与口径裁定（🔴 前置阻塞）
 
-> **执行状态（2026-12-12）**：⚠️ **Step 1 已完成**（脚本 `Script/probe_mairui_phase2.py`，覆盖 37 个端点，licence 脱敏、无 POST 用内部子类、未联网）。
-> **Step 2–4 待证书**：`MAIRUI_LICENCE` 未设置，实测、实测记录与口径裁定**尚未执行**——所以 Task 2.2–2.6 的 schema 仍不得开工。
-> 代码在 worktree `.worktrees/lane-base`（分支 `lane-base`，基于 `phase1-mairui`），**已提交 `3f9a4d2`**；按用户裁定**等 Phase 1 合并后再合入 main**。
+> **执行状态（2026-12-13）**：✅ **Step 1–4 全部完成**。
+> - Step 1：脚本 `Script/probe_mairui_phase2.py`（37 端点，licence 脱敏），已合入 main（`3f9a4d2` / `6dc29ad`）。
+> - Step 2：正式证书实测两轮 —— `--date 2026-12-11`（交易日）**36/37 成功**、`--date 2026-12-13`（周日）31/37（5 个股池 404，验证「非交易日 → 404」语义）。
+> - Step 3–4：裁定写入 `_raw/实测记录-phase2接口.md`（8 条口径 + 404/503 语义三分 + 对旧文档的 4 处修正）。
+> - **Task 2.2–2.6 解除阻塞**，可按裁定开工。原始输出：`_raw/phase2_probe.json`、`_raw/phase2_probe_20261211.json`（均无证书泄露，已校验）。
 
 **Files:**
 - Create: `Script/probe_mairui_phase2.py`（一次性实测脚本，**不进入生产链路**）
@@ -89,29 +91,31 @@ Phase 1 只完成了 Task 1–3，以下产物是本阶段的前提，**执行�
 | 因子 | `/factor/list/`、`/factor/categories/`、`/factor/batch/`（POST）、`/factor/screen/`（POST）、`/factor/history/{fid}/{code}/`、`/factor/percentile/{fid}/{code}/` | **实际因子数与 tier 分布**（实测 free 19 / plus 40 / pro 26）；`trade_date` 历史截面是否真可用；batch 的 50×20 上限；「计 N 次」的扣减口径（分钟还是日） |
 | 全市场 | `/hsrl/ssjy/all/` | 实际频率上限（连打 3 次看是否 429/503）；响应体积；`pc`/`cje` 字段名 |
 
-- [ ] **Step 2: 跑实测（需要证书）**
+- [x] **Step 2: 跑实测（需要证书）** ✅ 2026-12-13
 
 Run: `MAIRUI_LICENCE=<证书> PYTHONPATH=. .venv/Scripts/python.exe Script/probe_mairui_phase2.py --out 调研与需求分析/_raw/phase2_probe.json`
 Expected: 每组都有结果或明确错误；**无 503/429 风暴**（若出现立即停手并把 `min_interval` 调大后重跑）
+实际：交易日 36/37、周日 31/37，**无 429**；唯一 503 是 `/hsstock/lup/limit/{licence}`（短路由）upstream 不可用。
 
-- [ ] **Step 3: 写实测记录 + 口径裁定表**
+- [x] **Step 3: 写实测记录 + 口径裁定表** ✅ 见 `_raw/实测记录-phase2接口.md`
 
 `调研与需求分析/_raw/实测记录-phase2接口.md`，每项一行裁定。**必须明确回答的 8 个问题**：
 
-1. `/hibk/gnbk/` 的 `dm` 到底是 `gn_*` 还是 `BK*`？`/hibk/zjhhy/` 的 `dm`（文档 `hangye_ZC39`）呢？
-2. 板块三接口的 `t` 能否映射到交易日？盘后几点后取到当日最终值（文档「每日 15:40」）？
-3. 5 个股池的实际回溯天数；盘后取到的值是否为最终值（盘中每 10 分钟更新）。
-4. `lup/limit` 的 `vr`（封成比）量纲与口径；能否用涨停池 `zj`/`cje` 近似，偏差多大。
-5. 全市场涨跌家数：**是否有可用来源**；若无，是否接受用 `/hsrl/ssjy/all/` 的 `pc` 自行计数（1 次/分钟、约 1.9 MB）。
-6. `/hizj/lxlr/` 的 `ts` 是否可用；不可用则裁定「连续净流入天数由 `transaction` 序列自算」。
-7. `transaction` 的主力净流入口径公式是否成立（用一只票手算核对）。
-8. 因子：实际因子数、tier 分布、`trade_date` 历史截面是否可用、计次口径。
+1. `/hibk/gnbk/` 的 `dm` 到底是 `gn_*` 还是 `BK*`？→ **`BK####`，与东财同码（BK0812 双向验证）**；`/hibk/zjhhy/` 实测同样 `BK####`（文档 `hangye_ZC39` 不成立）。§2.4
+2. 板块三接口的 `t` 能否映射到交易日？→ **能**，但格式缺空格（`2026-12-1115:39:57`），取前 10 位；数据在 15:40 后为当日最终值。§2.5
+3. 5 个股池的实际回溯天数？→ **≥1500 自然日**（2022-11 仍 200）；**非交易日返回 404（确定性，不重试）**；2024 前 `dm` 带 `sh/sz` 前缀需归一化。§2.2/§2.3
+4. `lup/limit` 的 `vr` 量纲？→ **百分数原值**；不能用涨停池 `zj/cje` 近似（`zj` 是封单额但无成交额分母的可靠对账），单股重试后稳定。§2.7
+5. 全市场涨跌家数？→ **用 `/hsrl/ssjy/all/` 的 `p` vs `yc` 自算**，剔除 `dm` 首位 5/1（ETF/转债，占 28%）。§2.9
+6. `/hizj/lxlr/` 的 `ts`？→ **可用，= 连续净流入天数**，但有脏值（max 5562），>1000 置 NULL。§2.11
+7. `transaction` 主力净流入口径？→ 105 字段，无裸 `jlrdd`；**主力净额 = `jlrddcjzl + jlrcddcjzl`**。§2.8
+8. 因子：实际数与 tier？→ **85 个 / 11 分类 / tier free+plus+pro 全可用**；`trade_date` 历史截面可用；`batch`/`screen` 计 10 次；**`screen` 只认 `>` `<` 且返回可疑**。§2.10
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交** ✅ 2026-12-13
 
 ```bash
-git add Script/probe_mairui_phase2.py 调研与需求分析/_raw/实测记录-phase2接口.md 调研与需求分析/_raw/phase2_probe.json
+git add 调研与需求分析/_raw/实测记录-phase2接口.md 调研与需求分析/_raw/phase2_probe.json 调研与需求分析/_raw/phase2_probe_20261211.json
 git commit -m "调研：Phase 2 麦蕊接口实测与口径裁定（板块码/历史深度/封成比/因子计次）"
+# 探针脚本 Script/probe_mairui_phase2.py 已在 main（3f9a4d2）
 ```
 
 > **门禁**：本任务未完成前，Task 2.2–2.6 的 schema **不得开工**。若裁定结果与本计划假设冲突（尤其板块码、涨跌家数、`lxlr`），先改本计划再继续。
@@ -120,7 +124,7 @@ git commit -m "调研：Phase 2 麦蕊接口实测与口径裁定（板块码/�
 
 ### Task 2.1: 通用 DuckDB store（`DuckStore`）
 
-> **执行状态（2026-12-12）**：✅ **已实现**。`tests/DataAPI` 133 passed（基线 124 + 新增 9），`ruff` 通过。代码在 worktree `.worktrees/lane-base`（分支 `lane-base`），**已提交 `3f9a4d2`**；按用户裁定等 Phase 1 合并后再合入 main。
+> **执行状态（2026-12-12）**：✅ **已实现**。`tests/DataAPI` 133 passed（基线 124 + 新增 9），`ruff` 通过。代码在 worktree `.worktrees/lane-base`（分支 `lane-base`），**已提交 `3f9a4d2` 并合入 main（合并提交 `6dc29ad`）**。
 > 已确认的关键约束：复用 `KLineStore._connect`（含锁自旋）、`read_only` 不建库不建表、表名/`where`/`order_by` 列名白名单、只读写入抛 `RuntimeError`。
 > **偏离**：`_TABLES` 按要求留空（真实表由 2.2/2.3/2.4/2.6 注册）；测试用 `monkeypatch.setitem` 注册演示表。
 
