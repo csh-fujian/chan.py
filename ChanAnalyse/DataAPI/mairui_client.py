@@ -1,0 +1,255 @@
+# -*- coding: utf-8 -*-
+"""麦蕊（Mairui）HTTP 客户端。
+
+独立于数据源适配器的一层 HTTP 封装，集中处理麦蕊特有的：
+
+- 错误码映射：``101``/``102``/``107``/``108``/``403`` 等为永久错误，
+  ``103``/``429``/``503`` 为可重试错误；
+- 指数退避重试：最多 3 次（不含首次），5s → 10s → 20s，单次上限 60s；
+- 最小间隔限速：默认 0.05s（约 20 QPS，远低于 6000/分钟额度，避免 503）；
+- 证书保密：日志与异常信息中绝不出现 licence。
+
+响应不是 JSON（例如 nginx 404 HTML、302 跳转页）时抛
+``MairuiError(code=None, retryable=False)``，由上层决定是否失败开放。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+
+import requests
+
+log = logging.getLogger("mairui")
+
+#: 永久错误：重试也不会成功（超限/证书无效/未开通/未加购）。
+_NON_RETRYABLE_CODES = frozenset({101, 102, 107, 108, 403})
+#: 临时错误：值得退避后重试。
+_RETRYABLE_CODES = frozenset({103, 429, 503})
+_KNOWN_CODES = _NON_RETRYABLE_CODES | _RETRYABLE_CODES
+
+_MAX_RETRIES = 3
+_BACKOFF_SECONDS = (5.0, 10.0, 20.0)
+_MAX_BACKOFF_SECONDS = 60.0
+_TIMEOUT_SECONDS = 15.0
+
+#: 麦蕊错误响应形如 ``"108:未开通或已过期的量化Pro增强包"``。
+_ERROR_CODE_RE = re.compile(r"^\s*(\d{3})(?=\D|$)")
+
+# 模块级别名，便于测试替换时间源而不影响全局 time 模块。
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+
+class MairuiError(Exception):
+    """麦蕊接口错误。
+
+    :param code: 麦蕊错误码（HTTP 状态码或响应体中的 3 位码）；无法识别时为 ``None``。
+    :param retryable: 是否属于可退避重试的临时错误。
+    """
+
+    def __init__(self, message: str, code: int | None = None, retryable: bool = False):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+
+def _extract_known_code(text: str | None) -> int | None:
+    """从响应体开头提取已知的麦蕊错误码，未知码返回 ``None``。"""
+    if not text:
+        return None
+    match = _ERROR_CODE_RE.match(text)
+    if match is None:
+        return None
+    code = int(match.group(1))
+    return code if code in _KNOWN_CODES else None
+
+
+def _dict_error_code(data: dict) -> int | None:
+    """JSON 对象里的错误信息（``{"error": "107:..."}``）中的错误码。"""
+    for key in ("error", "err"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return _extract_known_code(value)
+    for key in ("msg", "message"):
+        value = data.get(key)
+        if isinstance(value, str):
+            code = _extract_known_code(value)
+            if code is not None:
+                return code
+    return None
+
+
+def _is_error_dict(data: dict) -> bool:
+    """``{"error": ...}`` / ``{"err": ...}`` 视为错误响应。"""
+    for key in ("error", "err"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+    return False
+
+
+class MairuiClient:
+    """麦蕊接口 HTTP 客户端（单实例顺序调用）。"""
+
+    def __init__(
+        self,
+        licence: str,
+        base_url: str = "https://api.mairui.club",
+        pro_base_url: str = "https://pro.mairui.club",
+        min_interval: float = 0.05,
+    ):
+        self._licence = licence or ""
+        self._base_url = base_url.rstrip("/")
+        self._pro_base_url = pro_base_url.rstrip("/")
+        self._min_interval = max(0.0, float(min_interval))
+        self._last_request_at: float | None = None
+        self._session = requests.Session()
+        # 串行化调用，避免多线程并发加压触发 503。
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ public
+    def get(
+        self,
+        path: str,
+        params: dict | None = None,
+        *,
+        pro: bool = False,
+    ) -> list | dict:
+        """请求麦蕊接口并返回解析后的 JSON。
+
+        :param path: 接口路径，可带或不带前导 ``/``；若含 licence，日志中会被脱敏。
+        :param params: 查询参数。
+        :param pro: 是否走 Pro 域名。
+        :raises MairuiError: 请求失败、错误码或响应非 JSON 时。
+        """
+        base_url = self._pro_base_url if pro else self._base_url
+        url = f"{base_url}/{path.lstrip('/')}"
+        safe_path = self._sanitize(path)
+
+        with self._lock:
+            return self._get_locked(url, params, safe_path)
+
+    def _get_locked(self, url: str, params: dict | None, safe_path: str) -> list | dict:
+        last_error: MairuiError | None = None
+        for attempt in range(_MAX_RETRIES + 1):
+            if attempt > 0:
+                delay = min(
+                    _BACKOFF_SECONDS[min(attempt - 1, len(_BACKOFF_SECONDS) - 1)],
+                    _MAX_BACKOFF_SECONDS,
+                )
+                log.warning(
+                    "麦蕊请求重试 %d/%d：path=%s code=%s 等待 %.0fs",
+                    attempt,
+                    _MAX_RETRIES,
+                    safe_path,
+                    last_error.code if last_error else None,
+                    delay,
+                )
+                _sleep(delay)
+
+            self._throttle()
+
+            try:
+                response = self._session.get(
+                    url,
+                    params=params,
+                    timeout=_TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                last_error = MairuiError(
+                    f"麦蕊请求网络异常：path={safe_path} ({type(exc).__name__})",
+                    code=None,
+                    retryable=True,
+                )
+                log.warning(
+                    "麦蕊请求网络异常：path=%s type=%s",
+                    safe_path,
+                    type(exc).__name__,
+                )
+                continue
+
+            try:
+                return self._parse_response(response, safe_path)
+            except MairuiError as exc:
+                last_error = exc
+                log.warning(
+                    "麦蕊请求失败：path=%s code=%s retryable=%s",
+                    safe_path,
+                    exc.code,
+                    exc.retryable,
+                )
+                if not exc.retryable:
+                    raise
+
+        if last_error is None:  # pragma: no cover - 循环内必赋值
+            raise MairuiError(f"麦蕊请求失败：path={safe_path} code=None", code=None)
+        raise last_error
+
+    # ----------------------------------------------------------------- private
+    def _throttle(self) -> None:
+        """保证相邻两次 HTTP 调用至少间隔 ``min_interval`` 秒。"""
+        now = _monotonic()
+        if self._min_interval > 0 and self._last_request_at is not None:
+            wait = self._min_interval - (now - self._last_request_at)
+            if wait > 0:
+                _sleep(wait)
+                now = _monotonic()
+        self._last_request_at = now
+
+    def _parse_response(self, response, safe_path: str) -> list | dict:
+        status = response.status_code
+        text = response.text or ""
+
+        try:
+            data = response.json()
+            json_ok = True
+        except ValueError:
+            data = None
+            json_ok = False
+
+        body_code = _extract_known_code(text)
+        dict_code = _dict_error_code(data) if isinstance(data, dict) else None
+        code = body_code if body_code is not None else dict_code
+
+        if code is not None:
+            raise self._error(safe_path, code)
+
+        if isinstance(data, dict) and _is_error_dict(data):
+            raise self._error(safe_path, None)
+
+        # 转发的 429/503、以及 403 等已知状态码。
+        if status in _KNOWN_CODES:
+            raise self._error(safe_path, status)
+
+        if status >= 400 or status < 200:
+            raise self._error(safe_path, None)
+
+        if not json_ok:
+            # nginx 404 HTML、302 页面等：无法识别的非 JSON 响应。
+            raise self._error(safe_path, None)
+
+        if isinstance(data, (list, dict)):
+            log.debug("麦蕊请求成功：path=%s", safe_path)
+            return data
+
+        raise self._error(safe_path, None)
+
+    @staticmethod
+    def _error(safe_path: str, code: int | None) -> MairuiError:
+        retryable = code in _RETRYABLE_CODES
+        return MairuiError(
+            f"麦蕊接口错误：path={safe_path} code={code} retryable={retryable}",
+            code=code,
+            retryable=retryable,
+        )
+
+    def _sanitize(self, text: str) -> str:
+        """日志/异常中脱敏 licence。"""
+        safe = str(text)
+        if self._licence:
+            safe = safe.replace(self._licence, "***")
+        return safe

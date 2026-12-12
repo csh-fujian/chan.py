@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""麦蕊 HTTP 客户端测试：错误码映射、退避重试、限速与不记证书。
+
+全部用 monkeypatch 替换 ``requests`` 调用，不触网。
+"""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from ChanAnalyse.DataAPI import mairui_client
+from ChanAnalyse.DataAPI.mairui_client import MairuiClient, MairuiError
+
+LICENCE = "TEST-LIC-9F96-SECRET-0C7F"
+
+
+class FakeResponse:
+    """最小 requests.Response 替身。"""
+
+    def __init__(self, status_code: int = 200, json_data=None, text: str = ""):
+        self.status_code = status_code
+        self._json_data = json_data
+        self.text = text if text else ("" if json_data is None else "json")
+
+    def json(self):
+        if self._json_data is None:
+            raise ValueError("response is not JSON")
+        return self._json_data
+
+
+class FakeSession:
+    """按顺序返回预设响应，并记录每次请求的时刻。"""
+
+    def __init__(self, responses, clock=None):
+        self._responses = list(responses)
+        self._clock = clock
+        self.calls = 0
+        self.times: list = []
+
+    def get(self, url, **kwargs):
+        self.calls += 1
+        if self._clock is not None:
+            self.times.append(self._clock["t"])
+        if not self._responses:
+            raise AssertionError("unexpected extra HTTP call")
+        return self._responses.pop(0)
+
+
+def make_client(monkeypatch, responses, *, min_interval=0.0, clock=None):
+    client = MairuiClient(LICENCE, min_interval=min_interval)
+    session = FakeSession(responses, clock=clock)
+    monkeypatch.setattr(client, "_session", session)
+    return client, session
+
+
+def patch_sleep(monkeypatch):
+    """替换模块级 sleep，记录退避时长且不真睡。"""
+    sleeps: list[float] = []
+    monkeypatch.setattr(mairui_client, "_sleep", lambda seconds: sleeps.append(seconds))
+    return sleeps
+
+
+def test_maps_101_to_non_retryable(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+    client, session = make_client(
+        monkeypatch,
+        [FakeResponse(200, text="101:当日调用次数已超限")],
+    )
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.code == 101
+    assert exc.value.retryable is False
+    assert session.calls == 1
+    assert sleeps == []
+
+
+def test_maps_102_to_non_retryable(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+    client, session = make_client(
+        monkeypatch,
+        [FakeResponse(200, text="102:证书无效")],
+    )
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.code == 102
+    assert exc.value.retryable is False
+    assert session.calls == 1
+    assert sleeps == []
+
+
+def test_maps_103_and_429_to_retryable(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+
+    client_103, session_103 = make_client(
+        monkeypatch, [FakeResponse(200, text="103:服务繁忙，请稍后再试")] * 4
+    )
+    with pytest.raises(MairuiError) as exc_103:
+        client_103.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+    assert exc_103.value.code == 103
+    assert exc_103.value.retryable is True
+    assert session_103.calls == 4
+    assert sleeps == [5.0, 10.0, 20.0]
+
+    sleeps.clear()
+    client_429, session_429 = make_client(
+        monkeypatch, [FakeResponse(429, text="429 Too Many Requests")] * 4
+    )
+    with pytest.raises(MairuiError) as exc_429:
+        client_429.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+    assert exc_429.value.code == 429
+    assert exc_429.value.retryable is True
+    assert session_429.calls == 4
+    assert sleeps == [5.0, 10.0, 20.0]
+
+
+def test_maps_108_and_403_to_non_retryable(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+
+    client_108, session_108 = make_client(
+        monkeypatch, [FakeResponse(200, text="108:未开通或已过期的量化Pro增强包")]
+    )
+    with pytest.raises(MairuiError) as exc_108:
+        client_108.get("/hsstock/pro/latest/000001.SZ/1/n/" + LICENCE, pro=True)
+    assert exc_108.value.code == 108
+    assert exc_108.value.retryable is False
+    assert session_108.calls == 1
+
+    client_403, session_403 = make_client(
+        monkeypatch, [FakeResponse(403, text="403 因子模块未开通，请加购量化Pro增强包或麦蕊因子包")]
+    )
+    with pytest.raises(MairuiError) as exc_403:
+        client_403.get("/factor/list/" + LICENCE, pro=True)
+    assert exc_403.value.code == 403
+    assert exc_403.value.retryable is False
+    assert session_403.calls == 1
+
+    assert sleeps == []
+
+
+def test_retries_on_503_then_succeeds(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+    payload = [{"t": "2026-12-11", "c": 12.1}]
+    client, session = make_client(
+        monkeypatch,
+        [
+            FakeResponse(503, text="503 Service Unavailable"),
+            FakeResponse(503, text="503 Service Unavailable"),
+            FakeResponse(200, json_data=payload),
+        ],
+    )
+
+    assert client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE) == payload
+    assert session.calls == 3
+    assert sleeps == [5.0, 10.0]
+
+
+def test_gives_up_after_max_attempts(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+    client, session = make_client(
+        monkeypatch, [FakeResponse(503, text="503 Service Unavailable")] * 4
+    )
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.code == 503
+    assert exc.value.retryable is True
+    assert session.calls == 4  # 首次 + 3 次重试
+    assert sleeps == [5.0, 10.0, 20.0]
+
+
+def test_enforces_min_interval_between_calls(monkeypatch):
+    clock = {"t": 1000.0}
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock["t"] += seconds
+
+    monkeypatch.setattr(mairui_client, "_sleep", fake_sleep)
+    monkeypatch.setattr(mairui_client, "_monotonic", lambda: clock["t"])
+
+    client, session = make_client(
+        monkeypatch,
+        [FakeResponse(200, json_data=[]), FakeResponse(200, json_data=[])],
+        min_interval=0.2,
+        clock=clock,
+    )
+
+    client.get("/tcalendar/list/2026/")
+    client.get("/tcalendar/list/2026/")
+
+    assert session.calls == 2
+    # 第二次请求必须在上次请求至少 0.2s 之后发生
+    assert session.times[1] - session.times[0] >= 0.2 - 1e-9
+    assert sum(sleeps) >= 0.2 - 1e-9
+
+
+def test_never_logs_licence(monkeypatch, caplog):
+    patch_sleep(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="mairui")
+
+    client, _ = make_client(
+        monkeypatch,
+        [
+            FakeResponse(200, json_data=[{"t": "2026-12-11"}]),
+            FakeResponse(200, text="102:证书无效"),
+        ],
+    )
+
+    path_with_licence = "/hsstock/history/000001.SZ/d/n/" + LICENCE
+    client.get(path_with_licence)
+    with pytest.raises(MairuiError) as exc:
+        client.get(path_with_licence)
+
+    assert LICENCE not in caplog.text
+    assert LICENCE not in str(exc.value)
+    # 日志确实记录了 path 与错误码
+    assert "102" in caplog.text
+    assert "/hsstock/history" in caplog.text
