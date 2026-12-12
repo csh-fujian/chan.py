@@ -24,11 +24,11 @@ from Data.snapshot_money_flow import (
 #: FakeClient 自带证书，避免用例依赖进程环境变量。
 LIC = "TESTLIC"
 
-MAIN_NET_PATH = f"/higg/zljlr/{LIC}"
-MAIN_RATE_PATH = f"/higg/zljlrl/{LIC}"
-RETAIL_NET_PATH = f"/higg/shzlr/{LIC}"
-RETAIL_RATE_PATH = f"/higg/shjlrl/{LIC}"
+NET_INFLOW_PATH = f"/higg/jlr/{LIC}"
+NET_RATE_PATH = f"/higg/jlrl/{LIC}"
 STREAK_PATH = f"/hizj/lxlr/{LIC}"
+#: 已废弃：/higg/zljlr|zljlrl|shzlr|shjlrl 实测与 transaction 自算比值 0.18–3.87，
+#: 不再用于主力/散户列（见 _raw/实测记录-phase2接口.md §2.14）。
 
 TRANSACTION_PATH = f"/hsstock/history/transaction/000001.SZ/{LIC}"
 
@@ -58,58 +58,100 @@ def _ranking_handler(by_path: dict):
     return handler
 
 
-def test_daily_cross_section_uses_ranking_endpoints():
-    """4 个排名接口各 1 次 + lxlr 1 次，按归一代码合并成截面行。"""
+def test_daily_cross_section_uses_transaction_for_main_net():
+    """主力/散户逐股 transaction 自算；总净流入取 /higg/jlr/ 且独立成列。
+
+    实测（§2.14）：``/higg/zljlr/`` 的 ``zljlr`` 与 transaction 自算比值
+    0.18–3.87，不能当主力净额。本条钉住两套口径不混用。
+    """
     client = FakeClient(
         _ranking_handler(
             {
-                MAIN_NET_PATH: [
+                NET_INFLOW_PATH: [
+                    {"t": "2026-12-1116:12:02", "dm": "000001", "jlr": -363423696.0}
+                ],
+                NET_RATE_PATH: [
+                    {"t": "2026-12-1116:12:02", "dm": "000001", "jlrl": -8.15}
+                ],
+                STREAK_PATH: [{"dm": "000001", "ts": 3}],
+                TRANSACTION_PATH: [
                     {
-                        "t": "2026-12-1116:12:02",
-                        "dm": "688825",
-                        "zljlr": 698120448.0,
-                        "zljlrl": 3.45,
-                        # 以下三列实测恒为 0，不得落库。
-                        "hsl": 0.0,
-                        "cje": 0.0,
-                        "lczj": 0.0,
+                        "t": "2026-12-11",
+                        "zmbtdcjzl": 1000.0,
+                        "zmbddcjzl": 500.0,
+                        "zmstdcjzl": 200.0,
+                        "zmsddcjzl": 100.0,
+                        "zmbzdcjzl": 300.0,
+                        "zmbxdcjzl": 50.0,
+                        "zmszdcjzl": 80.0,
+                        "zmsxdcjzl": 20.0,
                     }
                 ],
-                MAIN_RATE_PATH: [
-                    {"dm": "688825", "zljlrl": 3.45},
-                    {"dm": "000001", "zljlrl": 2.5},
-                ],
-                RETAIL_NET_PATH: [{"dm": "688825", "shjlr": -1000.0}],
-                RETAIL_RATE_PATH: [{"dm": "688825", "shjlrl": -1.25}],
-                STREAK_PATH: [{"dm": "688825", "ts": 242}],
             }
         )
     )
 
-    rows = collect_daily_cross_section(client, "2026-12-11")
+    rows = collect_daily_cross_section(client, "2026-12-11", codes=["sz.000001"])
 
-    assert [path for path, _ in client.calls] == [
-        MAIN_NET_PATH,
-        MAIN_RATE_PATH,
-        RETAIL_NET_PATH,
-        RETAIL_RATE_PATH,
-        STREAK_PATH,
-    ]
-    by_code = {row["code"]: row for row in rows}
-    assert set(by_code) == {"sh.688825", "sz.000001"}
-
-    row = by_code["sh.688825"]
+    paths = [path for path, _ in client.calls]
+    assert paths == [NET_INFLOW_PATH, NET_RATE_PATH, TRANSACTION_PATH, STREAK_PATH]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["code"] == "sz.000001"
     assert row["trade_date"] == "2026-12-11"
-    assert row["main_net_inflow"] == pytest.approx(698120448.0)
-    assert row["main_net_inflow_rate"] == pytest.approx(3.45)
-    assert row["retail_net_inflow"] == pytest.approx(-1000.0)
-    assert row["retail_net_inflow_rate"] == pytest.approx(-1.25)
-    assert row["main_streak_days"] == 242
-    assert row["source"] == "higg_ranking"
-    assert row["raw_main_buy"] is None
-    assert row["raw_main_sell"] is None
-    # hsl / cje / lczj 恒为 0，不得出现在落库行里。
-    assert not {"hsl", "cje", "lczj"} & set(row)
+    # 主力/散户来自 transaction（1000+500-200-100=1200；(300+50)-(80+20)=250）
+    assert row["main_net_inflow"] == pytest.approx(1200.0)
+    assert row["retail_net_inflow"] == pytest.approx(250.0)
+    # 总口径独立成列，不覆盖主力列
+    assert row["net_inflow"] == pytest.approx(-363423696.0)
+    assert row["net_inflow_rate"] == pytest.approx(-8.15)
+    assert row["main_streak_days"] == 3
+
+
+def test_daily_cross_section_trade_date_comes_from_data_t(caplog):
+    """传入日期与数据 ``t`` 不符时按数据日期落库并 warning（钉住 C1）。
+
+    早期实现把入参直接写进主键：``--date 2026-12-10`` 会把 12-11 的截面标成
+    12-10，并覆盖同键的历史行。
+    """
+    client = FakeClient(
+        _ranking_handler(
+            {
+                NET_INFLOW_PATH: [
+                    {"t": "2026-12-1116:12:02", "dm": "000001", "jlr": 1.0}
+                ],
+                STREAK_PATH: [],
+            }
+        )
+    )
+    with caplog.at_level("WARNING"):
+        rows = collect_daily_cross_section(client, "2026-12-10", codes=[])
+
+    assert rows and rows[0]["trade_date"] == "2026-12-11"
+    assert any("不一致" in r.message for r in caplog.records)
+
+
+def test_daily_cross_section_partial_failure_keeps_other_columns(caplog):
+    """任一接口失败只丢该列，不整轮抛错（失败开放，钉住 M3）。"""
+
+    def handler(path, params):
+        if path == NET_RATE_PATH:
+            return MairuiError("503", code=503, retryable=True)
+        if path == NET_INFLOW_PATH:
+            return [{"t": "2026-12-1116:12:02", "dm": "000001", "jlr": 5.0}]
+        if path == STREAK_PATH:
+            return []
+        return []
+
+    with caplog.at_level("WARNING"):
+        rows = collect_daily_cross_section(
+            FakeClient(handler), "2026-12-11", codes=[]
+        )
+
+    assert len(rows) == 1
+    assert rows[0]["net_inflow"] == pytest.approx(5.0)
+    assert rows[0]["net_inflow_rate"] is None
+    assert any("net_inflow_rate" in r.message for r in caplog.records)
 
 
 def test_streak_computed_from_series_when_lxlr_unavailable(caplog):
@@ -118,14 +160,14 @@ def test_streak_computed_from_series_when_lxlr_unavailable(caplog):
     def handler(path, params):
         if path == STREAK_PATH:
             return MairuiError("503", code=503, retryable=True)
-        return [{"t": "2026-12-1116:12:02", "dm": "688825", "zljlr": 1.0}]
+        return [{"t": "2026-12-1116:12:02", "dm": "688825", "jlr": 1.0}]
 
     client = FakeClient(handler)
     with caplog.at_level("WARNING"):
-        rows = collect_daily_cross_section(client, "2026-12-11")
+        rows = collect_daily_cross_section(client, "2026-12-11", codes=[])
 
     assert len(rows) == 1
-    assert rows[0]["main_net_inflow"] == pytest.approx(1.0)
+    assert rows[0]["net_inflow"] == pytest.approx(1.0)
     assert rows[0]["main_streak_days"] is None
     assert any("lxlr" in record.message for record in caplog.records)
 
@@ -247,10 +289,11 @@ def test_missing_fields_are_none():
     def daily_handler(path, params):
         if path == STREAK_PATH:
             return MairuiError("404", code=404, retryable=False)
-        return [{"dm": "688825"}]
+        # 只有 dm 与 t：所有数值字段缺失 → 必须全 None（不能伪装成 0）。
+        return [{"dm": "688825", "t": "2026-12-1116:12:02"}]
 
     daily_rows = collect_daily_cross_section(
-        FakeClient(daily_handler), "2026-12-11"
+        FakeClient(daily_handler), "2026-12-11", codes=[]
     )
     assert len(daily_rows) == 1
     for column in (
@@ -258,6 +301,8 @@ def test_missing_fields_are_none():
         "main_net_inflow_rate",
         "retail_net_inflow",
         "retail_net_inflow_rate",
+        "net_inflow",
+        "net_inflow_rate",
         "main_streak_days",
         "raw_main_buy",
         "raw_main_sell",
@@ -293,6 +338,8 @@ def test_write_rows_upserts_money_flow_daily(tmp_db_path):
             "main_net_inflow_rate": None,
             "retail_net_inflow": 250.0,
             "retail_net_inflow_rate": None,
+            "net_inflow": None,
+            "net_inflow_rate": None,
             "main_streak_days": 1,
             "raw_main_buy": 1500.0,
             "raw_main_sell": 300.0,

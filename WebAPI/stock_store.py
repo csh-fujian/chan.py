@@ -540,8 +540,11 @@ def list_stocks(
     where_clause = ""
     join_clause = ""
     if industry:
+        # 只看 akshare 旧行：sector_map 的「银行」与 akshare 的「银行」同名不同型，
+        # 不加条件会让同一只股在 JOIN 后重复出现、COUNT(*) 虚高导致分页错乱。
         join_clause = "JOIN stock_industry si ON s.code = si.code"
         conditions.append("si.industry_name = %s")
+        conditions.append("si.sector_type IS NULL")
         params.append(industry)
         where_clause = "WHERE " + " AND ".join(conditions)
     elif conditions:
@@ -550,8 +553,9 @@ def list_stocks(
     try:
         with conn.cursor() as cur:
             # count
+            # 用 DISTINCT 计数：JOIN 多行时 COUNT(*) 会把同一只股算多次。
             cur.execute(
-                f"SELECT COUNT(*) FROM stock s {join_clause} {where_clause}",
+                f"SELECT COUNT(DISTINCT s.code) FROM stock s {join_clause} {where_clause}",
                 params,
             )
             total = cur.fetchone()[0]
@@ -605,7 +609,11 @@ def _get_industries_for_code(code: str) -> list[dict]:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT industry_name, rank, is_primary FROM stock_industry WHERE code=%s ORDER BY rank",
+                # 只取 akshare 旧行（sector_type IS NULL）。Phase 2 起
+                # sector_map 会写入 sw1/sw2/gn/csrc/region 多类型归属，
+                # 不过滤会让单股行业列表膨胀到 30+ 条并污染下游。
+                "SELECT industry_name, rank, is_primary FROM stock_industry "
+                "WHERE code=%s AND sector_type IS NULL ORDER BY rank",
                 (code,),
             )
             rows = cur.fetchall()
@@ -872,7 +880,9 @@ def get_top_industries(code: str, limit: int = 3) -> list[dict]:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT industry_name, rank, is_primary FROM stock_industry WHERE code=%s ORDER BY rank LIMIT %s",
+                # sector_map 行 rank=0，不加过滤会顶掉 akshare 的 1/2/3。
+                "SELECT industry_name, rank, is_primary FROM stock_industry "
+                "WHERE code=%s AND sector_type IS NULL ORDER BY rank LIMIT %s",
                 (code, limit),
             )
             rows = cur.fetchall()
@@ -909,7 +919,7 @@ def list_stock_codes(codes: Optional[list[str]] = None) -> list[str]:
 SECTOR_TYPES = ("sw1", "sw2", "gn", "csrc", "region")
 
 
-def upsert_sector_map(rows: list[dict]) -> int:
+def upsert_sector_map(rows: list[dict], *, ensure: bool = True) -> int:
     """按 ``(code, sector_type, industry_name)`` 幂等写入板块归属，返回写入行数。
 
     与 ``upsert_industries`` 的区别：**不整 code 删除**，同一条股票可以同时保留
@@ -926,10 +936,15 @@ def upsert_sector_map(rows: list[dict]) -> int:
 
     输入中重复的键只保留最后一条（PostgreSQL 的 ``ON CONFLICT DO UPDATE``
     不允许同一条语句触碰同一行两次）。
+
+    :param ensure: 是否先执行惰性 DDL。批量循环（如按叶子板块逐批写入）应
+        只在第一批传 ``True``：``_ensure_tables`` 每次开新连接跑约 40 条 DDL，
+        1464 个节点会变成上千次全量 DDL。
     """
     if not rows:
         return 0
-    _ensure_tables()
+    if ensure:
+        _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
         return 0

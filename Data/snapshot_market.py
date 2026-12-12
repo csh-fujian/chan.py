@@ -235,6 +235,8 @@ def collect_market_daily(
         row["seal_ratio_mean"] = sum(vr_values) / len(vr_values)
 
     # 全市场：股票口径自算涨跌家数与成交额。
+    # 关键：只有真的取到有效值才写数值；「接口成功但字段全缺 / 股票被过滤光」
+    # 时保持 None（0 会被 Phase 3 当成「全市场 0 家上涨」）。
     all_rows = _list_or_none(client, f"/hsrl/ssjy/all/{licence}", "全市场快照")
     if all_rows is not None:
         stock_rows = [
@@ -244,25 +246,31 @@ def collect_market_daily(
             and str(item.get("dm") or "")[:1] in _STOCK_PREFIX
         ]
         turnover = 0.0
+        amount_seen = False
         up = down = flat = 0
+        price_seen = False
         for item in stock_rows:
             amount = num_or_none(item.get("cje"))
             if amount is not None:
                 turnover += amount
+                amount_seen = True
             price = num_or_none(item.get("p"))
             prev_close = num_or_none(item.get("yc"))
-            if price is None or prev_close is None:
+            if not price or not prev_close:
                 continue
+            price_seen = True
             if price > prev_close:
                 up += 1
             elif price < prev_close:
                 down += 1
             else:
                 flat += 1
-        row["turnover_total"] = turnover
-        row["up_count"] = up
-        row["down_count"] = down
-        row["flat_count"] = flat
+        if amount_seen:
+            row["turnover_total"] = turnover
+        if price_seen:
+            row["up_count"] = up
+            row["down_count"] = down
+            row["flat_count"] = flat
 
     return row
 

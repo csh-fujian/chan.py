@@ -56,7 +56,10 @@ _TABLES: dict[str, str] = {
         "PRIMARY KEY (trade_date)"
     ),
     # 板块每日快照（Task 2.3）：当日 + 3/5/10 日涨跌与净流入。
-    # sector_code 为 BK####（概念/证监会行业）或 sw_*/sw2_*（申万，来自板块树）。
+    # 词表：sector_type ∈ {concept, csrc_industry}，sector_code 为 BK####（与东财同码）。
+    # 申万（sw1/sw2）**不在这张表**——它只出现在 PG 的 stock_industry
+    # （sector_type ∈ {sw1,sw2,gn,csrc,region}），因为板块树给的是成分归属而非资金。
+    # 两套词表不要跨表直接 join，概念用 BK 码、申万用 sw_* 码。
     "sector_daily": (
         "trade_date VARCHAR, "
         "sector_type VARCHAR, "
@@ -78,6 +81,8 @@ _TABLES: dict[str, str] = {
     # 个股资金日序列（Task 2.4）：当日截面 + transaction 历史回补。
     # main_net_inflow = (zmbddcjzl+zmbtdcjzl) − (zmsddcjzl+zmstdcjzl)，见
     # 实测记录 §2.8（bdm* 与 zm* 是同一笔两侧，jlr* 系列不可用）。
+    # net_inflow / net_inflow_rate 是**另一口径**（全市场总净流入，来自
+    # /higg/jlr/）：实测与主力口径比值 0.18–3.87 不稳定，两列不可混用。
     "money_flow_daily": (
         "trade_date VARCHAR, "
         "code VARCHAR, "
@@ -85,6 +90,8 @@ _TABLES: dict[str, str] = {
         "main_net_inflow_rate DOUBLE, "
         "retail_net_inflow DOUBLE, "
         "retail_net_inflow_rate DOUBLE, "
+        "net_inflow DOUBLE, "
+        "net_inflow_rate DOUBLE, "
         "main_streak_days INTEGER, "
         "raw_main_buy DOUBLE, "
         "raw_main_sell DOUBLE, "

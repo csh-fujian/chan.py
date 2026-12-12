@@ -371,3 +371,64 @@ def test_legacy_upsert_dedupes_duplicate_names(pg_conn, monkeypatch):
             "WHERE code='sz.000001' AND industry_name='银行'"
         )
         assert cur.fetchone()[0] == 1
+
+
+@pg_only
+def test_legacy_read_paths_ignore_sector_map_rows(pg_conn, monkeypatch):
+    """sector_map 行不得污染既有读路径（钉住 review C2）。
+
+    同一 code 同时有 akshare 旧行（rank 0/1）与 sector_map 行（rank 全 0）：
+    - ``get_top_industries`` 仍返回 akshare 那两条；
+    - ``_get_industries_for_code`` 不膨胀；
+    - ``list_stocks(industry=...)`` 的 COUNT 不因 JOIN 重复而虚高。
+    """
+    from WebAPI import stock_store
+
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+
+    # akshare 旧行（sector_type 为 NULL，rank 0/1）
+    stock_store.upsert_industries(
+        "sz.000001",
+        [
+            {"name": "银行", "rank": 0, "is_primary": True},
+            {"name": "金融", "rank": 1, "is_primary": False},
+        ],
+    )
+    # sector_map 行（rank 也是 0，若不过滤会顶掉 akshare）
+    stock_store.upsert_sector_map(
+        [
+            {"code": "sz.000001", "sector_type": "sw1", "industry_name": "A股-申万行业-银行", "sector_code": "sw_yx", "rank": 0, "is_primary": True},
+            {"code": "sz.000001", "sector_type": "gn", "industry_name": "概念X", "sector_code": "gn_x", "rank": 0, "is_primary": False},
+            {"code": "sz.000001", "sector_type": "csrc", "industry_name": "证监会Y", "sector_code": "hangye_Y", "rank": 0, "is_primary": False},
+        ]
+    )
+
+    top = stock_store.get_top_industries("sz.000001", 2)
+    assert [row["name"] for row in top] == ["银行", "金融"]
+
+    listed = stock_store._get_industries_for_code("sz.000001")
+    assert sorted(row["name"] for row in listed) == ["金融", "银行"]
+
+    page = stock_store.list_stocks(industry="银行", page=1, page_size=10)
+    assert page["total"] == 1
+    assert [item["code"] for item in page["items"]] == ["sz.000001"]
+
+
+def test_upsert_sector_map_skips_ddl_when_ensure_false(monkeypatch):
+    """``ensure=False`` 时不再执行惰性 DDL（钉住 review M4）。
+
+    批量循环（1464 个板块节点）只应在第一批建表，否则变成上千次全量 DDL。
+    """
+    from WebAPI import stock_store
+
+    calls: list[int] = []
+    monkeypatch.setattr(stock_store, "_ensure_tables", lambda: calls.append(1))
+    monkeypatch.setattr(stock_store, "_get_pg_conn", lambda: None)
+
+    rows = [{"code": "sz.000001", "sector_type": "sw1", "industry_name": "银行"}]
+    stock_store.upsert_sector_map(rows)
+    assert len(calls) == 1
+    stock_store.upsert_sector_map(rows, ensure=False)
+    assert len(calls) == 1, "ensure=False 不应再跑 DDL"

@@ -151,3 +151,49 @@ def test_post_error_never_logs_licence(monkeypatch, caplog):
     assert LICENCE not in caplog.text
     assert LICENCE not in str(exc.value)
     assert "403" in caplog.text
+
+
+def _any_method_session(responses):
+    """记录 get/post 全部调用的 session 替身（timeout 透传用例专用）。"""
+
+    class Session:
+        def __init__(self):
+            self.responses = list(responses)
+            self.calls = []
+
+        def _next(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            return self.responses.pop(0)
+
+        def get(self, url, **kwargs):
+            return self._next("get", url, **kwargs)
+
+        def post(self, url, **kwargs):
+            return self._next("post", url, **kwargs)
+
+    return Session()
+
+
+def test_timeout_passed_to_get_and_post(monkeypatch):
+    """构造参数 ``timeout`` 透传给 session.get / session.post（钉住 review Minor 9）。"""
+    client = MairuiClient(LICENCE, min_interval=0.0, retries=0, timeout=42.0)
+    session = _any_method_session(
+        [FakeResponse(200, {"ok": 1}), FakeResponse(200, {"ok": 2})]
+    )
+    monkeypatch.setattr(client, "_session", session)
+
+    client.get("/x/{lic}")
+    client.post("/y/{lic}", {"a": 1})
+
+    assert session.calls[0][2]["timeout"] == pytest.approx(42.0)
+    assert session.calls[1][2]["timeout"] == pytest.approx(42.0)
+
+
+def test_default_timeout_stays_five_seconds(monkeypatch):
+    """不传 timeout 时仍是历史默认 5s（既有调用方行为不变）。"""
+    client = MairuiClient(LICENCE, min_interval=0.0, retries=0)
+    session = _any_method_session([FakeResponse(200, {"ok": 1})])
+    monkeypatch.setattr(client, "_session", session)
+
+    client.get("/x/{lic}")
+    assert session.calls[0][2]["timeout"] == pytest.approx(5.0)

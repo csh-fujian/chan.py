@@ -184,3 +184,52 @@ def test_upsert_is_idempotent_for_same_date(tmp_db_path, monkeypatch):
 
     assert len(df) == 1
     assert int(df.iloc[0]["limit_up_count"]) == 4
+
+
+def test_all_market_rows_without_fields_leaves_none(tmp_db_path):
+    """全市场接口成功但字段全缺 → 三项必须 None，不能写 0（钉住 review M1）。
+
+    0 会被 Phase 3 当成「全市场 0 家上涨 / 0 元成交」。
+    """
+
+    def fake_get(path, params=None):
+        if "ssjy/all" in path:
+            # 行存在、dm 是股票，但 cje / p / yc 全部缺失
+            return [{"dm": "000001"}, {"dm": "600519"}]
+        if "ztgc" in path:
+            return []
+        return []
+
+    class FakeClient:
+        def get(self, path, params=None):
+            return fake_get(path, params)
+
+    row = sm.collect_market_daily(
+        FakeClient(), "2026-12-11", codes=[], licence="TESTLIC"
+    )
+    assert row["turnover_total"] is None
+    assert row["up_count"] is None
+    assert row["down_count"] is None
+    assert row["flat_count"] is None
+
+
+def test_all_market_rows_filtered_out_leaves_none(tmp_db_path):
+    """全市场全是 ETF/转债（被前缀过滤光）→ 三项保持 None。"""
+
+    def fake_get(path, params=None):
+        if "ssjy/all" in path:
+            return [
+                {"dm": "510300", "p": 4.0, "yc": 3.9, "cje": 1e8},
+                {"dm": "113050", "p": 100.0, "yc": 99.0, "cje": 1e7},
+            ]
+        return []
+
+    class FakeClient:
+        def get(self, path, params=None):
+            return fake_get(path, params)
+
+    row = sm.collect_market_daily(
+        FakeClient(), "2026-12-11", codes=[], licence="TESTLIC"
+    )
+    assert row["turnover_total"] is None
+    assert row["up_count"] is None

@@ -193,6 +193,24 @@ def _flatten_batch(
         log.warning("因子批量响应缺少 data.items，跳过该批")
         return []
 
+    # 服务端在 data.trade_date 回显它实际服务的日期（YYYYMMDD）。与请求不符
+    # 说明服务端回落到了别的交易日（非交易日 / 数据未更新），必须跳过该批，
+    # 否则会把 A 日的因子值标成 B 日，且没有任何信号能发现。
+    served = None
+    if isinstance(payload, dict):
+        served = payload.get("trade_date")
+    if served is not None:
+        served_text = str(served).strip()
+        expected = trade_date.replace("-", "")
+        if served_text and served_text != expected:
+            log.warning(
+                "因子批量服务端交易日 %s 与请求 %s 不符，跳过该批（%d 个代码）",
+                served_text,
+                expected,
+                len(items),
+            )
+            return []
+
     rows: list[dict] = []
     for raw_code, values in items.items():
         normalized = normalize_stock_code(raw_code)
@@ -468,7 +486,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # /factor/batch 20 因子 × 50 股服务端计算常超 5 秒（实测 ReadTimeout），
     # 本脚本专用长超时客户端；get 类端点同样受益（全市场快照亦可能偏慢）。
-    client = MairuiClient(licence, timeout=BATCH_TIMEOUT_SECONDS)
+    # retries=0：batch 单批超时可达 90s，内层 3 次重试 + 退避最坏约 395s；
+    # 20 个 chunk 会撑爆 EOD 的 600s 上限，因此由脚本自己决定放弃而不是客户端重试。
+    client = MairuiClient(
+        licence, timeout=BATCH_TIMEOUT_SECONDS, retries=0
+    )
     try:
         catalog = fetch_factor_catalog(client)
     except MairuiError as exc:

@@ -68,6 +68,7 @@ import argparse
 import logging
 import os
 import sys
+from collections import Counter
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -95,21 +96,11 @@ MAX_STREAK_DAYS = 1000
 MAX_SPAN_DAYS = 365
 #: 官方净额与自算净额的告警容差。
 
-#: 当日截面：4 个排名接口各 1 次（路径模板、列分组、响应字段名）。
-_RANKING_CALLS = (
-    ("/higg/zljlr/{licence}", "main_net", "zljlr"),
-    ("/higg/zljlrl/{licence}", "main_rate", "zljlrl"),
-    ("/higg/shzlr/{licence}", "retail_net", "shjlr"),
-    ("/higg/shjlrl/{licence}", "retail_rate", "shjlrl"),
-)
-
-#: 列分组 → 落库列名。
-_GROUP_COLUMNS = {
-    "main_net": "main_net_inflow",
-    "main_rate": "main_net_inflow_rate",
-    "retail_net": "retail_net_inflow",
-    "retail_rate": "retail_net_inflow_rate",
-}
+#: 全市场总净流入 + 净流入率（**独立口径**，不并入主力列）。
+#: 实测（§2.14）：``/higg/zljlr/`` 的 ``zljlr`` 与 ``transaction`` 自算主力净额
+#: 比值 0.18–3.87，无稳定关系 —— 主力净额一律由 ``transaction`` 自算。
+_NET_INFLOW_PATH = "/higg/jlr/{licence}"
+_NET_RATE_PATH = "/higg/jlrl/{licence}"
 
 _STREAK_PATH = "/hizj/lxlr/{licence}"
 _TRANSACTION_PATH = "/hsstock/history/transaction/{code}/{licence}"
@@ -158,6 +149,8 @@ def _new_row(trade_date: str, code: str, source: str, collected_at: str) -> dict
         "main_net_inflow_rate": None,
         "retail_net_inflow": None,
         "retail_net_inflow_rate": None,
+        "net_inflow": None,
+        "net_inflow_rate": None,
         "main_streak_days": None,
         "raw_main_buy": None,
         "raw_main_sell": None,
@@ -198,40 +191,127 @@ def collect_daily_cross_section(
     client,
     trade_date: str,
     *,
+    codes,
     licence: str | None = None,
 ) -> list[dict]:
-    """采集当日个股资金截面（4 个排名接口各 1 次）。
+    """采集当日个股资金（主力/散户逐股 ``transaction`` 自算 + 总净流入排名）。
 
-    :param client: 具备 ``get(path)`` 的客户端（生产为 ``MairuiClient``）。
-    :param trade_date: 交易日 ``YYYY-MM-DD``；直接写入 ``trade_date`` 列
-        （接口无日期参数，返回的就是服务端最新交易日，实测 ``t`` 即该日）。
-    :param licence: 证书；省略时依次取客户端 ``_licence`` / ``MAIRUI_LICENCE``。
-    :return: 按 ``code`` 升序的行列表，每行含 11 个落库列。
-    :raises MairuiError: 任一排名接口失败（截面不完整时不静默写半张表）。
+    口径（``_raw/实测记录-phase2接口.md`` §2.8 / §2.14）：
+
+    - 主力净额 = ``(zmbdd+zmbtd) − (zmsdd+zmstd)``，与历史回补**同一个函数**，
+      保证同日同源；
+    - ``/higg/zljlr/`` 的 ``zljlr`` 实测与 transaction 自算比值 0.18–3.87
+      （5 只样本无稳定关系），**不能**当主力净额用；
+    - ``net_inflow`` / ``net_inflow_rate`` 取 ``/higg/jlr|jlrl/`` 的总口径，
+      独立成列，不与主力混用；
+    - ``trade_date`` 取数据自身 ``t`` 的日期（排名接口无日期参数），与入参
+      不符时 warning 并按数据日期落库。早期实现把入参直接写进主键：``--date``
+      回补会把当日截面标成另一天，并覆盖同键的历史行。
+
+    :param codes: 股池（项目格式 ``sz.000001``）；主力/散户逐股取数用。
+    :param trade_date: 期望交易日，仅用于对账。
+    :return: 按 ``code`` 升序的行列表；全部接口都失败时返回 ``[]``。
     """
     if not trade_date:
         raise ValueError("collect_daily_cross_section 需要 trade_date")
     licence = _resolve_licence(client, licence)
     collected_at = _now_iso()
     rows: dict[str, dict] = {}
+    dates: list[str] = []
 
-    for path_template, group, field in _RANKING_CALLS:
-        data = client.get(path_template.format(licence=licence))
-        column = _GROUP_COLUMNS[group]
+    def _row_of(code: str, source: str) -> dict:
+        row = rows.get(code)
+        if row is None:
+            row = rows[code] = _new_row(trade_date, code, source, collected_at)
+        return row
+
+    # 1) 全市场总净流入（各 1 次请求；失败只丢这两列）
+    for path_template, column in (
+        (_NET_INFLOW_PATH, "net_inflow"),
+        (_NET_RATE_PATH, "net_inflow_rate"),
+    ):
+        try:
+            data = client.get(path_template.format(licence=licence))
+        except MairuiError as exc:
+            log.warning("全市场净流入接口失败，%s 留 None：%s", column, exc)
+            continue
         for item in _iter_items(data):
+            raw_date = trade_date_of(item.get("t"))
+            if raw_date:
+                dates.append(raw_date)
             code = normalize_stock_code(item.get("dm"))
             if code is None:
-                log.debug("跳过无法归一的代码：dm=%r", item.get("dm"))
                 continue
-            row = rows.get(code)
+            _row_of(code, "higg_ranking")[column] = num_or_none(
+                item.get("jlr" if column == "net_inflow" else "jlrl")
+            )
+
+    # 2) 逐股 transaction 自算主力/散户（与历史回补同源同口径）
+    for code in codes:
+        target = normalize_stock_code(code)
+        if target is None:
+            continue
+        path = _TRANSACTION_PATH.format(
+            code=_mairui_stock_code(target), licence=licence
+        )
+        try:
+            data = client.get(path, params={"st": trade_date, "et": trade_date})
+        except MairuiError as exc:
+            log.warning("transaction 当日取数失败，跳过 %s：%s", target, exc)
+            continue
+        for item in _iter_items(data):
+            raw_date = trade_date_of(item.get("t"))
+            if not raw_date:
+                continue
+            dates.append(raw_date)
+            try:
+                computed = _transaction_row(item, raw_date, target, collected_at)
+            except Exception as exc:  # noqa: BLE001 - 单行异常不中断整轮
+                log.warning("transaction 行解析失败，跳过 %s %s：%s", target, raw_date, exc)
+                continue
+            row = rows.get(target)
             if row is None:
-                row = rows[code] = _new_row(
-                    trade_date, code, "higg_ranking", collected_at
-                )
-            row[column] = num_or_none(item.get(field))
+                rows[target] = computed
+            else:
+                # 总口径列保留，主力列以 transaction 为准。
+                for key in (
+                    "trade_date",
+                    "main_net_inflow",
+                    "main_net_inflow_rate",
+                    "retail_net_inflow",
+                    "retail_net_inflow_rate",
+                    "raw_main_buy",
+                    "raw_main_sell",
+                ):
+                    row[key] = computed[key]
+                row["source"] = "transaction"
+
+    data_date = _resolve_data_date(dates, trade_date)
+    if data_date is None:
+        log.warning("当日资金接口未返回任何可解析的交易日（t），不落库")
+        return []
+    for row in rows.values():
+        row["trade_date"] = data_date
 
     _apply_streak_from_lxlr(client, licence, rows)
     return [rows[code] for code in sorted(rows)]
+
+
+def _resolve_data_date(dates: list[str], requested: str) -> str | None:
+    """按数据自身 ``t`` 定交易日；与入参不符时 warning（数据是事实）。"""
+    if not dates:
+        return None
+    counts = Counter(dates)
+    data_date = counts.most_common(1)[0][0]
+    if len(counts) > 1:
+        log.warning("资金接口返回的交易日不一致：%s，取最多数 %s", dict(counts), data_date)
+    if requested and requested != data_date:
+        log.warning(
+            "调用方指定交易日 %s 与数据自身 t 的日期 %s 不一致，按数据日期落库",
+            requested,
+            data_date,
+        )
+    return data_date
 
 
 def _apply_streak_from_lxlr(client, licence: str, rows: dict[str, dict]) -> None:
@@ -484,7 +564,7 @@ def main(argv=None) -> int:
         help="对 --codes-file/--codes 的股池回补最近 N 个自然日（默认 0 不回补）",
     )
     parser.add_argument(
-        "--codes-file", help="股池文件（每行一个代码）"
+        "--codes-file", help="股池文件（每行一个代码）；未提供时该任务退出码 2"
     )
     parser.add_argument(
         "--codes", help="逗号分隔的股票代码（与 --codes-file 二选一）"
@@ -504,26 +584,30 @@ def main(argv=None) -> int:
         return 2
 
     trade_date = args.date or _default_trade_date()
+    codes = _load_codes(args.codes_file, args.codes)
+    if not codes:
+        log.error(
+            "需要股池：--codes-file 或 --codes（主力/散户逐股 transaction 取数）。"
+            "默认股池未内置 —— 请显式提供，避免静默采空。"
+        )
+        return 2
     client = MairuiClient(licence)
     try:
-        daily_rows = collect_daily_cross_section(client, trade_date, licence=licence)
+        # 当日截面：主力/散户逐股 transaction，总净流入取全市场排名。
+        daily_rows = collect_daily_cross_section(
+            client, trade_date, codes=codes, licence=licence
+        )
         historical_rows: list[dict] = []
         if args.backfill_days > 0:
-            codes = _load_codes(args.codes_file, args.codes)
-            if not codes:
-                log.warning(
-                    "--backfill-days 需要 --codes-file 或 --codes，跳过历史回补"
-                )
-            else:
-                end = date.fromisoformat(trade_date)
-                start = end - timedelta(days=args.backfill_days - 1)
-                historical_rows = backfill_from_transaction(
-                    client,
-                    codes,
-                    start.isoformat(),
-                    end.isoformat(),
-                    licence=licence,
-                )
+            end = date.fromisoformat(trade_date)
+            start = end - timedelta(days=args.backfill_days - 1)
+            historical_rows = backfill_from_transaction(
+                client,
+                codes,
+                start.isoformat(),
+                end.isoformat(),
+                licence=licence,
+            )
     except (MairuiError, ValueError) as exc:
         log.error("采集失败：%s", exc)
         return 1

@@ -344,12 +344,23 @@ def _load_known_codes(codes: Optional[list[str]] = None) -> set[str]:
 
 
 def _make_writer(dry_run: bool):
-    """dry-run 时不落库；否则返回 ``upsert_sector_map``。"""
+    """dry-run 时不落库；否则返回「只在首批建表」的 ``upsert_sector_map`` 包装。
+
+    ``_ensure_tables`` 每次新开连接跑约 40 条 DDL；按叶子板块逐批写入时
+    （1464 个节点）如果每批都建表，会变成上千次全量 DDL。
+    """
     if dry_run:
         return None
     from WebAPI import stock_store
 
-    return stock_store.upsert_sector_map
+    state = {"first": True}
+
+    def writer(rows):
+        result = stock_store.upsert_sector_map(rows, ensure=state["first"])
+        state["first"] = False
+        return result
+
+    return writer
 
 
 def _print_stats(kind: str, stats: dict) -> None:

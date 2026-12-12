@@ -280,3 +280,62 @@ def test_client_for_batch_uses_long_timeout(monkeypatch):
     sf.main(["--date", "2026-12-11", "--dry-run"])
     assert captured.get("timeout") == sf.BATCH_TIMEOUT_SECONDS
     assert sf.BATCH_TIMEOUT_SECONDS > 5.0
+
+
+def test_batch_skips_when_served_trade_date_differs(monkeypatch, caplog):
+    """服务端回显的 trade_date 与请求不符 → 跳过该批并 warning（钉住 M2）。
+
+    实测响应为 {"code":200,"data":{"items":{...},"trade_date":"20261211"}}；
+    服务端回落到别的交易日时，不能把 A 日的值标成 B 日。
+    """
+    from Data import snapshot_factor as sf
+
+    class Fake:
+        def get(self, path, params=None):
+            return {
+                "code": 200,
+                "data": [
+                    {"factor_id": "pe_ttm", "category": "valuation", "tier": "free"}
+                ],
+                "msg": "success",
+            }
+
+        def post(self, path, payload=None):
+            return {
+                "code": 200,
+                "data": {"items": {"600519": {"pe_ttm": 8.8}}, "trade_date": "20261210"},
+                "msg": "success",
+            }
+
+    with caplog.at_level("WARNING"):
+        rows = sf.collect_factor_snapshot(Fake(), ["sh.600519"], "2026-12-11")
+
+    assert rows == []
+    assert any("不符合" in r.message or "不符" in r.message for r in caplog.records)
+
+
+def test_batch_keeps_rows_when_served_date_matches(monkeypatch):
+    """服务端回显与请求一致时正常落行（防止上面的校验误杀）。"""
+    from Data import snapshot_factor as sf
+
+    class Fake:
+        def get(self, path, params=None):
+            return {
+                "code": 200,
+                "data": [
+                    {"factor_id": "pe_ttm", "category": "valuation", "tier": "free"}
+                ],
+                "msg": "success",
+            }
+
+        def post(self, path, payload=None):
+            return {
+                "code": 200,
+                "data": {"items": {"600519": {"pe_ttm": 8.8}}, "trade_date": "20261211"},
+                "msg": "success",
+            }
+
+    rows = sf.collect_factor_snapshot(Fake(), ["sh.600519"], "2026-12-11")
+    assert len(rows) == 1
+    assert rows[0]["value"] == pytest.approx(8.8)
+    assert rows[0]["trade_date"] == "2026-12-11"

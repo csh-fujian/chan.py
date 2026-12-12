@@ -497,7 +497,9 @@ def query_bsp_aggregate(
     if conn is None:
         return []
 
-    conditions = ["si.rank = 0", ST_EXCLUDE_SQL]  # 仅取主行业
+    # 仅取 akshare 旧行的主行业（sector_type IS NULL）：sector_map 行的 rank 也是 0，
+    # 不过滤会让同一只股按 sw1/sw2/gn/csrc/region 各贡献一次，行业计数放大 5–30 倍。
+    conditions = ["si.rank = 0", "si.sector_type IS NULL", ST_EXCLUDE_SQL]
     params: list[Any] = []
 
     if kl_type:
@@ -685,7 +687,7 @@ def get_industries_for_codes(codes: list[str], limit: int = 3) -> dict[str, list
                 """
                 SELECT code, industry_name
                 FROM stock_industry
-                WHERE code = ANY(%s) AND rank < %s
+                WHERE code = ANY(%s) AND rank < %s AND sector_type IS NULL
                 ORDER BY code, rank, industry_name
                 """,
                 (codes, limit),
