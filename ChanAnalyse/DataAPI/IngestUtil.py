@@ -161,7 +161,27 @@ def validate(df: pd.DataFrame):
 
 
 def get_calendar():
-    """返回 A 股交易日历（exchange_calendars），不可用时返回 None。"""
+    """返回 A 股交易日历：优先麦蕊（落 PG），不可用时回退 exchange_calendars。
+
+    麦蕊日历（``trade_calendar`` 表）是主源：每月/每周归一、缺口检测、轮询开关
+    都读它，覆盖范围随接口年度数据延伸。以下任一情况都**失败开放**回退到
+    现场构造的 XSHG 日历（失败开放的现有行为）：
+
+    - 未配置 ``PG_DSN`` / PG 不可达（Data 脚本常在无 PG 环境运行）；
+    - 未配置 ``MAIRUI_LICENCE`` 且 PG 内还没有存量日历；
+    - 麦蕊接口失败且 PG 内没有存量日历。
+
+    两者都不可用时返回 ``None``（调用方按「无法判定」处理，不抛异常）。
+    """
+    try:
+        from .trade_calendar import get_mairui_calendar
+
+        cal = get_mairui_calendar()
+        if cal is not None:
+            return cal
+    except Exception as e:  # 交易日历模块异常不得影响灌数/轮询
+        log.warning("麦蕊交易日历不可用，回退 exchange_calendars：%s", e)
+
     try:
         import exchange_calendars as xcals
         return xcals.get_calendar("XSHG")

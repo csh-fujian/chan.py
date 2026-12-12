@@ -109,7 +109,14 @@ CREATE TABLE IF NOT EXISTS stock (
     pb              NUMERIC(14,4),
     turnover_rate   NUMERIC(10,4),
     main_net_inflow NUMERIC(18,4),
-    snapshot_at     TIMESTAMPTZ
+    snapshot_at     TIMESTAMPTZ,
+    up_price        NUMERIC(12,4),
+    dp_price        NUMERIC(12,4),
+    is_suspended    BOOLEAN,
+    limit_flag      SMALLINT NOT NULL DEFAULT 0,
+    float_shares    BIGINT,
+    total_shares    BIGINT,
+    instrument_at   TIMESTAMPTZ
 );
 
 -- 存量库补列（幂等，与 WebAPI/stock_store._ensure_tables 保持一致）
@@ -141,6 +148,30 @@ ALTER TABLE stock ADD COLUMN IF NOT EXISTS turnover_rate NUMERIC(10,4);
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS main_net_inflow NUMERIC(18,4);
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS snapshot_at TIMESTAMPTZ;
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS name_py VARCHAR NOT NULL DEFAULT '';
+-- 麦蕊基础信息（/hsstock/instrument）：涨跌停价、停牌状态、股本、快照时间
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS up_price NUMERIC(12,4);
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS dp_price NUMERIC(12,4);
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS limit_flag SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS float_shares BIGINT;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS total_shares BIGINT;
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS instrument_at TIMESTAMPTZ;
+
+-- 交易日历（麦蕊 /tcalendar/list/{year} 落 PG；DDL 见 ChanAnalyse/DataAPI/trade_calendar.py）
+CREATE TABLE IF NOT EXISTS trade_calendar (
+    exchange   VARCHAR NOT NULL,
+    trade_date DATE NOT NULL,
+    source     VARCHAR NOT NULL DEFAULT 'mairui',
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (exchange, trade_date)
+);
+
+CREATE TABLE IF NOT EXISTS trade_calendar_fetch (
+    exchange   VARCHAR NOT NULL,
+    year       INT NOT NULL,
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (exchange, year)
+);
 
 -- updated_at 触发器仅响应用户列变更（enabled/kl_types/autypes/tags/notes）
 DROP TRIGGER IF EXISTS trg_stock_updated_at ON stock;

@@ -8,6 +8,8 @@ Stock DAO — stock / stock_industry / stock_financial_report / stock_holder_num
 - 用户（保护）：enabled（仅名单缺失分支可改）/ kl_types / autypes / tags / notes
 - 档案（同步）：巨潮 16 列
 - 快照（同步）：8 列
+- 基础信息（同步）：麦蕊 up_price/dp_price/is_suspended/limit_flag/float_shares/
+  total_shares/instrument_at（ipo_date 仅 NULL 时写）
 静态字段（ipo_date / found_date）首次写入后不再覆盖（IS NULL 才写）。
 """
 
@@ -232,7 +234,14 @@ def _ensure_tables():
                     pb              NUMERIC(14,4),
                     turnover_rate   NUMERIC(10,4),
                     main_net_inflow NUMERIC(18,4),
-                    snapshot_at     TIMESTAMPTZ
+                    snapshot_at     TIMESTAMPTZ,
+                    up_price        NUMERIC(12,4),
+                    dp_price        NUMERIC(12,4),
+                    is_suspended    BOOLEAN,
+                    limit_flag      SMALLINT NOT NULL DEFAULT 0,
+                    float_shares    BIGINT,
+                    total_shares    BIGINT,
+                    instrument_at   TIMESTAMPTZ
                 )
                 """
             )
@@ -375,6 +384,14 @@ _STOCK_COLUMN_ALTERS = [
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS main_net_inflow NUMERIC(18,4)",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS snapshot_at TIMESTAMPTZ",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS name_py VARCHAR NOT NULL DEFAULT ''",
+    # 麦蕊基础信息（/hsstock/instrument）：涨跌停价、停牌状态、股本、快照时间
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS up_price NUMERIC(12,4)",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS dp_price NUMERIC(12,4)",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS limit_flag SMALLINT NOT NULL DEFAULT 0",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS float_shares BIGINT",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS total_shares BIGINT",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS instrument_at TIMESTAMPTZ",
 ]
 
 
@@ -1119,6 +1136,64 @@ def apply_snapshot(
                 WHERE code = %s
                 """,
                 (price, total_mv, float_mv, pe_ttm, pb, turnover_rate, main_net_inflow, snapshot_at, code),
+            )
+            updated = cur.rowcount > 0
+        conn.commit()
+        return updated
+    finally:
+        conn.close()
+
+
+def apply_instrument(
+    code: str,
+    ipo_date=None,
+    up_price=None,
+    dp_price=None,
+    is_suspended=None,
+    float_shares=None,
+    total_shares=None,
+    limit_flag=None,
+    instrument_at=None,
+) -> bool:
+    """基础信息域写入（麦蕊 ``/hsstock/instrument``）。
+
+    仅 SET 本域列：``up_price`` 涨停价、``dp_price`` 跌停价、``is_suspended``
+    停牌状态、``float_shares``/``total_shares`` 股本、``limit_flag`` 标记
+    （0=普通 / ±1=涨跌停 / 2=停牌）、``instrument_at`` 快照时间；``ipo_date``
+    是静态字段，仅当目标列为 NULL 时写。不碰身份/用户/档案/快照列。
+
+    行不存在返回 False（基础信息不建档）。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE stock SET
+                    ipo_date      = CASE WHEN stock.ipo_date IS NULL THEN %s ELSE stock.ipo_date END,
+                    up_price      = COALESCE(%s, stock.up_price),
+                    dp_price      = COALESCE(%s, stock.dp_price),
+                    is_suspended  = COALESCE(%s, stock.is_suspended),
+                    float_shares  = COALESCE(%s, stock.float_shares),
+                    total_shares  = COALESCE(%s, stock.total_shares),
+                    limit_flag    = COALESCE(%s, stock.limit_flag),
+                    instrument_at = COALESCE(%s, stock.instrument_at)
+                WHERE code = %s
+                """,
+                (
+                    ipo_date,
+                    up_price,
+                    dp_price,
+                    is_suspended,
+                    float_shares,
+                    total_shares,
+                    limit_flag,
+                    instrument_at,
+                    code,
+                ),
             )
             updated = cur.rowcount > 0
         conn.commit()

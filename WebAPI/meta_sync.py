@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-元数据同步服务（stock-metadata-sync）——AKShare 多数据源分域同步到 PG 四表。
+元数据同步服务（stock-metadata-sync）——多数据源分域同步到 PG 四表。
 
 被 Data/sync_stock_meta.py 批量脚本与 WebAPI/routers/stocks.py 手动刷新共用的
-唯一核心路径（design D5）。
+唯一核心路径（design D5）。identity/snapshot/profile/financial/holders 走
+AKShare/腾讯/巨潮；instrument 域走麦蕊 `/hsstock/instrument`（涨跌停价/停牌/股本）。
 
 域与频率矩阵（D8）：
-    identity  每天    交易所三所名单（唯一权威身份源）
+    identity  每天    交易所三所名单（唯一权威身份源，akshare）
+    instrument 每天   麦蕊基础信息（涨停价/跌停价/停牌状态/股本/上市日）
     snapshot  每天    腾讯全市场估值快照
     industry  7 天    东财板块成分 M2M（探测失败降级巨潮单值）
     holders   15 天   股东户数（近 1 年）
@@ -32,6 +34,11 @@ from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional
 
+from ChanAnalyse.DataAPI.mairui_basics import (
+    INSTRUMENT_WRITE_FIELDS,
+    fetch_instrument,
+)
+
 from . import stock_store
 
 log = logging.getLogger("meta_sync")
@@ -43,6 +50,7 @@ log = logging.getLogger("meta_sync")
 # 执行顺序：快的市场级域在前，逐股慢域在后；identity 必须最先（新码建档供后续域入池）
 DOMAIN_ORDER: tuple[str, ...] = (
     "identity",
+    "instrument",
     "profile",
     "industry",
     "snapshot",
@@ -53,6 +61,7 @@ DOMAINS: tuple[str, ...] = DOMAIN_ORDER  # 脚本 --domain choices 用
 
 DOMAIN_INTERVALS: dict[str, int] = {
     "identity": 86400,
+    "instrument": 86400,
     "snapshot": 86400,
     "industry": 7 * 86400,
     "holders": 15 * 86400,
@@ -859,6 +868,70 @@ def _sync_identity(ctx: _SyncCtx, ak) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 基础信息域（麦蕊 /hsstock/instrument：涨跌停价/停牌/股本/上市日）
+# ---------------------------------------------------------------------------
+
+_LICENCE_ENV = "MAIRUI_LICENCE"
+_mairui_client = None
+_mairui_licence: Optional[str] = None
+
+
+def _get_mairui_client():
+    """返回 (MairuiClient, licence)；缺证书抛 ``RuntimeError``（域级失败关闭）。"""
+    global _mairui_client, _mairui_licence
+    licence = os.environ.get(_LICENCE_ENV, "").strip()
+    if not licence:
+        raise RuntimeError(f"{_LICENCE_ENV} 未配置，无法同步股票基础信息")
+    if _mairui_client is None or _mairui_licence != licence:
+        from ChanAnalyse.DataAPI.mairui_client import MairuiClient
+
+        _mairui_client = MairuiClient(licence)
+        _mairui_licence = licence
+    return _mairui_client, licence
+
+
+def _sync_instrument(ctx: _SyncCtx, ak) -> None:
+    """基础信息域：逐股取麦蕊基础信息，写 ``up_price``/``dp_price``/``is_suspended``
+    /``float_shares``/``total_shares``/``ipo_date``/``limit_flag``。
+
+    - 逐股失败隔离（该股入 failed，下轮重试）；
+    - 缺证书/客户端不可用：整域记一次 ``("*", "instrument", ...)``，不抛；
+    - 行不存在（不在股票池）→ skip，不建档（建档归 identity 域）。
+    """
+    pool = ctx.pool_codes(enabled_only=True, exclude_st=False)
+    due = [c for c in pool if ctx.unit_due(c, "instrument")]
+    for _ in range(len(pool) - len(due)):
+        ctx.skip()
+    if not due:
+        return  # 未到期：不发起任何请求
+
+    try:
+        client, licence = _get_mairui_client()
+    except Exception as e:
+        ctx.fail("*", "instrument", f"麦蕊客户端不可用：{e}")
+        return
+
+    for code in due:
+        try:
+            info = fetch_instrument(client, code, licence)
+            payload = {k: info[k] for k in INSTRUMENT_WRITE_FIELDS if k in info}
+            ok = stock_store.apply_instrument(
+                code,
+                instrument_at=datetime.now(timezone.utc),
+                **payload,
+            )
+            if not ok:
+                ctx.skip()  # 股票池边界：行不存在不写
+            else:
+                ctx.count("updated")
+                ctx.mark_done(code, "instrument")
+        except Exception as e:
+            ctx.fail(code, "instrument", e)
+        if ctx.sleep > 0:
+            time.sleep(ctx.sleep)
+
+
+# ---------------------------------------------------------------------------
 # 档案域（巨潮 16 列）
 # ---------------------------------------------------------------------------
 
@@ -1313,6 +1386,7 @@ def _sync_holders(ctx: _SyncCtx, ak) -> None:
 
 _DOMAIN_RUNNERS: dict[str, Callable[[_SyncCtx, Any], None]] = {
     "identity": _sync_identity,
+    "instrument": _sync_instrument,
     "profile": _sync_profile,
     "industry": _sync_industry,
     "snapshot": _sync_snapshot,

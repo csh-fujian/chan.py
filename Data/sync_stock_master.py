@@ -10,7 +10,8 @@ DuckDB 能算出 K 线，但搜索下拉搜不到 —— 本脚本补上这一�
 
 数据来源：
 - 标的集合（灌了哪些）：DuckDB `kline` 表的 `distinct code`，附带各自的 kl_type/autype；
-- 名称/上市日/类型：BaoStock `query_stock_basic`（指数也能查到，stock_type=2）。
+- 名称/上市日/类型/涨跌停价/停牌/股本：麦蕊 `/hsstock/instrument`（默认）；
+  BaoStock `query_stock_basic` 保留为备份源（`--source baostock`，指数也能查到）。
 
 写入语义：
 - 行不存在 → 新建（`ensure_stock_row`）；
@@ -32,14 +33,19 @@ import argparse
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 # 允许直接运行本脚本（免 PYTHONPATH）
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from ChanAnalyse.Common.func_util import is_index_code
 from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+from ChanAnalyse.DataAPI.mairui_basics import (
+    INSTRUMENT_WRITE_FIELDS,
+    fetch_instruments,
+)
 
 log = logging.getLogger("sync_stock_master")
 
@@ -131,6 +137,27 @@ def list_duckdb_targets(db_path: str) -> dict[str, dict]:
     return targets
 
 
+def fetch_mairui_basics(
+    codes: list[str], *, client=None, licence: str | None = None
+) -> dict[str, dict]:
+    """从麦蕊 ``/hsstock/instrument`` 取基础信息；失败/缺证书时返回空 dict（失败开放）。
+
+    返回 ``{code: {name, ipo_date, is_index, up_price, dp_price, is_suspended,
+    float_shares, total_shares, limit_flag}}``。查不到的代码不进入返回值，由调用方
+    回退到「名称=代码」；**不得**因此把已有名称覆盖成代码（见 ``sync_one``）。
+    """
+    if not codes:
+        return {}
+    try:
+        basics = fetch_instruments(codes, client=client, licence=licence)
+    except RuntimeError as e:
+        log.warning("麦蕊基础信息不可用（名称/涨跌停/停牌留空）：%s", e)
+        return {}
+    for code, info in basics.items():
+        info["is_index"] = is_index_code(code)
+    return basics
+
+
 def fetch_baostock_basics(codes: list[str]) -> dict[str, dict]:
     """从 BaoStock 批量取 {code: {name, ipo_date, is_index}}；失败返回空 dict。
 
@@ -199,9 +226,15 @@ def sync_one(
         name = normalize_index_name(code, name)
 
     if dry_run:
+        flag = (
+            f"\tup={info.get('up_price')}\tdp={info.get('dp_price')}"
+            f"\tis={info.get('is_suspended')}\tlimit_flag={info.get('limit_flag')}"
+            if "limit_flag" in info
+            else ""
+        )
         print(
             f"[DRY] {code}\t{name}\t{exchange_of(code)}\t{board}\t"
-            f"{sorted(kl_types)}\t{sorted(autypes)}"
+            f"{sorted(kl_types)}\t{sorted(autypes)}{flag}"
         )
         return "dry-run"
 
@@ -214,13 +247,23 @@ def sync_one(
             ipo_date=info.get("ipo_date"),
             kl_types=sorted(kl_types),
             autypes=sorted(autypes),
-            # 指数被排除出 identity 域，BaoStock 是其名称唯一来源 → 允许修正；
-            # 个股身份以 identity 域为真源，此处绝不覆盖
-            overwrite_name=is_index,
+            # 指数被排除出 identity 域，基础信息是其名称唯一来源 → 允许修正；
+            # 但只有**源确实给了名称**时才覆盖，避免接口失败把好名字写成代码。
+            # 个股身份以 identity 域为真源，此处绝不覆盖。
+            overwrite_name=is_index and bool(info.get("name")),
         )
         if outcome in ("created", "exists"):
             # 已是「存在」时也要并集更新级别：先灌 K_DAY 后灌 K_5M 不应丢掉前者
             stock_store.sync_kl_types(code, sorted(kl_types), sorted(autypes))
+            instrument = {
+                key: info[key] for key in INSTRUMENT_WRITE_FIELDS if key in info
+            }
+            if instrument:
+                stock_store.apply_instrument(
+                    code,
+                    instrument_at=datetime.now(timezone.utc),
+                    **instrument,
+                )
         return outcome
     except Exception as e:
         log.error("[%s] 写 PG 失败：%s", code, e)
@@ -234,8 +277,10 @@ def main(argv=None) -> int:
     p.add_argument("--db-path", default=DEFAULT_DB_PATH, help="DuckDB 库路径")
     p.add_argument("--code", action="append", default=None,
                    help="只处理指定代码（可多次，如 sh.000001）")
+    p.add_argument("--source", choices=("mairui", "baostock"), default="mairui",
+                   help="基础信息来源：mairui（默认，证书从 MAIRUI_LICENCE 读取）/ baostock（备份）")
     p.add_argument("--no-baostock", action="store_true",
-                   help="不联网取名称/上市日（名称写为代码）")
+                   help="不联网取名称/基础信息（名称写为代码；保留旧参数名）")
     p.add_argument("--dry-run", action="store_true", help="只打印将写入的内容，不改库")
     p.add_argument("--verbose", action="store_true", help="打印 DEBUG 日志")
     args = p.parse_args(argv)
@@ -268,7 +313,16 @@ def main(argv=None) -> int:
         return 1
 
     codes = sorted(targets)
-    basics = {} if args.no_baostock else fetch_baostock_basics(codes)
+    if args.no_baostock:
+        basics = {}
+    elif args.source == "baostock":
+        basics = fetch_baostock_basics(codes)
+    else:
+        if not os.environ.get("MAIRUI_LICENCE", "").strip():
+            log.warning(
+                "MAIRUI_LICENCE 未配置：名称/上市日/涨跌停/停牌将留空（不阻断同步）"
+            )
+        basics = fetch_mairui_basics(codes)
 
     counts = {"created": 0, "exists": 0, "dry-run": 0, "no-pg": 0, "error": 0}
     for code in codes:

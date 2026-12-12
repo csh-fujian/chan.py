@@ -4,10 +4,12 @@
 股票元数据批量同步脚本：AKShare 多数据源分域拉取 → 幂等写入 PG（openspec 变更 stock-metadata-sync）。
 
 职责：
-- 分域同步：identity（交易所名单）/ profile（巨潮档案）/ industry（行业 M2M 降级）
+- 分域同步：identity（交易所名单）/ instrument（麦蕊基础信息：涨跌停/停牌/股本）
+  / profile（巨潮档案）/ industry（行业 M2M 降级）
   / snapshot（腾讯快照）/ financial（东财财务三表）/ holders（股东户数）。
 - 断点续传：单元 = (code, domain)，成功即持久化水位；中断后重跑自动从未完成单元继续。
-- 频率矩阵：identity/snapshot=1d、industry=7d、holders=15d、profile/financial=30d；
+- 频率矩阵：identity/instrument/snapshot=1d、industry=7d、holders=15d、
+  profile/financial=30d；
   --no-force 按水位增量执行，--force（默认）无视间隔强制刷新（仍走断点续传）。
 - 失败隔离：单只标的失败不影响其余；failed 非空退出码 1。
 
