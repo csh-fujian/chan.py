@@ -49,3 +49,6 @@ Script/wecom_env.local.sh
 
 # 接口证书（含 mairui / biyingapi licence，勿提交）
 文件夹记录/lisence.md
+
+# git worktree 工作区
+.worktrees/
