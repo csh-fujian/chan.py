@@ -408,19 +408,16 @@ def _latest_daily_close(code: str) -> Optional[float]:
     if not code or not os.path.exists(DUCKDB_PATH):
         return None
     try:
-        import duckdb
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            rows = conn.execute(
+        with KLineStore(DUCKDB_PATH, read_only=True) as store:
+            rows = store.execute(
                 """SELECT close FROM kline
                    WHERE code = ? AND kl_type = 'K_DAY' AND autype = 'QFQ'
                      AND close IS NOT NULL
                    ORDER BY time_key DESC LIMIT 1""",
                 [code],
-            ).fetchall()
-        finally:
-            conn.close()
+            )
         if rows and rows[0][0] is not None:
             return float(rows[0][0])
     except Exception:
@@ -793,20 +790,18 @@ def get_aggregate_profit_series() -> list[dict]:
         return []
 
     try:
-        import duckdb
-        from datetime import datetime
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            # 汇总每天的 PnL：对每个已完成监控，计算入场以来的每日 PnL 并累加
-            daily: dict[str, float] = {}
+        # 汇总每天的 PnL：对每个已完成监控，计算入场以来的每日 PnL 并累加
+        daily: dict[str, float] = {}
+        with KLineStore(DUCKDB_PATH, read_only=True) as store:
             for item in completed:
                 code = item["code"]
                 start_time = item["monitor_start_time"]
                 entry_price = item.get("entry_price", 0)
                 if not entry_price:
                     continue
-                rows = conn.execute(
+                rows = store.execute(
                     """
                     SELECT time_key, close
                     FROM kline
@@ -814,13 +809,11 @@ def get_aggregate_profit_series() -> list[dict]:
                     ORDER BY time_key
                     """,
                     (code, start_time),
-                ).fetchall()
+                )
                 for time_key, close in rows:
                     if close:
                         pnl = round((close - entry_price) / entry_price * 100, 2)
                         daily[time_key] = daily.get(time_key, 0) + pnl
-        finally:
-            conn.close()
 
         # 按日期排序，累加
         series: list[dict] = []
@@ -915,12 +908,11 @@ def get_profit_series(monitor_id: int) -> list[dict]:
         return []
 
     try:
-        import duckdb
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            # 日线按 time_key 升序
-            rows = conn.execute(
+        # 日线按 time_key 升序
+        with KLineStore(DUCKDB_PATH, read_only=True) as store:
+            rows = store.execute(
                 """
                 SELECT time_key, close
                 FROM kline
@@ -928,9 +920,7 @@ def get_profit_series(monitor_id: int) -> list[dict]:
                 ORDER BY time_key
                 """,
                 (code, start_time),
-            ).fetchall()
-        finally:
-            conn.close()
+            )
 
         series = []
         for time_key, close in rows:
@@ -1145,12 +1135,11 @@ def _enrich_with_real_time_pnl(items: list[dict]) -> None:
         return
 
     try:
-        import duckdb
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            code_list = ", ".join(f"'{c}'" for c in codes)
-            rows = conn.execute(
+        code_list = ", ".join(f"'{c}'" for c in codes)
+        with KLineStore(DUCKDB_PATH, read_only=True) as store:
+            rows = store.execute(
                 f"""
                 SELECT code, time_key, close
                 FROM kline
@@ -1159,9 +1148,7 @@ def _enrich_with_real_time_pnl(items: list[dict]) -> None:
                   AND autype = 'QFQ'
                 ORDER BY time_key DESC
                 """
-            ).fetchall()
-        finally:
-            conn.close()
+            )
 
         # 最新两根 → 现价/涨跌幅；全量序列 → 监控期间极值
         latest_two: dict[str, list[float]] = {}

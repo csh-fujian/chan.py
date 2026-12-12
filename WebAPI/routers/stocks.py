@@ -49,20 +49,18 @@ async def stocks_status():
         return {"total_stocks": 0, "total_bars": 0, "last_update": None}
 
     try:
-        import duckdb
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            row = conn.execute(
+        with KLineStore(DUCKDB_PATH, read_only=True) as store:
+            rows = store.execute(
                 "SELECT COUNT(DISTINCT code), COUNT(*), MAX(time_key) FROM kline"
-            ).fetchone()
-            return {
-                "total_stocks": row[0] if row else 0,
-                "total_bars": row[1] if row else 0,
-                "last_update": row[2] if row else None,
-            }
-        finally:
-            conn.close()
+            )
+        row = rows[0] if rows else None
+        return {
+            "total_stocks": row[0] if row else 0,
+            "total_bars": row[1] if row else 0,
+            "last_update": row[2] if row else None,
+        }
     except Exception:
         return {"total_stocks": 0, "total_bars": 0, "last_update": None}
 

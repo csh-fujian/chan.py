@@ -174,22 +174,23 @@ def _duckdb_path() -> str:
 def _query_kline_meta(symbol: str, kl_type: KL_TYPE) -> tuple[int, Optional[str]]:
     """DuckDB 该 (code, kl_type) 的 (行数, 最新 time_key)。单次连接查两值。
 
-    DuckDB 文件不存在时返回 (0, None)。只读查询，与计算链路并发安全。
+    DuckDB 文件不存在时返回 (0, None)。只读查询，复用 ``KLineStore`` 的
+    只读短连接 + 锁冲突自旋：灌数持锁窗口内裸连接会直接抛错，而这个结果
+    是 /api/klines 的缓存失效键，读失败会让接口返回旧数据。
     """
-    from duckdb import connect as duck_connect
-
     db = _duckdb_path()
     if not os.path.exists(db):
         return 0, None
-    conn = duck_connect(db, read_only=True)
-    try:
-        row = conn.execute(
+
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+
+    with KLineStore(db, read_only=True) as store:
+        rows = store.execute(
             "SELECT count(*), max(time_key) FROM kline "
             "WHERE code=? AND kl_type=? AND autype=?",
             [symbol, kl_type.name, AUTYPE.QFQ.name],
-        ).fetchone()
-    finally:
-        conn.close()
+        )
+    row = rows[0] if rows else None
     if not row:
         return 0, None
     return int(row[0] or 0), (str(row[1]) if row[1] else None)

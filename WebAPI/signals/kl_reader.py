@@ -3,6 +3,10 @@
 
 只读打开 ``kline`` 表；DuckDB 文件缺失、被独占或表结构异常时统一返回空，
 **不抛出**——信号同步与收益评估不能因行情库暂不可用而中断。
+
+连接统一复用 ``KLineStore``（只读短连接 + 锁冲突自旋重试）：灌数进程持有
+DuckDB 文件锁的窗口内，裸 ``duckdb.connect`` 会直接抛错；``KLineStore`` 会
+按 ``LOCK_RETRY_ATTEMPTS × LOCK_RETRY_INTERVAL`` 等待其释放后再读。
 """
 
 from __future__ import annotations
@@ -14,14 +18,35 @@ log = logging.getLogger("signals.kl_reader")
 
 
 def _connect():
+    """打开只读连接（doctor 探测「库文件可打开」用）；文件缺失抛 FileNotFoundError。
+
+    复用 ``KLineStore._connect`` 的锁冲突自旋，不自行实现重试。
+    调用方负责 ``close()``。
+    """
     from ..config import DUCKDB_PATH
 
     if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
         raise FileNotFoundError(DUCKDB_PATH)
 
-    import duckdb
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-    return duckdb.connect(DUCKDB_PATH, read_only=True)
+    return KLineStore._connect(DUCKDB_PATH, read_only=True)
+
+
+def _store():
+    """只读 ``KLineStore``；DuckDB 路径为空或文件缺失时返回 None。
+
+    文件缺失时不构造 store —— ``KLineStore(read_only=True)`` 对不存在的文件
+    会回退为读写连接（自动建库），这不是只读读取路径想要的行为。
+    """
+    from ..config import DUCKDB_PATH
+
+    if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
+        return None
+
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+
+    return KLineStore(DUCKDB_PATH, read_only=True)
 
 
 def daily_bars(
@@ -35,9 +60,10 @@ def daily_bars(
     """
     if not code:
         return []
-    conn = None
+    store = _store()
+    if store is None:
+        return []
     try:
-        conn = _connect()
         sql = (
             "SELECT time_key, open, high, low, close, volume FROM kline "
             "WHERE code = ? AND kl_type = 'K_DAY' AND autype = ?"
@@ -50,13 +76,11 @@ def daily_bars(
             sql += " AND left(CAST(time_key AS VARCHAR), 10) <= ?"
             params.append(end)
         sql += " ORDER BY time_key"
-        rows = conn.execute(sql, params).fetchall()
+        with store:
+            rows = store.execute(sql, params)
     except Exception as e:
         log.warning("读取日线失败（按空处理）: %s %s", code, type(e).__name__)
         return []
-    finally:
-        if conn is not None:
-            conn.close()
 
     bars = []
     for time_key, open_, high, low, close, volume in rows:
@@ -77,19 +101,18 @@ def daily_bars(
 
 def latest_daily_bar_date() -> str | None:
     """最新一根日线的日期（``YYYY-MM-DD``）；无数据/不可用返回 None。"""
-    conn = None
+    store = _store()
+    if store is None:
+        return None
     try:
-        conn = _connect()
-        rows = conn.execute(
-            "SELECT max(time_key) FROM kline "
-            "WHERE kl_type = 'K_DAY' AND autype = 'QFQ'"
-        ).fetchall()
+        with store:
+            rows = store.execute(
+                "SELECT max(time_key) FROM kline "
+                "WHERE kl_type = 'K_DAY' AND autype = 'QFQ'"
+            )
     except Exception as e:
         log.warning("读取最新日线日期失败（按空处理）: %s", type(e).__name__)
         return None
-    finally:
-        if conn is not None:
-            conn.close()
 
     if not rows or rows[0][0] is None:
         return None
