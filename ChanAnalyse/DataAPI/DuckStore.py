@@ -1,0 +1,333 @@
+# -*- coding: utf-8 -*-
+"""DuckStore —— 非 kline 日频表的通用 DuckDB 存储层。
+
+项目目前 DuckDB 只有 ``kline`` 一张表，``KLineStore`` 是 kline 专用
+（12 列写死、只读模式不建表不迁移），无法承载 Phase 2 的
+``market_daily`` / ``sector_daily`` / ``money_flow_daily`` / ``factor_daily``。
+本模块提供一张表的通用读写底座：
+
+- 表名白名单 ``_TABLES``（表名 → 建表 DDL）：任何 ``upsert`` / ``query``
+  的 ``table`` 必须在白名单内，否则抛 ``ValueError``（防注入 + 防拼错）。
+  本任务先留空，真实表由后续 Task 2.2/2.3/2.4/2.6 注册。
+- 连接复用 ``KLineStore._connect``（含 30×0.2s 文件锁自旋）与
+  ``KLineStore._is_lock_conflict``，不在此复制重试逻辑。
+- ``read_only=True`` 且库文件不存在时不建库，读写入口失败开放返回空
+  （与 ``WebAPI/signals/kl_reader.py`` 的只读路径一致）。
+- ``ensure_tables()`` 仅写模式执行，幂等 ``CREATE TABLE IF NOT EXISTS``；
+  只读模式直接返回（只读连接不能迁移）。
+
+列名从注册的 DDL 解析得到（本模块不缓存，DDL 变更即时生效）。列名与表名
+都会校验为合法标识符，并对 SQL 中的标识符加双引号，避免保留字问题。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from contextlib import contextmanager
+
+import pandas as pd
+
+from .KLineStore import KLineStore
+
+log = logging.getLogger("DuckStore")
+
+#: 表名 → 建表 DDL（表名白名单）。后续 Task 在此注册真实表：
+#: ``_TABLES["market_daily"] = "CREATE TABLE IF NOT EXISTS market_daily (...)"``。
+#: 本任务（Task 2.1）只提供机制，先留空。
+_TABLES: dict[str, str] = {}
+
+#: 合法标识符（表名 / 列名）。表名来自白名单，列名来自开发者注册的 DDL；
+#: 此校验用于挡住「已注册但含分号/空格」的异常 DDL 拼进 SQL。
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+#: DDL 以 CREATE TABLE 开头时，缺少 IF NOT EXISTS 的归一化前缀。
+_CREATE_TABLE_RE = re.compile(r"(?i)^(\s*CREATE\s+TABLE\s+)")
+
+#: 括号内不是列定义的约束关键字（解析列名时跳过）。
+_CONSTRAINT_KEYWORDS = frozenset(
+    {"PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "CONSTRAINT"}
+)
+
+
+def _quote_ident(name: str) -> str:
+    """给已校验的标识符加双引号（DuckDB 标识符转义）。"""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _normalize_ddl(table: str, schema: str) -> str:
+    """把注册的 schema 归一化为幂等建表语句。
+
+    支持两种写法（后续 Task 均可使用）：
+
+    - 完整 DDL：``CREATE TABLE IF NOT EXISTS t (...)``（缺 IF NOT EXISTS 时补上）；
+    - 仅列定义：``trade_date VARCHAR, code VARCHAR, PRIMARY KEY (...)``，
+      自动包成 ``CREATE TABLE IF NOT EXISTS <table> (...)``。
+    """
+    text = (schema or "").strip()
+    if not text:
+        raise ValueError(f"表 {_quote_ident(table)} 的 schema 为空")
+    if _CREATE_TABLE_RE.match(text):
+        if not re.search(r"(?i)\bIF\s+NOT\s+EXISTS\b", text):
+            text = _CREATE_TABLE_RE.sub(
+                r"\1IF NOT EXISTS ", text, count=1
+            )
+        return text
+    return f"CREATE TABLE IF NOT EXISTS {_quote_ident(table)} ({text})"
+
+
+def _parse_columns(schema: str) -> list[str]:
+    """从 DDL / 列定义中解析列名（按声明顺序）。
+
+    只做本模块所需的最小解析：取最外层括号内容，按顶层逗号切分，
+    去掉 ``PRIMARY KEY`` 等表级约束。真正的类型与约束交给 DuckDB。
+    """
+    text = schema or ""
+    left = text.find("(")
+    right = text.rfind(")")
+    if left < 0 or right <= left:
+        return []
+
+    body = text[left + 1 : right]
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(body):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(body[start:index])
+            start = index + 1
+    parts.append(body[start:])
+
+    columns: list[str] = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        name = part.split(None, 1)[0].strip('`"[]')
+        if name.upper() in _CONSTRAINT_KEYWORDS:
+            continue
+        if not _IDENT_RE.match(name):
+            raise ValueError(f"无法解析的列名：{name!r}")
+        columns.append(name)
+    return columns
+
+
+class DuckStore:
+    """非 kline 日频表的通用 DuckDB store（短连接 + 文件锁自旋）。
+
+    用法::
+
+        with DuckStore(path) as store:
+            store.ensure_tables()
+            store.upsert("market_daily", df)
+            df = store.query("market_daily", where={"trade_date": "2026-12-12"})
+
+    ``read_only=True`` 用于 WebAPI 读路径：不建库、不建表、不迁移；
+    库文件或表缺失时 ``query`` 返回空 DataFrame（列按注册 schema 给出），
+    不把异常抛到调用方。
+    """
+
+    #: 模块级 ``_TABLES`` 的类级别名，便于 ``DuckStore._TABLES["x"] = ddl``
+    #: 或测试 ``monkeypatch.setitem(DuckStore._TABLES, ...)`` 注册。
+    _TABLES = _TABLES
+
+    def __init__(self, db_path: str, read_only: bool = False):
+        self._db_path = db_path
+        self._read_only = bool(read_only)
+        self._conn = None
+        # 只读且文件不存在：不建库、不重试，读写入口直接失败开放返回空。
+        self._unavailable = (
+            self._read_only
+            and db_path != ":memory:"
+            and not os.path.exists(db_path)
+        )
+        if self._unavailable:
+            log.debug("read_only: %s 不存在，读写入口返回空（不建库）", db_path)
+        if db_path == ":memory:":
+            # 内存库不能重开，只能长连接持有（与 KLineStore 同策略）。
+            self._conn = KLineStore._connect(db_path, self._read_only)
+
+    # ------------------------------------------------------------------
+    # 连接管理：复用 KLineStore 的短连接 + 锁冲突自旋
+    # ------------------------------------------------------------------
+    @contextmanager
+    def _open(self):
+        """按操作开合短连接（:memory: 复用长连接）。
+
+        文件锁冲突的重试在 ``KLineStore._connect`` 内（30 × 0.2s + 抖动），
+        本模块不重复实现。
+        """
+        if self._conn is not None:
+            yield self._conn
+            return
+        conn = KLineStore._connect(self._db_path, self._read_only)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    # ------------------------------------------------------------------
+    # 表名白名单与列解析
+    # ------------------------------------------------------------------
+    def _table_schema(self, table: str) -> tuple[str, list[str]]:
+        """校验表名并返回 (DDL, 列名)。未注册或非法表名抛 ``ValueError``。"""
+        if not isinstance(table, str) or not _IDENT_RE.match(table):
+            raise ValueError(f"非法的表名：{table!r}")
+        schema = self._TABLES.get(table)
+        if schema is None:
+            raise ValueError(
+                f"表名不在 DuckStore 白名单内：{table!r}"
+                f"（已注册：{sorted(self._TABLES)}）"
+            )
+        columns = _parse_columns(schema)
+        if not columns:
+            raise ValueError(f"表 {table!r} 的 schema 未解析出任何列")
+        return schema, columns
+
+    @staticmethod
+    def _where_clause(table: str, columns: list[str], where: dict | None):
+        """构造参数化 WHERE；列名必须在白名单列内。"""
+        if not where:
+            return "", []
+        allowed = set(columns)
+        clauses: list[str] = []
+        params: list = []
+        for column, value in where.items():
+            if column not in allowed:
+                raise ValueError(
+                    f"where 列名不在表 {table!r} 的 schema 内：{column!r}"
+                    f"（可用列：{columns}）"
+                )
+            clauses.append(f"{_quote_ident(column)} = ?")
+            params.append(value)
+        return " WHERE " + " AND ".join(clauses), params
+
+    @staticmethod
+    def _order_clause(table: str, columns: list[str], order_by: str | None):
+        """构造 ORDER BY；只接受「白名单列 + 可选 ASC/DESC」，可逗号分隔多列。"""
+        if not order_by:
+            return ""
+        allowed = set(columns)
+        terms: list[str] = []
+        for raw in str(order_by).split(","):
+            raw = raw.strip()
+            if not raw:
+                continue
+            pieces = raw.split()
+            if len(pieces) > 2:
+                raise ValueError(f"无法解析的 order_by：{raw!r}")
+            column = pieces[0]
+            direction = pieces[1].upper() if len(pieces) == 2 else "ASC"
+            if column not in allowed:
+                raise ValueError(
+                    f"order_by 列名不在表 {table!r} 的 schema 内：{column!r}"
+                    f"（可用列：{columns}）"
+                )
+            if direction not in {"ASC", "DESC"}:
+                raise ValueError(
+                    f"order_by 只支持 ASC/DESC，收到：{pieces[1]!r}"
+                )
+            terms.append(f"{_quote_ident(column)} {direction}")
+        if not terms:
+            raise ValueError(f"无法解析的 order_by：{order_by!r}")
+        return " ORDER BY " + ", ".join(terms)
+
+    @staticmethod
+    def _table_exists(conn, table: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_name = ? LIMIT 1",
+            [table],
+        ).fetchone()
+        return row is not None
+
+    # ------------------------------------------------------------------
+    # DDL / 写入 / 查询
+    # ------------------------------------------------------------------
+    def ensure_tables(self) -> None:
+        """按白名单幂等建表；**仅写模式**执行，只读模式直接返回（不迁移）。"""
+        if self._read_only:
+            return
+        items = list(self._TABLES.items())
+        if not items:
+            return
+        with self._open() as conn:
+            for table, schema in items:
+                conn.execute(_normalize_ddl(table, schema))
+
+    def upsert(self, table: str, df: pd.DataFrame) -> int:
+        """幂等写入 ``table``（按该表主键 ``INSERT OR REPLACE``），返回行数。
+
+        入参 DataFrame 按注册 schema 的列序对齐：缺失列补 NULL，多余列丢弃。
+        写模式首次写入时会先执行该表的幂等建表（不依赖调用方先 ensure_tables）。
+        只读模式调用视为编程错误，抛 ``RuntimeError``。
+        """
+        schema, columns = self._table_schema(table)
+        if self._read_only:
+            raise RuntimeError(f"read_only DuckStore 不支持写入表 {table!r}")
+        if df is None or len(df) == 0:
+            return 0
+
+        normalized = df.reindex(columns=columns)
+        column_sql = ", ".join(_quote_ident(column) for column in columns)
+        with self._open() as conn:
+            conn.execute(_normalize_ddl(table, schema))
+            conn.register("_upsert_df", normalized)
+            try:
+                conn.execute(
+                    f"INSERT OR REPLACE INTO {_quote_ident(table)} "
+                    f"({column_sql}) SELECT {column_sql} FROM _upsert_df"
+                )
+            finally:
+                conn.unregister("_upsert_df")
+        return len(normalized)
+
+    def query(
+        self,
+        table: str,
+        where: dict | None = None,
+        order_by: str | None = None,
+    ) -> pd.DataFrame:
+        """查询 ``table``，``where`` 参数化、``order_by`` 仅限白名单列。
+
+        只读模式且库文件 / 表缺失时返回空 DataFrame（列按注册 schema 给出），
+        不抛异常；未知表名或非法列名仍抛 ``ValueError``（编程错误要暴露）。
+        """
+        _, columns = self._table_schema(table)
+        if self._unavailable:
+            return pd.DataFrame(columns=columns)
+
+        where_sql, params = self._where_clause(table, columns, where)
+        select_sql = ", ".join(_quote_ident(column) for column in columns)
+        sql = (
+            f"SELECT {select_sql} FROM {_quote_ident(table)}"
+            f"{where_sql}{self._order_clause(table, columns, order_by)}"
+        )
+        with self._open() as conn:
+            if not self._table_exists(conn, table):
+                log.debug("表 %s 不存在，返回空 DataFrame", table)
+                return pd.DataFrame(columns=columns)
+            return conn.execute(sql, params).fetchdf()
+
+    def execute(self, sql: str, params=None) -> list:
+        """执行任意 SQL 并返回全部行（元组列表），供测试 / 诊断用。"""
+        if self._unavailable:
+            return []
+        with self._open() as conn:
+            return conn.execute(sql, params or []).fetchall()
