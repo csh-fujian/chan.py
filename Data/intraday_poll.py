@@ -12,6 +12,10 @@
 用法（需 --pg-dsn 以排除 ST 股票，缺省/不可达即失败关闭）：
     python Data/intraday_poll.py --config ingest_config.json --pg-dsn "host=... dbname=..."
     python Data/intraday_poll.py --config ingest_config.json --pg-dsn "host=... dbname=..." --once  # 单轮（测试/手动补拉）
+    python Data/intraday_poll.py --config ingest_config.json --pg-dsn "..." --source akshare  # 切回东财分钟线
+
+分钟数据源 ``--source`` 默认 ``mairui``：走麦蕊「当日分钟K线增量」，一次拿到
+该股当日全部分钟 bar；``akshare`` 保持原有 ``MinuteAPI.CMinute`` 路径。
 """
 
 import argparse
@@ -23,7 +27,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from ChanAnalyse.Common.CEnum import KL_TYPE
+from ChanAnalyse.Common.CEnum import DATA_FIELD, KL_TYPE
 from ChanAnalyse.DataAPI.IngestUtil import iter_ingest_jobs, klu_to_row, load_config, validate
 from ChanAnalyse.DataAPI.KLineStore import KLineStore, DEFAULT_DB_PATH
 from ChanAnalyse.DataAPI.RecomputeCursor import MemoryCursor, RecomputeCursor
@@ -47,6 +51,88 @@ def filter_closed_bars(df: pd.DataFrame, now: str) -> pd.DataFrame:
     if df is None or df.empty:
         return df
     return df[df["time_key"] <= now]
+
+
+# ---------------------------------------------------------------------------
+# 分钟数据源：麦蕊「当日分钟K线增量」
+# ---------------------------------------------------------------------------
+class CMairuiToday:
+    """麦蕊「当日分钟K线增量」来源（``/hsstock/today/{code}/{period}/{licence}``）。
+
+    与 ``MairuiAPI.CMairui``（历史 K 线，``/hsstock/history``）互补：本来源每次
+    请求返回该股**当日全部**分钟 bar，盘中轮询不必按 ``begin`` 分段回补，请求数
+    比逐 bar 轮询省一个量级。
+
+    - ``begin_date`` / ``end_date`` 只为与其他分钟源保持同一构造签名而接收，
+      实际不使用；未收盘 bar 由 :func:`poll_once` 的 ``filter_closed_bars`` 剔除。
+    - 空数组（盘前/非交易日/无成交）是正常返回：yield 空、不报错，``run_once``
+      因此不推进游标、不触发退避。
+    - 网络/接口错误失败开放（yield 空）；证书缺失属配置错误，直接抛出（与
+      ``CMairui`` 一致）。证书只从环境变量 ``MAIRUI_LICENCE`` 读取。
+    """
+
+    def __init__(self, code, k_type=KL_TYPE.K_5M, begin_date=None,
+                 end_date=None, autype=None):
+        self.code = code
+        self.k_type = k_type
+        self.begin_date = begin_date
+        self.end_date = end_date
+        self.autype = autype
+
+    def get_kl_data(self):
+        # 延迟导入：--source akshare 时无需加载麦蕊/HTTP 依赖。
+        # 行解析与停牌判定复用 MairuiAPI 的内部实现，避免两套 OHLC/停牌语义漂移。
+        from ChanAnalyse.DataAPI.MairuiAPI import (
+            CMairui,
+            _PERIOD_MAP,
+            _create_item_dict,
+            _is_suspended_row,
+            to_mairui_code,
+        )
+        from ChanAnalyse.DataAPI.mairui_client import MairuiError
+        from ChanAnalyse.KLine.KLine_Unit import CKLine_Unit
+
+        if self.k_type.value >= KL_TYPE.K_DAY.value:
+            raise ValueError(f"CMairuiToday 仅支持分钟级别，不支持 {self.k_type}")
+        period = _PERIOD_MAP.get(self.k_type)
+        if period is None:
+            raise ValueError(f"MairuiAPI 不支持该级别：{self.k_type}")
+
+        # 与 CMairui 共用证书与限速客户端：同一进程内顺序请求共享最小间隔。
+        mcode = to_mairui_code(self.code)
+        licence = CMairui._licence()
+        client = CMairui._client_for()
+        path = f"/hsstock/today/{mcode}/{period}/{licence}"
+        try:
+            rows = client.get(path)
+        except MairuiError as exc:
+            log.warning("麦蕊当日增量取数失败开放：code=%s retryable=%s",
+                        self.code, exc.retryable)
+            return
+
+        if not isinstance(rows, list):
+            log.warning("麦蕊当日增量返回不是数组，失败开放：type=%s", type(rows).__name__)
+            return
+
+        items = []
+        for row in rows:
+            if _is_suspended_row(row):
+                log.debug("麦蕊当日增量停牌 bar 丢弃：code=%s time=%s", self.code, row.get("t"))
+                continue
+            item = _create_item_dict(row, self.code, k_type=self.k_type)
+            if item is not None:
+                items.append(item)
+        # CChan/validate 都要求时间单调，显式排序（与 CMairui 一致）。
+        items.sort(key=lambda item: (
+            item[DATA_FIELD.FIELD_TIME].year,
+            item[DATA_FIELD.FIELD_TIME].month,
+            item[DATA_FIELD.FIELD_TIME].day,
+            item[DATA_FIELD.FIELD_TIME].hour,
+            item[DATA_FIELD.FIELD_TIME].minute,
+            item[DATA_FIELD.FIELD_TIME].second,
+        ))
+        for item in items:
+            yield CKLine_Unit(item)
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +279,17 @@ def make_recompute(db_path):
 # ---------------------------------------------------------------------------
 # 主循环
 # ---------------------------------------------------------------------------
+def resolve_minute_source(source: str):
+    """按 ``--source`` 选择分钟数据源类（构造签名与 ``poll_once`` 的调用一致）。"""
+    if source == "mairui":
+        return CMairuiToday
+    if source == "akshare":
+        from ChanAnalyse.DataAPI.MinuteAPI import CMinute
+
+        return CMinute
+    raise ValueError(f"未知分钟数据源：{source!r}")
+
+
 def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *,
              poll_interval=None, sessions=None, max_iterations=None, sleep_fn=time.sleep):
     """盘中轮询主循环：交易时段内反复 run_once，间隔 poll_interval 秒。"""
@@ -213,15 +310,21 @@ def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *,
         sleep_fn(poll_interval)
 
 
-def main(argv=None):
+def build_arg_parser():
     p = argparse.ArgumentParser(description="盘中分钟级接入 + 水位通知重算")
     p.add_argument("--config", required=True, help="JSON 配置文件路径")
     p.add_argument("--db-path", default=DEFAULT_DB_PATH, help="DuckDB 库路径")
     p.add_argument("--pg-dsn", default=None, help="PostgreSQL 连接串；用于排除 ST 股票（必需），缺省/不可达则失败关闭")
+    p.add_argument("--source", choices=("mairui", "akshare"), default="mairui",
+                   help="分钟数据源：mairui=麦蕊当日分钟增量（默认，一次拿全当日 bar），akshare=东财分钟线")
     p.add_argument("--once", action="store_true", help="只跑一轮后退出（而非常驻循环）")
     p.add_argument("--no-recompute", action="store_true", help="仅落库不触发重算")
     p.add_argument("--verbose", action="store_true", help="打印 DEBUG 日志")
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv=None):
+    args = build_arg_parser().parse_args(argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -238,8 +341,8 @@ def main(argv=None):
         log.error("ST 排除失败：%s", e)
         return 1
 
-    # 分钟数据源：akshare 东财（延迟导入）
-    from ChanAnalyse.DataAPI.MinuteAPI import CMinute
+    # 分钟数据源：默认麦蕊「当日分钟增量」，akshare 为原东财路径（延迟导入）
+    minute_cls = resolve_minute_source(args.source)
 
     cursor = RecomputeCursor(args.pg_dsn) if args.pg_dsn else MemoryCursor()
     recompute_fn = None if args.no_recompute else make_recompute(db_path)
@@ -247,9 +350,9 @@ def main(argv=None):
     with KLineStore(db_path) as store:
         if args.once:
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            run_once(cfg, store, CMinute, cursor, recompute_fn, now)
+            run_once(cfg, store, minute_cls, cursor, recompute_fn, now)
         else:
-            run_loop(cfg, store, CMinute, cursor, recompute_fn,
+            run_loop(cfg, store, minute_cls, cursor, recompute_fn,
                      poll_interval=cfg.get("poll_interval_seconds", 60))
     return 0
 
