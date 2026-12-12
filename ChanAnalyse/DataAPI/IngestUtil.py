@@ -94,8 +94,14 @@ def source_supports_index_intraday(source) -> bool:
     return normalize_source(source) == "mairui"
 
 
-def klu_to_row(klu, code: str, k_type: KL_TYPE, autype: AUTYPE) -> dict:
-    """把一根 CKLine_Unit 转成 kline 表的一行（缺交易信息的列留空，由 upsert 补 NULL）。"""
+def klu_to_row(
+    klu, code: str, k_type: KL_TYPE, autype: AUTYPE, source: str | None = None
+) -> dict:
+    """把一根 CKLine_Unit 转成 kline 表的一行（缺交易信息的列留空，由 upsert 补 NULL）。
+
+    ``source`` 记录该行来自哪个数据源（如 ``mairui``/``baostock``）；缺省不写该键，
+    由存储层补 NULL（兼容既有调用）。
+    """
     d = {
         "code": code,
         "kl_type": k_type.name,
@@ -106,6 +112,8 @@ def klu_to_row(klu, code: str, k_type: KL_TYPE, autype: AUTYPE) -> dict:
         "low": klu.low,
         "close": klu.close,
     }
+    if source:
+        d["source"] = source
     # trade_info.metric 键为 "volume"/"turnover"/"turnover_rate"，与表列名一致
     for k, v in klu.trade_info.metric.items():
         if v is not None:

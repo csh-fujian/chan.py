@@ -410,6 +410,32 @@ def test_full_baostock_still_clears_upfront(dk, monkeypatch):
     assert store.deleted == [("sz.000001", "K_DAY", "QFQ")]
 
 
+# ---------------------------------------------------------------- 落库行带 source
+class _CapturingStore(RecordingStore):
+    """在 RecordingStore 基础上保留最后一次 upsert 的 DataFrame。"""
+
+    def __init__(self):
+        super().__init__()
+        self.df = None
+
+    def upsert(self, df):
+        self.df = df
+        super().upsert(df)
+
+
+def test_ingest_writes_source_into_rows(dk, monkeypatch):
+    """落库行必须带 source（T10 验收：日线 source='mairui'，不能只按源取数而落 NULL）。"""
+    monkeypatch.setattr(dk, "fetch_with_retry", lambda *a, **kw: [_fake_klu()])
+    store = _CapturingStore()
+    n = dk.ingest(
+        "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+        begin="2024-01-02", end="2024-01-02", manage_auth=False, source="mairui",
+    )
+
+    assert n == 1
+    assert store.df["source"].tolist() == ["mairui"]
+
+
 # ---------------------------------------------------------------- 指数分钟显式覆盖
 def test_include_index_intraday_override():
     bao_cfg = {

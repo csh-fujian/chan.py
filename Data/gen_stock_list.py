@@ -182,9 +182,10 @@ def query_all_a_share(
     )
 
 
-def build_config(stocks, kl_types, autypes, db_path):
+def build_config(stocks, kl_types, autypes, db_path, source="mairui"):
     return {
         "db_path": db_path,
+        "source": source,
         "defaults": {"autype": autypes[0]},
         "poll_interval_seconds": 60,
         "trading_sessions": [["09:30", "11:30"], ["13:00", "15:00"]],
@@ -244,7 +245,7 @@ def main(argv=None):
     dist = collections.Counter(c.split(".")[0] for c, _ in stocks)
     print("交易所分布：", dict(dist))
 
-    cfg = build_config(stocks, kl_types, autypes, args.db_path)
+    cfg = build_config(stocks, kl_types, autypes, args.db_path, source=source)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 

@@ -437,7 +437,9 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
                 if sleep > 0:
                     time.sleep(sleep)
                 continue
-            df = pd.DataFrame([klu_to_row(k, code, k_type, autype) for k in klus])
+            df = pd.DataFrame(
+                [klu_to_row(k, code, k_type, autype, source=src) for k in klus]
+            )
             valid, rejected, warns = validate(df)
             for w in warns:
                 log.warning("[%s] %s", code, w)
