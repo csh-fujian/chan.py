@@ -234,3 +234,49 @@ def test_tier_and_category_persisted(snapshot_factor, tmp_db_path):
         "graham_value": ("valuation", "pro"),
         "pe_ttm": ("valuation", "free"),
     }
+
+
+def test_explicit_date_is_used_verbatim_not_rewritten_by_db(monkeypatch):
+    """``--date`` 显式指定时直接用该日，不被「库内最近交易日」改写。
+
+    实测踩坑：库内最新 K 线是 2026-12-04，``--date 2026-12-11`` 被改写成
+    12-04，采到了错误的截面。
+    """
+    from Data import snapshot_factor as sf
+
+    monkeypatch.setattr(sf, "_kline_dates", lambda *a, **k: ["2026-12-04"])
+    assert sf._resolve_dates("2026-12-11", 1, "unused.duckdb") == ["2026-12-11"]
+
+
+def test_backfill_days_still_uses_db_dates(monkeypatch):
+    """回补多天时仍以库内交易日为准（显式 date 只定上界）。"""
+    from Data import snapshot_factor as sf
+
+    monkeypatch.setattr(
+        sf, "_kline_dates", lambda db, count, end=None: ["2026-12-03", "2026-12-04"]
+    )
+    assert sf._resolve_dates("2026-12-11", 2, "unused.duckdb") == [
+        "2026-12-03",
+        "2026-12-04",
+    ]
+
+
+def test_client_for_batch_uses_long_timeout(monkeypatch):
+    """batch 客户端超时必须长于默认 5s（20 因子 × 50 股实测 ReadTimeout）。"""
+
+    monkeypatch.setenv("MAIRUI_LICENCE", "TEST-LICENCE")
+    from Data import snapshot_factor as sf
+
+    captured = {}
+    real_cls = sf.MairuiClient
+
+    def spy(licence, **kwargs):
+        captured.update(kwargs)
+        return real_cls(licence, **kwargs)
+
+    monkeypatch.setattr(sf, "MairuiClient", spy)
+    monkeypatch.setattr(sf, "collect_factor_snapshot", lambda *a, **k: [])
+    monkeypatch.setattr(sf, "_kline_codes", lambda *a, **k: ["sz.000001"])
+    sf.main(["--date", "2026-12-11", "--dry-run"])
+    assert captured.get("timeout") == sf.BATCH_TIMEOUT_SECONDS
+    assert sf.BATCH_TIMEOUT_SECONDS > 5.0

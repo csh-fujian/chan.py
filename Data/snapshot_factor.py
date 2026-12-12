@@ -44,6 +44,8 @@ log = logging.getLogger("snapshot_factor")
 #: 落库 source 字段。
 SOURCE = "mairui"
 #: ``/factor/batch`` 单次上限。
+BATCH_TIMEOUT_SECONDS = 90.0
+
 MAX_CODES_PER_BATCH = 50
 MAX_FACTORS_PER_BATCH = 20
 #: 默认股池上限（与 Phase 2 计划一致：只回补股池，不做全市场）。
@@ -377,6 +379,11 @@ def _resolve_dates(date_arg, backfill_days: int, db_path: str) -> list[str]:
     count = max(1, int(backfill_days))
     if date_arg:
         end = normalize_trade_date(date_arg)
+        # 显式指定的日期就是目标（数据源自己按该日给截面）；库内是否已有该日
+        # K 线与之无关。早期实现会把它改写成「库内 <= end 的最近交易日」，
+        # 导致 --date 2026-12-11 实际采到 2026-12-04。
+        if count == 1:
+            return [end]
         dates = _kline_dates(db_path, count, end=end)
         return dates or [end]
     dates = _kline_dates(db_path, count)
@@ -459,7 +466,9 @@ def main(argv: list[str] | None = None) -> int:
         args.dry_run,
     )
 
-    client = MairuiClient(licence)
+    # /factor/batch 20 因子 × 50 股服务端计算常超 5 秒（实测 ReadTimeout），
+    # 本脚本专用长超时客户端；get 类端点同样受益（全市场快照亦可能偏慢）。
+    client = MairuiClient(licence, timeout=BATCH_TIMEOUT_SECONDS)
     try:
         catalog = fetch_factor_catalog(client)
     except MairuiError as exc:

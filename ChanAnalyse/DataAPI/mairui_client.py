@@ -118,6 +118,7 @@ class MairuiClient:
         pro_base_url: str = "https://pro.mairui.club",
         min_interval: float = 0.05,
         retries: int = _MAX_RETRIES,
+        timeout: float | None = None,
     ):
         self._licence = licence or ""
         self._base_url = base_url.rstrip("/")
@@ -126,6 +127,9 @@ class MairuiClient:
         # 内层重试次数（不含首次）。默认 3；灌数侧会传 0，让失败统一由
         # download_kl.fetch_with_retry 的外层退避与连续失败统计处理。
         self._retries = max(0, int(retries))
+        # 单请求超时（秒）。默认 5；批量接口（如 /factor/batch 20 因子 × 50 股）
+        # 服务端计算耗时常超 5 秒，调用方需按端点传更大的值。
+        self._timeout = max(1.0, float(timeout)) if timeout is not None else _TIMEOUT_SECONDS
         self._last_request_at: float | None = None
         self._session = requests.Session()
         # 串行化调用，避免多线程并发加压触发 503。
@@ -160,7 +164,7 @@ class MairuiClient:
                 lambda: self._session.get(
                     url,
                     params=params,
-                    timeout=_TIMEOUT_SECONDS,
+                    timeout=self._timeout,
                     allow_redirects=False,
                 ),
                 safe_path,
@@ -193,7 +197,7 @@ class MairuiClient:
                 lambda: self._session.post(
                     url,
                     json=payload,
-                    timeout=_TIMEOUT_SECONDS,
+                    timeout=self._timeout,
                     allow_redirects=False,
                 ),
                 safe_path,
