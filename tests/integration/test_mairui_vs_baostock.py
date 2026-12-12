@@ -14,14 +14,16 @@
 3. 库内日线为 ``autype='QFQ'``、``source='mairui'``，分钟线（若存在）必须是
    ``autype='NONE'``，且同一 (code, kl_type, time_key) 不得混写两种口径；
 4. 周线 ``time_key`` 落在该周最后一个交易日，未走完的周不入库（联网 + 离线
-   两段：联网校验真实返回值，离线固定日历边界）；
+   两段：联网校验真实返回值，离线固定日历边界与 2026-12-06 周日归一）；
 5. 停牌 bar 未入库：BaoStock 有、库内没有的日期必须都是零成交（停牌）bar；
 6. 额外：``source`` 100% 非 NULL、日线 ``time_key`` 100% 符合规范格式；
-7. 额外：灌数持锁的短暂窗口内读路径不抛锁异常（临时库模拟，不碰生产库）。
+7. 额外：分钟线联网拉取后按 ``autype='NONE'``/``source='mairui'`` 落临时库；
+8. 额外：灌数持锁的短暂窗口内读路径不抛锁异常（临时库模拟，不碰生产库）。
 
 外部依赖不可达时不伪造结果：麦蕊不可达 → 依赖联网麦蕊的用例 ``skip``（降级为
-只验库内麦蕊侧）；BaoStock 不可达 → 依赖 BaoStock 的用例 ``skip``。证书只从
-环境变量读取，不写入任何断言或日志。
+只验库内麦蕊侧）；BaoStock 不可达 → 依赖 BaoStock 的用例 ``skip``。证书读取统一
+走 :func:`tests.integration.licence_util.read_licence`（剥离 ``mairui：`` 等前缀），
+值不写入任何断言或日志。
 """
 
 from __future__ import annotations
@@ -33,9 +35,10 @@ from pathlib import Path
 import pytest
 
 from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE
+from tests.integration.licence_util import LICENCE_ENV, read_licence
 
 #: 证书只用于决定是否运行；值绝不落日志/断言。
-_LICENCE_ENV = "MAIRUI_LICENCE"
+_LICENCE_ENV = LICENCE_ENV
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get(_LICENCE_ENV, "").strip(),
@@ -102,6 +105,12 @@ def _fetch_mairui(code, k_type, begin, end, autype):
     """拉取麦蕊 K 线；证书无效/接口不可达时 skip（降级为只验库内麦蕊侧）。"""
     from ChanAnalyse.DataAPI.mairui_client import MairuiError
     from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+    licence = read_licence()
+    if not licence:
+        pytest.skip("未找到麦蕊证书（环境变量或 lisence.md）")
+    # 生产 CMairui 从环境变量读证书；这里写回剥离前缀后的纯证书。
+    os.environ[_LICENCE_ENV] = licence
 
     try:
         CMairui.do_init()
@@ -342,6 +351,38 @@ def test_minute_none_day_qfq_contract():
     assert _dividend_for(KL_TYPE.K_DAY, AUTYPE.NONE) == "n"
 
 
+def test_live_minute_bars_are_stored_as_none(tmp_path):
+    """联网：麦蕊 5 分钟线按 ``autype='NONE'``/``source='mairui'`` 落临时库。"""
+    import pandas as pd
+
+    from ChanAnalyse.DataAPI.IngestUtil import klu_to_row
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+
+    code = "sh.600000"
+    bars = _fetch_mairui(code, KL_TYPE.K_5M, "2026-12-07", "2026-12-11", AUTYPE.NONE)
+    assert bars, f"{code} 麦蕊未返回任何 5 分钟线"
+
+    rows = [
+        klu_to_row(klu, code, KL_TYPE.K_5M, AUTYPE.NONE, source="mairui")
+        for klu in bars
+    ]
+    frame = pd.DataFrame(rows)
+    assert set(frame["autype"]) == {"NONE"}
+    assert set(frame["source"]) == {"mairui"}
+
+    with KLineStore(str(tmp_path / "live_minute.duckdb")) as store:
+        written = store.upsert(frame)
+        stored = store.query(code, "K_5M", "NONE")
+
+    assert written == len(frame)
+    assert len(stored) == len(frame)
+    assert set(stored["autype"]) == {"NONE"}
+    assert set(stored["source"]) == {"mairui"}
+    assert stored["time_key"].str.match(
+        r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$"
+    ).all()
+
+
 # ---------------------------------------------------------------------------
 # 4. time_key 规范格式
 # ---------------------------------------------------------------------------
@@ -405,6 +446,10 @@ def test_week_bar_time_key_is_last_trading_day():
     assert keys[-1] <= expected, (
         f"{code} 出现未走完的周 bar：最新 {keys[-1]} > 应有 {expected}"
     )
+    # 原始 t=2026-12-06（周日）所在周应归一到 2026-12-04（周五），
+    # 不能保留周日 key（2026-12-05 是周六，不是交易日）。
+    assert "2026-12-04 00:00:00" in keys
+    assert "2026-12-06 00:00:00" not in keys
 
 
 def test_unfinished_week_bar_is_filtered():
@@ -440,6 +485,21 @@ def test_unfinished_week_bar_is_filtered():
         _is_unfinished_period_bar("2026-10-04", KL_TYPE.K_WEEK, date(2026, 9, 30))
         is False
     )
+
+
+def test_week_sunday_2026_12_06_maps_to_friday():
+    """麦蕊周线 t=2026-12-06（周日）→ 2026-12-04（周五）。
+
+    注意 2026-12-05 是周六，不是交易日；该周周五为 12-04。
+    """
+    from datetime import date
+
+    from ChanAnalyse.DataAPI.MairuiAPI import normalize_bar_time
+
+    assert date(2026, 12, 5).weekday() == 5  # Saturday
+    ct = normalize_bar_time("2026-12-06", KL_TYPE.K_WEEK)
+    assert (ct.year, ct.month, ct.day) == (2026, 12, 4)
+    assert date(ct.year, ct.month, ct.day).weekday() == 4  # Friday
 
 
 # ---------------------------------------------------------------------------

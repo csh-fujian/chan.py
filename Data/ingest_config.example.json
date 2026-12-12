@@ -1,4 +1,5 @@
 {
+  "_comment": "同一标的若同时含日线与分钟级，必须拆成多条：日线 QFQ、分钟级 NONE（麦蕊分钟线只有不复权口径）。",
   "db_path": "Data/kl_store.duckdb",
   "source": "mairui",
   "begin": null,
@@ -17,8 +18,13 @@
   "stocks": [
     {
       "code": "sz.000001",
-      "kl_types": ["K_DAY", "K_60M"],
+      "kl_types": ["K_DAY"],
       "autypes": ["QFQ"]
+    },
+    {
+      "code": "sz.000001",
+      "kl_types": ["K_60M"],
+      "autypes": ["NONE"]
     },
     {
       "code": "sh.600000",

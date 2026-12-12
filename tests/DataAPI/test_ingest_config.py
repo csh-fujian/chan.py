@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """股池配置测试（纯静态，不触网、不连库）。
 
 覆盖 Task 10 对 ``Data/ingest_config.all_stocks.json`` 的约束：
@@ -18,8 +17,21 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
+from ChanAnalyse.Common.CEnum import KL_TYPE
+
 CONFIG_PATH = (
     Path(__file__).resolve().parents[2] / "Data" / "ingest_config.all_stocks.json"
+)
+EXAMPLE_CONFIG_PATH = (
+    Path(__file__).resolve().parents[2] / "Data" / "ingest_config.example.json"
+)
+INDEX_CONFIG_PATH = (
+    Path(__file__).resolve().parents[2] / "Data" / "ingest_config.index.json"
+)
+MINUTE_CONFIG_PATH = (
+    Path(__file__).resolve().parents[2] / "Data" / "ingest_config.minute.json"
 )
 
 #: 项目内统一的股票代码格式（交易所小写 + 6 位数字）。
@@ -85,3 +97,72 @@ def test_config_covers_multiple_exchanges():
     exchanges = {c.split(".")[0] for c in config_codes()}
 
     assert len(exchanges) >= 2
+
+
+def _load_config(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("example", EXAMPLE_CONFIG_PATH),
+        ("index", INDEX_CONFIG_PATH),
+        ("minute", MINUTE_CONFIG_PATH),
+    ],
+)
+def test_minute_levels_use_none_autype(name, path):
+    """分钟级 autype 必须是 NONE（或空，走 autype_for 默认）；日线不受此限。"""
+    if not path.exists():
+        pytest.skip(f"{name} 配置不存在（外部维护/gitignore）：{path.name}")
+
+    cfg = _load_config(path)
+    default_autype = cfg.get("defaults", {}).get("autype", "QFQ")
+    offenders = []
+    for stock in cfg.get("stocks", []):
+        autypes = stock.get("autypes") or [default_autype]
+        for kt_name in stock.get("kl_types", ["K_DAY"]):
+            kt = KL_TYPE[kt_name]
+            if kt.value < KL_TYPE.K_DAY.value:
+                offenders.extend(
+                    (stock["code"], kt_name, au)
+                    for au in autypes
+                    if au != "NONE"
+                )
+    assert not offenders, f"{name} 分钟级 autype 必须 NONE：{offenders[:10]}"
+
+
+def test_minute_config_defaults_to_none():
+    """分钟线配置的缺省复权口径必须是 NONE。"""
+    if not MINUTE_CONFIG_PATH.exists():
+        pytest.skip("分钟配置不存在（外部维护/gitignore）")
+
+    cfg = _load_config(MINUTE_CONFIG_PATH)
+    assert cfg.get("defaults", {}).get("autype") == "NONE"
+
+
+def test_minute_config_all_stocks_declare_none():
+    """分钟线配置的每只股票都必须显式声明 ``autypes=['NONE']``。"""
+    if not MINUTE_CONFIG_PATH.exists():
+        pytest.skip("分钟配置不存在（外部维护/gitignore）")
+
+    cfg = _load_config(MINUTE_CONFIG_PATH)
+    bad = [
+        (stock["code"], stock.get("autypes"))
+        for stock in cfg.get("stocks", [])
+        if stock.get("autypes") != ["NONE"]
+    ]
+    assert not bad, f"分钟配置仍有非 NONE autypes：{bad[:10]}"
+    assert cfg.get("stocks"), "分钟配置为空"
+
+
+def test_example_config_splits_mixed_levels():
+    """示例配置同一标的不得混排日线与分钟级（否则单一 autypes 无法同时正确）。"""
+    cfg = _load_config(EXAMPLE_CONFIG_PATH)
+    for stock in cfg.get("stocks", []):
+        levels = [KL_TYPE[name] for name in stock.get("kl_types", ["K_DAY"])]
+        has_minute = any(level.value < KL_TYPE.K_DAY.value for level in levels)
+        has_day = any(level.value >= KL_TYPE.K_DAY.value for level in levels)
+        assert not (has_minute and has_day), (
+            f"{stock['code']} 同时声明日线与分钟级，应拆成多条并分别设置 autypes"
+        )
