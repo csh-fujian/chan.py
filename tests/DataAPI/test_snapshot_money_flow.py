@@ -311,3 +311,27 @@ def test_write_rows_upserts_money_flow_daily(tmp_db_path):
     # 同一主键再写一次是覆盖而非追加。
     assert write_rows(tmp_db_path, rows) == 1
     assert len(DuckStore(tmp_db_path, read_only=True).query("money_flow_daily")) == 1
+
+
+def test_official_jlr_is_ignored_even_when_nonzero():
+    """``jlr*`` 不可靠：即使非零也必须用主动买卖差（实测符号都能反）。
+
+    2026-12-11 真实数据：``jlrddcjzl = 6,964,005``，主动买卖差 ``= -232,265,146``。
+    早期实现「官方非零就覆盖」会把这个错误值落库，本条钉住该行为不再出现。
+    """
+    row = {
+        "t": "2026-12-11",
+        "zmbtdcjzl": 1000.0,
+        "zmbddcjzl": 500.0,
+        "zmstdcjzl": 200.0,
+        "zmsddcjzl": 100.0,
+        # 官方净额字段非零（真实接口后段交易日会给出这种值）。
+        "jlrddcjzl": 6964005.0,
+        "jlrcddcjzl": 0.0,
+    }
+    client = FakeClient(lambda path, params: [row])
+
+    rows = backfill_from_transaction(
+        client, ["sz.000001"], "2026-12-11", "2026-12-11"
+    )
+    assert rows[0]["main_net_inflow"] == pytest.approx(1200.0)

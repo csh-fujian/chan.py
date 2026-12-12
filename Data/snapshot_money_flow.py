@@ -20,13 +20,16 @@
 列语义
 ------
 
-- ``main_net_inflow``：主力净流入额（元）。当日取 ``zljlr``；历史优先取
-  ``jlrddcjzl + jlrcddcjzl``（大单 + 特大单净额），但正式证书实测该两列
-  在 ``transaction`` 中恒为 0，此时回退为**主动大单 + 主动特大单**的
-  买卖差：``(zmbdd + zmbtd) − (zmsdd + zmstd)``（取值优先 ``cje``，
-  缺失时用 ``cjzl``，两者实测相等）。被动侧 ``bdmb`` / ``bdms`` 是同一笔
-  成交的另一侧（``bdmb ≡ zms``、``bdms ≡ zmb``），混入后买卖差恒为 0，
-  因此不参与主力净额计算。
+- ``main_net_inflow``：主力净流入额（元）。当日取 ``zljlr``；历史**一律自算**
+  **主动大单 + 主动特大单**的买卖差：``(zmbdd + zmbtd) − (zmsdd + zmstd)``
+  （取值优先 ``cje``，缺失时用 ``cjzl``，两者实测相等）。两条已实测的理由：
+
+  1. ``jlrddcjzl`` / ``jlrcddcjzl`` **不可用**——后者恒 0；前者 24 个交易日只有
+     13 天有值，量级与 ``zm*`` 成交额差 40 倍，2026-12-11 更是与自算值符号相反；
+  2. 被动侧 ``bdmb`` / ``bdms`` 是同一笔成交的另一侧（``bdmb ≡ zms``、
+     ``bdms ≡ zmb``），混入后买卖差恒为 0。
+
+  口径出处：``_raw/实测记录-phase2接口.md`` §2.8。
 - ``main_net_inflow_rate``：主力净流入率（百分数，11.55 = 11.55%）。当日取
   ``zljlrl``；``transaction`` 没有历史率，恒为 ``None``。
 - ``retail_net_inflow``：散户净流入额。当日取 ``shjlr``；历史自算
@@ -91,7 +94,6 @@ MAX_STREAK_DAYS = 1000
 #: ``transaction`` 单次区间上限（自然日，含首尾）。
 MAX_SPAN_DAYS = 365
 #: 官方净额与自算净额的告警容差。
-WARN_TOLERANCE = 0.01
 
 #: 当日截面：4 个排名接口各 1 次（路径模板、列分组、响应字段名）。
 _RANKING_CALLS = (
@@ -367,11 +369,8 @@ def _transaction_row(
     retail_buy = _sum_amounts(item, ("zmbzd", "zmbxd"))
     retail_sell = _sum_amounts(item, ("zmszd", "zmsxd"))
 
+    # 一律用主动买卖差；``jlr*`` 字段实测不可靠，不采用（见模块 docstring）。
     main_net = _net(main_buy, main_sell)
-    official_net = _sum_amounts(item, ("jlrdd", "jlrc"))
-    if official_net is not None and official_net != 0.0:
-        _warn_if_diverged(main_net, official_net, trade_date, code)
-        main_net = official_net
 
     row = _new_row(trade_date, code, "transaction", collected_at)
     row.update(
@@ -381,29 +380,6 @@ def _transaction_row(
         raw_main_sell=main_sell,
     )
     return row
-
-
-def _warn_if_diverged(
-    calc: float | None, official: float, trade_date: str, code: str
-) -> None:
-    """官方 ``jlr*`` 与主动买卖差偏差超过 1% 时告警（仍按官方口径落库）。"""
-    if calc is None:
-        log.warning(
-            "transaction 缺少主动买卖字段，无法校验官方主力净额：%s %s",
-            trade_date,
-            code,
-        )
-        return
-    scale = max(abs(calc), abs(official), 1.0)
-    if abs(calc - official) / scale > WARN_TOLERANCE:
-        log.warning(
-            "transaction 主力净额口径不一致（仍按 jlr* 落库）：%s %s "
-            "主动买卖差=%.2f jlr*=%.2f",
-            trade_date,
-            code,
-            calc,
-            official,
-        )
 
 
 def _assign_streaks(rows: list[dict]) -> None:
