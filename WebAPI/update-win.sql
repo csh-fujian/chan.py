@@ -808,7 +808,8 @@ CREATE TABLE IF NOT EXISTS portfolio_import (
 
 -- 2026-12-12 Phase 1 T9：交易日历与股票元数据换麦蕊
 -- 1) stock 表补麦蕊基础信息列（/hsstock/instrument）：涨停价/跌停价/停牌状态/
---    股本/上市日快照时间；limit_flag 首次赋值（0=普通 -1=跌停 1=涨停 2=停牌）。
+--    股本/上市日快照时间；limit_flag 首次赋值（0=正常 -1=跌停 1=涨停 2=停牌；
+--    停牌用 2：instrument 无当日成交价，无法判定当日涨跌停，唯一可确定的是 is=1）。
 --    实际加列由 WebAPI/stock_store._ensure_tables() 惰性 DDL 完成，此处为变更记录（幂等）。
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS up_price      NUMERIC(12,4);
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS dp_price      NUMERIC(12,4);

@@ -238,6 +238,7 @@ def _ensure_tables():
                     up_price        NUMERIC(12,4),
                     dp_price        NUMERIC(12,4),
                     is_suspended    BOOLEAN,
+                    -- 取值域：0=正常 1=涨停 -1=跌停 2=停牌（停牌用 2 见 _STOCK_COLUMN_ALTERS 注释）
                     limit_flag      SMALLINT NOT NULL DEFAULT 0,
                     float_shares    BIGINT,
                     total_shares    BIGINT,
@@ -355,6 +356,12 @@ def _ensure_tables():
 
 
 # stock 表幂等补列（顺序与 init.sql 一致）
+#
+# limit_flag 取值域（stock 级标记，非 K 线级）：0=正常 1=涨停 -1=跌停 2=停牌。
+# 为什么停牌用 2 而不是 0/±1：麦蕊 /hsstock/instrument 只给前收价 pc 与当日
+# 涨跌停价 up/dp，没有当日成交价，无法判定当日是否涨停/跌停；唯一可确定的是
+# 停牌状态 is=1。为不篡改 0/±1 与 CKLine_Unit.limit_flag 一致的既有语义，
+# 停牌另用 2 表示（详见 ChanAnalyse/DataAPI/mairui_basics.py）。
 _STOCK_COLUMN_ALTERS = [
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS ipo_date DATE",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS board VARCHAR NOT NULL DEFAULT ''",

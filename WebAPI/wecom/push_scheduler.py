@@ -70,7 +70,12 @@ def _calendar():
 
 
 def is_trading_day(d: date) -> bool:
-    """是否交易日；日历不可用时失败开放（工作日 True）并只告警一次。"""
+    """是否交易日；日历不可用或日期超出覆盖范围时失败开放（工作日 True）。
+
+    只有「日历可用且日期在覆盖范围内」才采信 ``is_session`` 的结果；
+    超出覆盖上限（如麦蕊日历只到 2026-12-31、今天已是 2027）时按工作日兜底，
+    避免把「未知的未来」当成「确定的非交易日」而永久压制推送。
+    """
     global _CAL_WARNED
     cal = _calendar()
     if cal is None:
@@ -78,6 +83,23 @@ def is_trading_day(d: date) -> bool:
             log.warning("交易日历不可用，按工作日全开处理（失败开放）")
             _CAL_WARNED = True
         return d.weekday() < 5
+
+    last = getattr(cal, "last_session", None)
+    if last is not None:
+        try:
+            last_date = last.date() if hasattr(last, "date") else last
+        except Exception:  # pragma: no cover - 非预期日历实现
+            last_date = None
+        if last_date is not None and d > last_date:
+            if not _CAL_WARNED:
+                log.warning(
+                    "交易日历仅覆盖到 %s，%s 及之后按工作日全开处理（失败开放）",
+                    last_date,
+                    d,
+                )
+                _CAL_WARNED = True
+            return d.weekday() < 5
+
     try:
         return bool(cal.is_session(d.isoformat()))
     except Exception as e:

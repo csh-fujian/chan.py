@@ -13,12 +13,14 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 
 import pandas as pd
 import pytest
 
 import ChanAnalyse.DataAPI.IngestUtil as IngestUtil
+from ChanAnalyse.Common.CEnum import KL_TYPE
 from ChanAnalyse.DataAPI import trade_calendar as tc
 
 LICENCE = "TEST-LICENCE-FAKE-0000"
@@ -326,8 +328,9 @@ def test_get_mairui_calendar_swallows_unexpected_error(monkeypatch):
 
 @pytest.fixture
 def calendar():
+    # 01-07 留空（周三休市），便于验证「覆盖范围内非交易日」与「超出覆盖」的区别
     return tc.MairuiCalendar(
-        ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]
+        ["2026-01-05", "2026-01-06", "2026-01-08", "2026-01-09"]
     )
 
 
@@ -335,18 +338,62 @@ def test_calendar_is_session_accepts_date_str_and_timestamp(calendar):
     assert calendar.is_session(date(2026, 1, 5))
     assert calendar.is_session("2026-01-05")
     assert calendar.is_session(pd.Timestamp("2026-01-05"))
-    assert not calendar.is_session("2026-01-10")
+    assert not calendar.is_session("2026-01-07")  # 覆盖范围内、非交易日
 
 
 def test_calendar_date_to_session_and_previous_next(calendar):
     assert calendar.date_to_session("2026-01-04", direction="next") == pd.Timestamp(
         "2026-01-05"
     )
-    assert calendar.date_to_session("2026-01-09", direction="previous") == pd.Timestamp(
+    assert calendar.date_to_session("2026-01-07", direction="previous") == pd.Timestamp(
+        "2026-01-06"
+    )
+    assert calendar.date_to_session("2026-01-07", direction="next") == pd.Timestamp(
         "2026-01-08"
     )
-    assert calendar.previous_session("2026-01-06") == pd.Timestamp("2026-01-05")
-    assert calendar.next_session("2026-01-07") == pd.Timestamp("2026-01-08")
+    assert calendar.previous_session("2026-01-08") == pd.Timestamp("2026-01-06")
+    assert calendar.next_session("2026-01-06") == pd.Timestamp("2026-01-08")
+
+
+def test_calendar_raises_after_last_session(calendar):
+    """超出覆盖上限必须抛错（镜像 exchange_calendars），不能返回 False/末日。"""
+    with pytest.raises(ValueError, match="超出交易日历覆盖范围"):
+        calendar.is_session("2026-01-10")
+    with pytest.raises(ValueError, match="超出交易日历覆盖范围"):
+        calendar.date_to_session("2026-01-10", direction="previous")
+    with pytest.raises(ValueError, match="超出交易日历覆盖范围"):
+        calendar.date_to_session("2026-01-10", direction="next")
+
+
+def test_calendar_below_first_still_returns_false(calendar):
+    """覆盖起始之前保持既有行为：is_session 返回 False（date_to_session 会抛）。"""
+    assert not calendar.is_session("2024-01-05")
+    with pytest.raises(ValueError):
+        calendar.date_to_session("2024-01-05", direction="previous")
+
+
+def test_expected_latest_time_key_returns_none_beyond_calendar():
+    """日历止于 2026-12-31、now 已到 2027：必须判为「无法判定」而非跳过灌数。"""
+    cal = tc.MairuiCalendar(["2026-12-30", "2026-12-31"])
+    now = datetime(2027, 1, 4, 10, 0)
+
+    assert IngestUtil.expected_latest_time_key(KL_TYPE.K_DAY, cal=cal, now=now) is None
+    assert IngestUtil.expected_latest_time_key(KL_TYPE.K_5M, cal=cal, now=now) is None
+    assert IngestUtil.expected_latest_time_key(KL_TYPE.K_WEEK, cal=cal, now=now) is None
+
+
+def test_push_scheduler_fails_open_beyond_calendar(monkeypatch):
+    """推送开关：日历覆盖外按工作日兜底（周一 True、周六 False），不压制推送。"""
+    from WebAPI.wecom import push_scheduler
+
+    cal = tc.MairuiCalendar(["2026-12-30", "2026-12-31"])
+    monkeypatch.setattr(push_scheduler, "get_calendar", lambda: cal)
+    monkeypatch.setattr(push_scheduler, "_CAL_LOADED", False)
+    monkeypatch.setattr(push_scheduler, "_CAL", None)
+    monkeypatch.setattr(push_scheduler, "_CAL_WARNED", False)
+
+    assert push_scheduler.is_trading_day(date(2027, 1, 4)) is True  # 周一
+    assert push_scheduler.is_trading_day(date(2027, 1, 2)) is False  # 周六
 
 
 def test_calendar_previous_session_raises_before_first(calendar):
@@ -355,15 +402,32 @@ def test_calendar_previous_session_raises_before_first(calendar):
 
 
 def test_calendar_sessions_in_range_is_inclusive(calendar):
-    got = calendar.sessions_in_range("2026-01-06", "2026-01-07")
-    assert got.tolist() == [pd.Timestamp("2026-01-06"), pd.Timestamp("2026-01-07")]
+    got = calendar.sessions_in_range("2026-01-06", "2026-01-08")
+    assert got.tolist() == [pd.Timestamp("2026-01-06"), pd.Timestamp("2026-01-08")]
 
 
 def test_calendar_session_offset(calendar):
-    assert calendar.session_offset("2026-01-07", -2) == pd.Timestamp("2026-01-05")
-    assert calendar.session_offset("2026-01-05", 3) == pd.Timestamp("2026-01-08")
+    assert calendar.session_offset("2026-01-08", -2) == pd.Timestamp("2026-01-05")
+    assert calendar.session_offset("2026-01-05", 3) == pd.Timestamp("2026-01-09")
     with pytest.raises(ValueError):
         calendar.session_offset("2026-01-05", -1)
+
+
+def test_desired_years_backfills_history():
+    years = tc._desired_years(datetime(2026, 12, 12))
+    assert years[0] == 2026  # 当年优先
+    assert years[1] == 2027  # 四季度起的下一年
+    assert years[-1] == tc.EARLIEST_BACKFILL_YEAR
+    assert 2015 in years and 2006 in years
+
+
+def test_range_insufficient_warns_once(caplog):
+    store = FakeStore(sessions=["2026-01-05"])
+    with caplog.at_level(logging.WARNING, logger="trade_calendar"):
+        tc.ensure_calendar(now=datetime(2026, 12, 12), store=store, licence=LICENCE)
+        tc.ensure_calendar(now=datetime(2026, 12, 12), store=store, licence=LICENCE)
+    msgs = [r.message for r in caplog.records if "仅覆盖自" in r.message]
+    assert len(msgs) == 1
 
 
 def test_calendar_parse_filters_non_dates_and_other_years():

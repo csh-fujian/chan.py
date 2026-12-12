@@ -42,6 +42,9 @@ EXCHANGE = "XSHG"
 REFRESH_TTL = timedelta(hours=24)
 #: 进程内日历缓存：避免同一进程内每次 ``get_calendar()`` 都连 PG。
 CACHE_TTL = timedelta(hours=1)
+#: 首轮历史回填起点：对齐/略早于 ``exchange_calendars`` 的 XSHG 起点（2006-12-12），
+#: 保证 ``--check-gaps`` 与 ``session_lookback`` 的可用范围不因换源而收窄。
+EARLIEST_BACKFILL_YEAR = 2005
 
 _LICENCE_ENV = "MAIRUI_LICENCE"
 
@@ -68,6 +71,8 @@ _DDL_STATEMENTS = (
 #: 进程内缓存（含失败结果，避免反复重试）。
 _calendar_cache = None
 _calendar_cache_at: datetime | None = None
+#: 历史覆盖不足的 warning 去重（每进程一次）。
+_range_warned = False
 
 
 def _ensure_tables(conn) -> None:
@@ -121,13 +126,33 @@ class MairuiCalendar:
         return ts.normalize()
 
     def is_session(self, value) -> bool:
+        """是否交易日。
+
+        与 ``exchange_calendars`` 一致：``value`` **晚于日历覆盖上限**时抛
+        ``ValueError``（而不是返回 False）。否则越界会被下游误判为「非交易日」，
+        导致 ``expected_latest_time_key`` 返回一个过期日期、灌数被永久跳过。
+        ``value`` 早于覆盖起始时仍返回 False（该路径在 ``date_to_session`` 会抛错，
+        调用方按无法判定失败开放）。
+        """
         ts = self._ts(value)
+        if ts > self._sessions[-1]:
+            raise ValueError(
+                f"日期 {ts.date()} 超出交易日历覆盖范围（止于 {self._sessions[-1].date()}）"
+            )
         pos = int(self._sessions.searchsorted(ts, side="left"))
         return pos < len(self._sessions) and self._sessions[pos] == ts
 
     def date_to_session(self, value, direction: str = "next") -> pd.Timestamp:
-        """返回不早于/不晚于 ``value`` 的最近交易日（``value`` 本身是交易日则原样返回）。"""
+        """返回不早于/不晚于 ``value`` 的最近交易日（``value`` 本身是交易日则原样返回）。
+
+        ``value`` 晚于覆盖上限时抛 ``ValueError``（镜像 ``exchange_calendars`` 的
+        ``DateOutOfBounds``，避免把「未知的未来」当成「已确定的非交易日」）。
+        """
         ts = self._ts(value)
+        if ts > self._sessions[-1]:
+            raise ValueError(
+                f"日期 {ts.date()} 超出交易日历覆盖范围（止于 {self._sessions[-1].date()}）"
+            )
         if direction in ("previous", "prev"):
             pos = int(self._sessions.searchsorted(ts, side="right")) - 1
         elif direction in ("next",):
@@ -242,7 +267,8 @@ class PgCalendarStore:
         try:
             import psycopg2
 
-            return cls(psycopg2.connect(dsn))
+            # connect_timeout：PG 主机黑洞时 Data 脚本启动不至于长时间挂住。
+            return cls(psycopg2.connect(dsn, connect_timeout=5))
         except Exception as e:  # 依赖缺失/连接失败/权限问题：失败开放
             log.warning("交易日历 PG 不可用，回退 exchange_calendars：%s", e)
             return None
@@ -318,16 +344,31 @@ class PgCalendarStore:
 
 
 def _desired_years(now: datetime) -> list[int]:
-    """本年优先，其次下一年（四季度起，次年节假日可能已公布）、上一年（跨年回看）。
+    """本年优先，其次下一年（四季度起），再按年回填历史到 ``EARLIEST_BACKFILL_YEAR``。
 
     顺序有意义：``ensure_calendar`` 遇到可重试错误会中止后续年份（避免网络故障时
-    对每年都等满重试退避），故最重要的当年必须排在最前。
+    对每年都等满重试退避），故最重要的当年必须排在最前。历史年份只在
+    ``trade_calendar_fetch`` 无标记时才会真正拉取（即首轮回填一次）。
     """
     years = [now.year]
     if now.month >= 10:
         years.append(now.year + 1)
-    years.append(now.year - 1)
+    years.extend(range(now.year - 1, EARLIEST_BACKFILL_YEAR - 1, -1))
     return years
+
+
+def _warn_range_insufficient(first_year: int) -> None:
+    """历史覆盖不足时告警一次（逐年回填失败/接口不提供更早年份）。"""
+    global _range_warned
+    if _range_warned:
+        return
+    _range_warned = True
+    log.warning(
+        "交易日历仅覆盖自 %d 年（目标自 %d 年起）：历史缺口检测与早期 "
+        "session_lookback 的范围受限（失败开放）",
+        first_year,
+        EARLIEST_BACKFILL_YEAR,
+    )
 
 
 def _default_client_factory(licence: str):
@@ -402,6 +443,10 @@ def ensure_calendar(
         sessions = store.load_sessions()
         if not sessions:
             return None
+        first = sessions[0]
+        first_year = first.year if hasattr(first, "year") else int(str(first)[:4])
+        if first_year > EARLIEST_BACKFILL_YEAR:
+            _warn_range_insufficient(first_year)
         return MairuiCalendar(sessions)
     except Exception as e:
         log.warning("加载交易日历失败（失败开放）：%s", e)
@@ -428,6 +473,7 @@ def get_mairui_calendar(now: datetime | None = None) -> MairuiCalendar | None:
 
 def reset_cache() -> None:
     """清空进程内缓存（测试或证书/配置变更后调用）。"""
-    global _calendar_cache, _calendar_cache_at
+    global _calendar_cache, _calendar_cache_at, _range_warned
     _calendar_cache = None
     _calendar_cache_at = None
+    _range_warned = False

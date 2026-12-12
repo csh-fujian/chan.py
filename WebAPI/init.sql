@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS stock (
     up_price        NUMERIC(12,4),
     dp_price        NUMERIC(12,4),
     is_suspended    BOOLEAN,
-    limit_flag      SMALLINT NOT NULL DEFAULT 0,
+    limit_flag      SMALLINT NOT NULL DEFAULT 0,  -- 0=正常 1=涨停 -1=跌停 2=停牌
     float_shares    BIGINT,
     total_shares    BIGINT,
     instrument_at   TIMESTAMPTZ
