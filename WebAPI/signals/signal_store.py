@@ -871,13 +871,16 @@ def stats(
 
 def outcome_summary(
     kind: str,
-    bsp_type: str = "",
     horizon: int = 5,
+    *,
+    types: list[str] | None = None,
+    is_buy: bool | None = None,
 ) -> dict | None:
     """某类信号在指定 T+N 周期的历史结果汇总（只读）。
 
-    只统计 ``status='ok'`` 的结果行（一字板不可成交的 ``unfillable`` 不参与）；
-    ``kind`` 必填，``bsp_type`` 为空表示不过滤 ``signal_event.type``。
+    只统计 ``status='ok'`` 的结果行（一字板不可成交的 ``unfillable`` 不参与）。
+    ``type`` 过滤用**原始枚举集合**（如 ``["3a", "3b"]``），标签翻译由调用方
+    （agent 工具层）完成；``is_buy`` 非空时追加方向约束。
     PG 不可用或 ``signal_outcome`` 未建表时返回 ``None``（失败开放）。
     """
     _ensure_tables()
@@ -892,9 +895,12 @@ def outcome_summary(
 
             conditions = ["e.kind = %s", "o.status = 'ok'"]
             params: list[Any] = [int(horizon), str(kind)]
-            if bsp_type:
-                conditions.append("e.type = %s")
-                params.append(str(bsp_type))
+            if types:
+                conditions.append("e.type = ANY(%s)")
+                params.append(list(types))
+            if is_buy is not None:
+                conditions.append("e.direction = %s")
+                params.append("buy" if is_buy else "sell")
             cur.execute(
                 f"""
                 SELECT COUNT(*),

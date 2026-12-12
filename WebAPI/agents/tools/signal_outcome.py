@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 
+from ... import bsp_store
 from ...signals import signal_store
 
 log = logging.getLogger("agents.tools.signal_outcome")
@@ -74,6 +75,24 @@ def _format(
     )
 
 
+def _resolve_type_filter(
+    kind: str, bsp_type: str
+) -> tuple[list[str] | None, bool | None]:
+    """类型筛选 → (原始枚举集合, is_buy 方向约束)。
+
+    ``signal_event.type`` 存的是 bsp 原始枚举（``1/2/2s/3a/3b/1p``），而 LLM
+    与用户说的是方向化标签（``2B/3S``）；直接用标签精确匹配必然 0 行。这里复用
+    ``bsp_store.resolve_bsp_type`` 做标签翻译（``3B`` → ``["3a","3b"]`` + 买向）。
+    非 bsp 类按调用方给的原始类型值精确匹配。
+    """
+    if not bsp_type:
+        return None, None
+    if kind != "bsp":
+        return [bsp_type], None
+    types, is_buy = bsp_store.resolve_bsp_type(bsp_type)
+    return (list(types) or None), is_buy
+
+
 def query_signal_outcome(
     kind: str, bsp_type: str | None = None, horizon: int = 5
 ) -> str:
@@ -81,7 +100,7 @@ def query_signal_outcome(
 
     参数只含业务字段；``user_role`` 由 runner 按签名注入，LLM 无法伪造。
     """
-    kind_text = (kind or "").strip().lower()
+    kind_text = str(kind or "").strip().lower()
     if not kind_text:
         return _fit("请提供信号类型（bsp / pattern / strategy / monitor）。")
 
@@ -92,8 +111,19 @@ def query_signal_outcome(
     if horizon_value not in _VALID_HORIZONS:
         return _fit(f"暂只支持 T+1 / T+3 / T+5 / T+10 持有期，收到 {horizon!r}。")
 
+    bsp_type_text = str(bsp_type or "").strip()
+    if kind_text == "bsp" and bsp_type_text in bsp_store.ENTRY_PSEUDO_TYPES:
+        # 介入点伪类型需要 entry_point 过滤，signal_event 的 type 无法表达
+        return _fit(
+            "暂不支持按介入点伪类型（entry/entry1/entry2/entry3）统计，"
+            "请使用 1B/2B/3B/1S/2S/3S 等买卖点标签。"
+        )
+    types, is_buy = _resolve_type_filter(kind_text, bsp_type_text)
+
     try:
-        summary = signal_store.outcome_summary(kind_text, bsp_type or "", horizon_value)
+        summary = signal_store.outcome_summary(
+            kind_text, horizon_value, types=types, is_buy=is_buy
+        )
     except Exception:
         log.exception("query_signal_outcome 查询失败: kind=%r", kind_text)
         return _NO_DATA_TEXT
@@ -101,4 +131,4 @@ def query_signal_outcome(
     if not summary or summary["samples"] <= 0:
         return _NO_DATA_TEXT
 
-    return _fit(_format(summary, kind_text, bsp_type, horizon_value))
+    return _fit(_format(summary, kind_text, bsp_type_text, horizon_value))

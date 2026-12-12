@@ -94,10 +94,22 @@ def test_tool_returns_win_rate_and_excess_for_kind(monkeypatch):
     assert "止盈命中率：25.00%" in text
     assert "T+5" in text
     assert "不构成投资建议" in text
-    # 查询参数：horizon 在前，kind / bsp_type 随后；参数由工具传入而非 LLM 伪造
+    # SQL 语义：只统计 status='ok'，并按 horizon 过滤
     assert cursor is not None
-    _, params = cursor.queries[-1]
-    assert params == [5, "bsp", "2B"]
+    sql, params = cursor.queries[-1]
+    assert "o.status = 'ok'" in sql
+    assert "o.horizon = %s" in sql
+    # 标签 2B 必须翻译成 bsp_index 原始枚举 '2' + 买向，而不是用 '2B' 精确匹配
+    assert "e.type = ANY(%s)" in sql
+    assert params == [5, "bsp", ["2"], "buy"]
+
+    # 合并标签 3S → 两个原始枚举 + 卖出方向（直接按 '3S' 查必然 0 行）
+    cursor = _patch_pg(monkeypatch, _summary_row())
+    text = tool.query_signal_outcome("bsp", "3S", 3)
+    assert "T+3" in text
+    assert "类型=3S" in text
+    assert cursor is not None
+    assert cursor.queries[-1][1] == [3, "bsp", ["3a", "3b"], "sell"]
 
 
 def test_tool_returns_no_data_message_when_empty(monkeypatch):
@@ -111,6 +123,11 @@ def test_tool_returns_no_data_message_when_empty(monkeypatch):
     _patch_pg(monkeypatch, available=False)
     text = tool.query_signal_outcome("pattern", None, 3)
     assert "暂无历史统计数据" in text
+    assert "不构成投资建议" in text
+
+    # kind 非字符串也不能抛 AttributeError
+    text = tool.query_signal_outcome(None, None, 5)  # type: ignore[arg-type]
+    assert "请提供信号类型" in text
     assert "不构成投资建议" in text
 
 

@@ -322,7 +322,10 @@ TOOL_SPECS: dict[str, dict] = {
                     },
                     "bsp_type": {
                         "type": "string",
-                        "description": "可选，按类型过滤，如 2B/3S；空串表示全部",
+                        "description": (
+                            "可选类型过滤；kind=bsp 用方向化标签（如 2B/3S/3B），"
+                            "其它 kind 用原始类型值。空串表示全部"
+                        ),
                     },
                     "horizon": {
                         "type": "integer",
