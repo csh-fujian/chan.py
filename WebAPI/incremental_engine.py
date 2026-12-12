@@ -44,6 +44,7 @@ from ChanAnalyse.DataAPI.KLineStore import KLineStore, ctime_to_str
 from ChanAnalyse.DataAPI.RecomputeCursor import RecomputeCursor
 
 from .bsp_store import get_snapshot, get_snapshot_fingerprint, persist_full_set
+from .bsp_context import compute_context_score
 from .bsp_grade import grade_from_feature
 from .bsp_ladder import cal_ladder
 from .bsp_sure import bsp_is_sure
@@ -214,8 +215,60 @@ def _compute_incremental(
 # 结果抽取
 # ----------------------------------------------------------------------
 
-def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None) -> list[tuple]:
-    """bs_point_lst 当前全集 → bsp_index 行 (bsp_date, bsp_type, is_buy, price, time_key, is_sure, ladder, entry_point, entry_method, entry_level)。
+def _context_inputs(code, bsp_date, is_buy):
+    """上下文三轴取数（Phase 5 Task 5.5 的唯一接线点）。
+
+    **TODO(Task 2.8)**：统一 reader 落地后在此取数，当前一律返回三个 None：
+    - ``money_flow``：``money_flow_daily`` 当日/近 N 日主力净流入、连续天数、
+      散户净流入（字段契约见 ``WebAPI/bsp_context.py``）；
+    - ``sector``：``sector_daily`` + 主线判定（Task 2.5 的 sector_map 扩展）；
+    - ``sentiment``：全市场涨跌家数/炸板率（Task 2.2 的 ``/hsrl/ssjy/all/``
+      口径，或 ``prediction_event`` 的情绪判定）。
+
+    返回 None 是**预期**：``compute_context_score`` 会把缺失轴记为
+    ``missing`` 且 ``context_score`` 落 NULL（不写 0）。这里不得自行打开
+    DuckDB/PG 连接——取数口径必须走 Task 2.8 的统一 reader。
+    """
+    return None, None, None
+
+
+def _context_columns(code, bsp_date, is_buy):
+    """独立算两列 ``(context_score, context_json)``；异常只影响这两列。
+
+    与 ``grade_score`` 完全解耦：上下文取数/评分失败时返回
+    ``(None, {"error": ...})``，同一买卖点的 ``grade_score`` 照常落库，
+    不阻断主链路。
+    """
+    try:
+        money_flow, sector, sentiment = _context_inputs(code, bsp_date, is_buy)
+    except Exception:
+        log.exception("上下文三轴取数失败（context 两列落 NULL）: %s %s",
+                      code, bsp_date)
+        return None, {
+            "code": None if code is None else str(code),
+            "bsp_date": str(bsp_date),
+            "is_buy": bool(is_buy),
+            "error": "context_inputs_failed",
+        }
+    try:
+        return compute_context_score(
+            code, bsp_date, is_buy,
+            money_flow=money_flow, sector=sector, sentiment=sentiment,
+        )
+    except Exception:
+        log.exception("上下文评分失败（context 两列落 NULL）: %s %s",
+                      code, bsp_date)
+        return None, {
+            "code": None if code is None else str(code),
+            "bsp_date": str(bsp_date),
+            "is_buy": bool(is_buy),
+            "error": "context_score_failed",
+        }
+
+
+def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
+                      code: Optional[str] = None) -> list[tuple]:
+    """bs_point_lst 当前全集 → bsp_index 行 (bsp_date, bsp_type, is_buy, price, time_key, is_sure, ladder, entry_point, entry_method, entry_level, grade_score, grade_qual, context_score, context_json)。
 
     **按笔去重**（chan-standard-bsp D22）：一个位置可以同时属于多个类型
     （如二买与三买B 落在同一笔），历史实现按类型展开成多行，导致绩效统计的
@@ -235,6 +288,10 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None) -> list[tuple]:
     提取的模块级函数，与内核 `_annotate_entry_point` 双链路同源），输入
     `sub_result` 的 `sub_bs_point_lst`。子级不可用时 (False, None, None)
     ——介入判定的必要条件本来就只在未确认段候选上成立，无子级即无候选。
+    context_*：独立上下文轴（Phase 5 Task 5.5）——在 `grade_from_feature`
+    **之后独立**计算，异常只影响这两列（`_context_columns` 内部兜底），
+    同行的 `grade_score` / 三道边界不受影响。取数接线见 `_context_inputs`
+    （TODO(Task 2.8)）。
     """
     from ChanAnalyse.BuySellPoint.BSPointList import entry_point_result
 
@@ -242,6 +299,8 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None) -> list[tuple]:
     bi_list = kl.bi_list
     sub_bsps, sub_bs_point_lst, sub_kl = sub_result if sub_result else (None, None, None)
     sub_kl_type = resolve_sub_level(kl_type)  # 保留：佐证轴窗口映射的级别对照
+    if code is None:
+        code = getattr(chan, "code", None)
     rows: list[tuple] = []
     for bsp in kl.bs_point_lst.getSortedBspList():
         klu = bsp.klu
@@ -284,10 +343,16 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None) -> list[tuple]:
             log.exception("分级推导失败（行落 NULL）: %s %s",
                           getattr(chan, "code", "?"), time_key)
             grade_score, grade_qual = None, None
+        # 独立上下文轴（Phase 5 Task 5.5）：在 grade 之后算，内部自带异常
+        # 兜底，失败只让本行 context 两列为 NULL，不影响上面的 grade_score。
+        # 当前取数未接线（TODO(Task 2.8)），恒为 (None, {"missing": [...]})。
+        context_score, context_json = _context_columns(
+            code, bsp_date, bool(bsp.is_buy))
         rows.append((bsp_date, bsp.primary_type.value, bool(bsp.is_buy),
                      price, time_key, is_sure, ladder,
                      bool(entry_hit), entry_method, entry_level,
-                     grade_score, grade_qual))
+                     grade_score, grade_qual,
+                     context_score, context_json))
     return rows
 
 
@@ -453,7 +518,7 @@ def recompute_stock(
     # 买卖点全集（只读，不落库不推游标），供 ladder 落库判定共振。
     sub_result = _compute_sub_for_l1(code, kl_type, autype, canonical)
 
-    bsp_rows = _extract_bsp_rows(chan, kl_type, sub_result=sub_result)
+    bsp_rows = _extract_bsp_rows(chan, kl_type, sub_result=sub_result, code=code)
     structure = _extract_structure(chan, kl_type)
     pickle_bytes = _dump_pickle_bytes(chan)
 

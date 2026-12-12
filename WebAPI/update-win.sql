@@ -874,3 +874,11 @@ CREATE TABLE IF NOT EXISTS prediction_sync_state (
     kind          VARCHAR PRIMARY KEY,
     backfilled_at TIMESTAMPTZ NOT NULL
 );
+
+-- 2026-12-13 Phase 5 Task 5.5：买卖点独立上下文轴（不参与 grade_score）。
+-- 实际补列由 WebAPI/bsp_store._ensure_tables() 惰性完成，此处为变更记录（幂等）。
+-- context_score：0~30（资金 15 + 板块 10 + 情绪 5）；NULL = 未评估——存量行为
+-- NULL，当次外部数据缺失也落 NULL（不写 0）。context_json：三轴明细与 missing
+-- 轴名，便于回测与排查。grade_score / grade_qual / 三道边界口径均不变。
+ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS context_score SMALLINT;
+ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS context_json JSONB;
