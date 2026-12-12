@@ -8,6 +8,7 @@ from WebAPI.tasks import eod
 _EXPECTED_KINDS = [
     "signal_sync",
     "outcome_eval",
+    "prediction_eval",
     "alert_eod",
     "market_snapshot",
     "sector_snapshot",

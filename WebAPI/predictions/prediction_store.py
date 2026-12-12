@@ -9,6 +9,9 @@
   ``axes_json`` 是可解释分轴，``evidence_json`` 是当时看到的原始输入快照
   （含窗口起止与样本数）——四件套缺一不可（Q5 §0.2）。
 - ``prediction_sync_state``：每类预测的首次回填水位。
+- ``prediction_outcome``：个股预测的 T+N 评估结果（Phase 3 Task 3.2）。列与
+  ``signal_outcome`` 同构，外键列改名 ``prediction_event_id``（两张表各自的
+  SERIAL id 会撞空间，不能共用 ``signal_outcome``）。
 
 冲突语义：首次插入即「新判定」；同键再次出现时只有判定内容变化才更新并
 推进 ``last_seen_at``（语义为「最近一次变化」）；完全未变的行跳过，
@@ -32,6 +35,7 @@ import psycopg2
 from psycopg2.extras import execute_values
 
 from ..config import PG_DSN
+from .kinds import PREDICTION_KINDS
 
 log = logging.getLogger("predictions.store")
 
@@ -57,6 +61,15 @@ _EVENT_COLS = (
     "qual, axes_json, evidence_json, dedup_key, status, backfilled, "
     "first_seen_at, last_seen_at, closed_at"
 )
+
+# 与 ``signal_outcome`` 同构，仅外键列改名（两表 SERIAL id 会撞空间）。
+_OUTCOME_COLS = (
+    "prediction_event_id, horizon, entry_date, entry_price, eval_date, "
+    "return_pct, benchmark_code, benchmark_return_pct, excess_pct, "
+    "direction_correct, max_favorable_pct, max_adverse_pct, hit_stop, "
+    "hit_target, first_hit, status"
+)
+_OUTCOME_HORIZONS = (1, 3, 5, 10)
 
 _pg_down = False
 
@@ -176,6 +189,33 @@ def _ensure_tables() -> None:
                 CREATE TABLE IF NOT EXISTS prediction_sync_state (
                     kind          VARCHAR PRIMARY KEY,
                     backfilled_at TIMESTAMPTZ NOT NULL
+                )
+                """
+            )
+            # 预测的 T+N 评估（Phase 3 Task 3.2）：与 signal_outcome 同构，
+            # 但外键列改名——signal_outcome.signal_event_id 是裸 INTEGER，
+            # 两表 SERIAL id 会撞空间，故独立成表。
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS prediction_outcome (
+                    id                   SERIAL PRIMARY KEY,
+                    prediction_event_id  INTEGER NOT NULL,
+                    horizon              INTEGER NOT NULL,
+                    entry_date           VARCHAR NOT NULL,
+                    entry_price          DOUBLE PRECISION,
+                    eval_date            VARCHAR,
+                    return_pct           DOUBLE PRECISION,
+                    benchmark_code       VARCHAR NOT NULL DEFAULT 'sh.000001',
+                    benchmark_return_pct DOUBLE PRECISION,
+                    excess_pct           DOUBLE PRECISION,
+                    direction_correct    BOOLEAN,
+                    max_favorable_pct    DOUBLE PRECISION,
+                    max_adverse_pct      DOUBLE PRECISION,
+                    hit_stop             BOOLEAN,
+                    hit_target           BOOLEAN,
+                    first_hit            VARCHAR,
+                    status               VARCHAR NOT NULL DEFAULT 'ok',
+                    UNIQUE (prediction_event_id, horizon)
                 )
                 """
             )
@@ -551,5 +591,208 @@ def is_backfilled(kind: str) -> bool:
     except Exception as e:
         log.warning("读取预测回填水位失败 kind=%s: %s", kind, e)
         return False
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# prediction_outcome（T+N 评估结果，Phase 3 Task 3.2）
+# ---------------------------------------------------------------------------
+
+
+def _row_to_outcome(row) -> dict:
+    (
+        prediction_event_id, horizon, entry_date, entry_price, eval_date,
+        return_pct, benchmark_code, benchmark_return_pct, excess_pct,
+        direction_correct, max_favorable_pct, max_adverse_pct, hit_stop,
+        hit_target, first_hit, status,
+    ) = row
+    return {
+        "prediction_event_id": prediction_event_id,
+        "horizon": int(horizon),
+        "entry_date": entry_date,
+        "entry_price": entry_price,
+        "eval_date": eval_date,
+        "return_pct": return_pct,
+        "benchmark_code": benchmark_code,
+        "benchmark_return_pct": benchmark_return_pct,
+        "excess_pct": excess_pct,
+        "direction_correct": direction_correct,
+        "max_favorable_pct": max_favorable_pct,
+        "max_adverse_pct": max_adverse_pct,
+        "hit_stop": hit_stop,
+        "hit_target": hit_target,
+        "first_hit": first_hit,
+        "status": status,
+    }
+
+
+def upsert_outcomes(rows: list[dict]) -> int:
+    """按 ``(prediction_event_id, horizon)`` 幂等写入评估结果。
+
+    返回实际写入（含更新）的行数；同批内同键只保留最后一条。PG 不可达
+    或写入失败返回 0，不抛异常（评估循环不能因此中断）。
+    """
+    if not rows:
+        return 0
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return 0
+
+    deduped: dict[tuple[int, int], dict] = {}
+    for row in rows:
+        key = (int(row["prediction_event_id"]), int(row["horizon"]))
+        deduped[key] = row
+
+    values = [
+        (
+            event_id,
+            horizon,
+            str(row["entry_date"]),
+            row.get("entry_price"),
+            row.get("eval_date"),
+            row.get("return_pct"),
+            row.get("benchmark_code") or "sh.000001",
+            row.get("benchmark_return_pct"),
+            row.get("excess_pct"),
+            row.get("direction_correct"),
+            row.get("max_favorable_pct"),
+            row.get("max_adverse_pct"),
+            row.get("hit_stop"),
+            row.get("hit_target"),
+            row.get("first_hit"),
+            row.get("status") or "ok",
+        )
+        for (event_id, horizon), row in deduped.items()
+    ]
+    sql = f"""
+        INSERT INTO prediction_outcome ({_OUTCOME_COLS})
+        VALUES %s
+        ON CONFLICT (prediction_event_id, horizon) DO UPDATE SET
+            entry_date           = EXCLUDED.entry_date,
+            entry_price          = EXCLUDED.entry_price,
+            eval_date            = EXCLUDED.eval_date,
+            return_pct           = EXCLUDED.return_pct,
+            benchmark_code       = EXCLUDED.benchmark_code,
+            benchmark_return_pct = EXCLUDED.benchmark_return_pct,
+            excess_pct           = EXCLUDED.excess_pct,
+            direction_correct    = EXCLUDED.direction_correct,
+            max_favorable_pct    = EXCLUDED.max_favorable_pct,
+            max_adverse_pct      = EXCLUDED.max_adverse_pct,
+            hit_stop             = EXCLUDED.hit_stop,
+            hit_target           = EXCLUDED.hit_target,
+            first_hit            = EXCLUDED.first_hit,
+            status               = EXCLUDED.status
+    """
+    try:
+        with conn.cursor() as cur:
+            execute_values(cur, sql, values)
+        conn.commit()
+        return len(values)
+    except Exception as e:
+        _rollback(conn)
+        log.warning("写入预测结果失败: %s", e)
+        return 0
+    finally:
+        conn.close()
+
+
+def list_outcomes(prediction_event_id: int) -> list[dict]:
+    """某条预测的全部周期结果（按周期升序）；PG 不可用返回空列表。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_OUTCOME_COLS} FROM prediction_outcome "
+                "WHERE prediction_event_id = %s ORDER BY horizon",
+                (int(prediction_event_id),),
+            )
+            return [_row_to_outcome(row) for row in cur.fetchall()]
+    except Exception as e:
+        log.warning("读取预测结果失败: %s", e)
+        return []
+    finally:
+        conn.close()
+
+
+def _evaluable_kinds() -> list[str]:
+    """可做个股 T+N 评估的 kind（市场级/板块级/标的非个股一律排除）。"""
+    return [
+        kind
+        for kind, meta in PREDICTION_KINDS.items()
+        if meta.get("evaluable") and meta.get("target_type") == "stock"
+    ]
+
+
+def events_due_for_eval(
+    kind: str = "",
+    before_date: str | None = None,
+    after_id: int = 0,
+    limit: int = 2000,
+) -> list[dict]:
+    """``active`` 且仍有未写入周期的**可评估个股预测**。
+
+    只取 ``PREDICTION_KINDS`` 中 ``evaluable`` 且 ``target_type == "stock"``
+    的 kind：市场级/板块级预测没有个股代码，不能做 T+N 胜率，留在到期集合
+    里只会反复占满每一批。
+
+    - ``before_date``：只看 ``trade_date`` 严格早于该日的历史预测；
+    - ``after_id``：keyset 分页（``id > after_id``），配合 ``before_date`` 时
+      按 ``id ASC`` 返回，保证历史批稳定推进、不重不漏；
+    - 未分页（无 ``before_date`` 且 ``after_id = 0``）时按
+      ``trade_date DESC, id DESC`` 近期优先；
+    - 子查询统计已写周期数 ``< len(_OUTCOME_HORIZONS)`` 才算到期。
+    """
+    kinds = [kind] if kind else _evaluable_kinds()
+    if not kinds:
+        return []
+
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+
+    conditions = [
+        "e.status = 'active'",
+        "e.target_type = 'stock'",
+        "e.kind = ANY(%s)",
+    ]
+    params: list[Any] = [kinds]
+    if before_date:
+        # 与 prediction_event 的日期口径一致：字符串比较，空 trade_date 不报错。
+        conditions.append("left(e.trade_date, 10) < %s")
+        params.append(before_date)
+    paged = bool(before_date) or int(after_id or 0) > 0
+    if paged:
+        conditions.append("e.id > %s")
+        params.append(int(after_id or 0))
+    horizons = ", ".join(str(h) for h in _OUTCOME_HORIZONS)
+    order_by = "e.id ASC" if paged else "e.trade_date DESC, e.id DESC"
+    batch_limit = max(1, int(limit or 2000))
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_EVENT_COLS}
+                  FROM prediction_event e
+                 WHERE {" AND ".join(conditions)}
+                   AND (SELECT count(*)
+                          FROM prediction_outcome o
+                         WHERE o.prediction_event_id = e.id
+                           AND o.horizon IN ({horizons})) < {len(_OUTCOME_HORIZONS)}
+                 ORDER BY {order_by}
+                 LIMIT %s
+                """,
+                params + [batch_limit],
+            )
+            return [_row_to_event(row) for row in cur.fetchall()]
+    except Exception as e:
+        log.warning("查询到期预测失败: %s", e)
+        return []
     finally:
         conn.close()

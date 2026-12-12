@@ -24,6 +24,8 @@ PER_KIND_CONCURRENCY: dict[str, int] = {
     "kl_ingest": 1,
     "signal_sync": 1,
     "outcome_eval": 1,
+    # Phase 3 Task 3.2：预测 T+N 评估（与信号结果评估同样串行）。
+    "prediction_eval": 1,
     "alert_eod": 1,
     # Phase 2 日频底座快照：各自串行（单次采集即可，不与自身并发）。
     "market_snapshot": 1,

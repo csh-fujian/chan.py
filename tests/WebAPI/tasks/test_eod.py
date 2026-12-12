@@ -339,6 +339,7 @@ def test_post_chain_continues_after_one_failure(monkeypatch):
     assert calls == [
         "signal_sync",
         "outcome_eval",
+        "prediction_eval",
         "alert_eod",
         "market_snapshot",
         "sector_snapshot",
@@ -371,6 +372,7 @@ def test_post_chain_notifies_each_failure(monkeypatch):
     assert calls == [
         "signal_sync",
         "outcome_eval",
+        "prediction_eval",
         "alert_eod",
         "market_snapshot",
         "sector_snapshot",
