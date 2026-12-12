@@ -273,3 +273,119 @@ def test_market_close_fallback_uses_helper(monkeypatch, tmp_path):
     assert seen == [KL_TYPE.K_30M]
     assert sqls[0][1] == ["sz.000001", "K_30M", "HFQ"]
 
+
+# ----------------------------------------------------------------------
+# Fix round 2：手动重算入口（payload 不带 autype → 按周期解析）
+# ----------------------------------------------------------------------
+
+
+def test_recompute_payload_resolves_autype_by_period(monkeypatch):
+    """payload 不传 autype 时，分钟级重算必须落到 NONE、日线落到 QFQ。
+
+    走真实端点函数：RecomputeRequest → recompute_endpoint → 后台任务参数 →
+    _run_recompute → recompute_stock。此前 autype 默认 "QFQ" 且总上送，
+    迁移后分钟级会查不到 QFQ 行而静默无效。
+    """
+    import asyncio
+
+    from fastapi import BackgroundTasks
+
+    import WebAPI.incremental_engine as ie
+    from WebAPI.routers import chan_config
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        ie,
+        "recompute_stock",
+        lambda *a, **k: calls.append((a, k)) or {"mode": "full", "bsp_rows": 0},
+    )
+
+    async def _invoke(payload):
+        bg = BackgroundTasks()
+        resp = await chan_config.recompute_endpoint(payload, bg, user={"u": 1})
+        return resp, bg
+
+    for period, expected in (("30m", "NONE"), ("5m", "NONE"), ("1d", "QFQ"), ("D", "QFQ")):
+        calls.clear()
+        payload = chan_config.RecomputeRequest(code="sz.000001", period=period)
+        assert payload.autype is None  # 前端不再上送 autype
+        resp, bg = asyncio.run(_invoke(payload))
+
+        assert resp["accepted"] is True
+        assert resp["autype"] == expected  # 响应回显生效口径
+
+        # 执行登记的后台任务，断言真正传给 recompute_stock 的口径
+        assert len(bg.tasks) == 1
+        task = bg.tasks[0]
+        task.func(*task.args, **task.kwargs)
+        assert len(calls) == 1
+        assert calls[0][1]["autype"] == expected
+
+    # 显式传 autype 时尊重显式值（大小写归一）
+    calls.clear()
+    payload = chan_config.RecomputeRequest(code="sz.000001", period="30m", autype="qfq")
+    resp, bg = asyncio.run(_invoke(payload))
+    assert resp["autype"] == "QFQ"
+    task = bg.tasks[0]
+    task.func(*task.args, **task.kwargs)
+    assert calls[0][1]["autype"] == "QFQ"
+
+
+def test_fetch_current_prices_mixed_levels_group_by_autype(monkeypatch):
+    """一页混有日线与 30m 时，按 autype 分组查询并把结果回填到各自 (code, period)。
+
+    这是 `fetch_current_prices` 本次改动的核心场景：若实现误用单一 autype，
+    30m（NONE）或日线（QFQ）必有一边读不到。
+    """
+    from WebAPI import bsp_store
+
+    rows_by_autype = {
+        "QFQ": [
+            ("sz.000001", "K_DAY", 10.0, 1),
+            ("sz.000001", "K_DAY", 9.5, 2),
+        ],
+        "NONE": [
+            ("sh.600000", "K_30M", 20.0, 1),
+            ("sh.600000", "K_30M", 19.0, 2),
+        ],
+    }
+    sqls: list[tuple[str, list]] = []
+
+    class _FakeStore:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            params = list(params or [])
+            sqls.append((sql, params))
+            # 末位参数即 autype；按口径返回对应分组的行（旧实现无此参数 → 查不到）
+            return rows_by_autype.get(params[-1] if params else None, [])
+
+    import ChanAnalyse.DataAPI.KLineStore as kstore
+
+    monkeypatch.setattr(kstore, "KLineStore", _FakeStore)
+    monkeypatch.setattr(kstore, "DEFAULT_DB_PATH", "unused.duckdb")
+    monkeypatch.setattr("WebAPI.config.DUCKDB_PATH", "unused.duckdb")
+
+    result = bsp_store.fetch_current_prices(
+        [("sz.000001", "D"), ("sh.600000", "30m")]
+    )
+
+    assert result == {
+        ("sz.000001", "D"): (10.0, 5.26),
+        ("sh.600000", "30m"): (20.0, 5.26),
+    }
+    assert len(sqls) == 2
+    # 每个分组只带该口径自己的 (code, kl_type)，autype 是最后一个参数
+    by_autype = {params[-1]: params[:-1] for _, params in sqls}
+    assert by_autype == {
+        "QFQ": ["sz.000001", "K_DAY"],
+        "NONE": ["sh.600000", "K_30M"],
+    }
+

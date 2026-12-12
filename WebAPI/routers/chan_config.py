@@ -63,7 +63,13 @@ class RecomputeRequest(BaseModel):
 
     code: str = Field(..., description="股票代码，如 sz.000001")
     period: str = Field(default="D", description="周期（D/W/M/60m/30m/15m/5m）")
-    autype: str = Field(default="QFQ", description="复权方式（QFQ/HFQ/NONE）")
+    autype: Optional[str] = Field(
+        default=None,
+        description=(
+            "复权方式（QFQ/HFQ/NONE）；缺省按周期解析"
+            "（分钟级 NONE、日线及以上 QFQ，见 CEnum.autype_for）"
+        ),
+    )
 
 
 # ----------------------------------------------------------------------
@@ -228,17 +234,19 @@ async def recompute_endpoint(
 
     `force_full=False` —— 指纹已因配置变更而变化，`recompute_stock` 内部会自动转全量。
     立即返回受理标识，前端用 `/api/klines` 的重新加载做即时反馈。
+
+    `autype` 缺省时按周期解析：分钟级只有不复权数据（NONE），日线及以上前复权
+    （QFQ）。此前默认写死 QFQ，迁移后分钟级请求会因查不到 QFQ 行而静默无效。
     """
     try:
         canonical = _canonical_period(body.period)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    background_tasks.add_task(
-        _run_recompute, body.code, canonical, body.autype.upper()
-    )
+    autype = _resolve_autype(canonical, body.autype)
+    background_tasks.add_task(_run_recompute, body.code, canonical, autype)
     return {"accepted": True, "code": body.code, "period": canonical,
-            "autype": body.autype.upper()}
+            "autype": autype}
 
 
 def _canonical_period(period: str) -> str:
@@ -253,12 +261,28 @@ def _canonical_period(period: str) -> str:
     return PERIOD_CANONICAL[kl_type]
 
 
-def _run_recompute(code: str, period: str, autype: str) -> None:
+def _resolve_autype(period: str, autype: Optional[str]) -> str:
+    """显式 autype 优先；缺省按周期解析（分钟级 NONE、日线及以上 QFQ）。
+
+    `period` 为 canonical 词表值（D/W/M/…/60m），与 `PERIOD_MAP` 的键对齐。
+    分钟级只有不复权数据（麦蕊），写死 QFQ 会导致迁移后读不到分钟 K 线。
+    """
+    if autype:
+        return autype.upper()
+    from ChanAnalyse.Common.CEnum import autype_for
+
+    from ..chan_service import PERIOD_MAP
+
+    return autype_for(PERIOD_MAP[period]).name
+
+
+def _run_recompute(code: str, period: str, autype: Optional[str] = None) -> None:
     """后台执行单只重算（异常只记日志，不向客户端抛）。"""
     from ..incremental_engine import recompute_stock
 
+    autype_db = _resolve_autype(period, autype)
     try:
-        result = recompute_stock(code, period, autype=autype, force_full=False)
+        result = recompute_stock(code, period, autype=autype_db, force_full=False)
         if result is None:
             log.info("recompute %s %s: 无数据或无变化", code, period)
         else:
