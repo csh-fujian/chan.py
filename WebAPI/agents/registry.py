@@ -141,14 +141,14 @@ AGENTS: dict[str, AgentSpec] = {
         key="structure",
         name="结构解读",
         default_prompt=_STRUCTURE_PROMPT,
-        tools=["search_stock", "get_chan_structure"],
+        tools=["search_stock", "get_chan_structure", "query_signal_outcome"],
         min_role="viewer",
     ),
     "market": AgentSpec(
         key="market",
         name="市场扫描",
         default_prompt=_MARKET_PROMPT,
-        tools=["query_recent_bsp", "query_recent_patterns"],
+        tools=["query_recent_bsp", "query_recent_patterns", "query_signal_outcome"],
         min_role="viewer",
     ),
     "monitor": AgentSpec(
@@ -267,6 +267,35 @@ TOOL_SPECS: dict[str, dict] = {
             },
         },
     },
+    "query_signal_outcome": {
+        "type": "function",
+        "function": {
+            "name": "query_signal_outcome",
+            "description": (
+                "查询某类信号（bsp/pattern/strategy/monitor）在指定 T+N 周期的"
+                "历史样本数、胜率、平均超额与止损/止盈命中率。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "description": "信号类别：bsp / pattern / strategy / monitor",
+                    },
+                    "bsp_type": {
+                        "type": "string",
+                        "description": "可选，按类型过滤，如 2B/3S；空串表示全部",
+                    },
+                    "horizon": {
+                        "type": "integer",
+                        "enum": [1, 3, 5, 10],
+                        "description": "持有期（交易日），默认 5",
+                    },
+                },
+                "required": ["kind"],
+            },
+        },
+    },
     "list_watchlist": {
         "type": "function",
         "function": {
@@ -332,6 +361,8 @@ TOOL_SPECS: dict[str, dict] = {
 TOOL_MIN_ROLE: dict[str, str] = {
     "monitor.add_watchlist": "trader",
     "monitor.remove_watchlist": "trader",
+    # 只读历史统计：viewer 即可
+    "query_signal_outcome": "viewer",
 }
 
 

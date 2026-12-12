@@ -24,7 +24,7 @@ from typing import Any, Callable, Optional
 
 from .. import llm_client
 from .registry import TOOL_MIN_ROLE, TOOL_SPECS, AgentSpec
-from .tools import chan_structure, helper, market_scan, monitor
+from .tools import chan_structure, helper, market_scan, monitor, signal_outcome
 
 log = logging.getLogger("agents.runner")
 
@@ -50,6 +50,7 @@ TOOL_FUNCS: dict[str, Callable[..., Any]] = {
     "get_chan_structure": chan_structure.get_chan_structure,
     "query_recent_bsp": market_scan.query_recent_bsp,
     "query_recent_patterns": market_scan.query_recent_patterns,
+    "query_signal_outcome": signal_outcome.query_signal_outcome,
     "list_watchlist": monitor.list_watchlist,
     "list_monitoring": monitor.list_monitoring,
     "add_watchlist": monitor.add_watchlist,

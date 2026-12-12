@@ -869,6 +869,71 @@ def stats(
     ]
 
 
+def outcome_summary(
+    kind: str,
+    bsp_type: str = "",
+    horizon: int = 5,
+) -> dict | None:
+    """某类信号在指定 T+N 周期的历史结果汇总（只读）。
+
+    只统计 ``status='ok'`` 的结果行（一字板不可成交的 ``unfillable`` 不参与）；
+    ``kind`` 必填，``bsp_type`` 为空表示不过滤 ``signal_event.type``。
+    PG 不可用或 ``signal_outcome`` 未建表时返回 ``None``（失败开放）。
+    """
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('signal_outcome')")
+            if cur.fetchone()[0] is None:
+                return None
+
+            conditions = ["e.kind = %s", "o.status = 'ok'"]
+            params: list[Any] = [int(horizon), str(kind)]
+            if bsp_type:
+                conditions.append("e.type = %s")
+                params.append(str(bsp_type))
+            cur.execute(
+                f"""
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE o.return_pct IS NOT NULL),
+                       AVG(CASE WHEN o.return_pct IS NULL THEN NULL
+                                WHEN o.return_pct > 0 THEN 1.0
+                                ELSE 0.0 END),
+                       AVG(o.return_pct),
+                       AVG(o.excess_pct),
+                       COUNT(*) FILTER (WHERE o.hit_stop),
+                       COUNT(*) FILTER (WHERE o.hit_stop IS NOT NULL),
+                       COUNT(*) FILTER (WHERE o.hit_target),
+                       COUNT(*) FILTER (WHERE o.hit_target IS NOT NULL)
+                  FROM signal_event e
+                  JOIN signal_outcome o
+                    ON o.signal_event_id = e.id AND o.horizon = %s
+                 WHERE {" AND ".join(conditions)}
+                """,
+                params,
+            )
+            row = cur.fetchone()
+    finally:
+        conn.close()
+
+    if not row:
+        return None
+    return {
+        "samples": int(row[0]),
+        "with_return": int(row[1]),
+        "win_rate": _round(row[2], 4),
+        "avg_return_pct": _round(row[3], 4),
+        "avg_excess_pct": _round(row[4], 4),
+        "stop_hits": int(row[5]),
+        "stop_known": int(row[6]),
+        "target_hits": int(row[7]),
+        "target_known": int(row[8]),
+    }
+
+
 def _round(value, digits: int) -> float | None:
     return round(float(value), digits) if value is not None else None
 
