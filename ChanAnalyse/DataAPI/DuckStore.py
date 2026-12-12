@@ -76,7 +76,8 @@ _TABLES: dict[str, str] = {
         "PRIMARY KEY (trade_date, sector_type, sector_code)"
     ),
     # 个股资金日序列（Task 2.4）：当日截面 + transaction 历史回补。
-    # main_net_inflow = transaction 的 jlrddcjzl + jlrcddcjzl（大单 + 特大单净额）。
+    # main_net_inflow = (zmbddcjzl+zmbtdcjzl) − (zmsddcjzl+zmstdcjzl)，见
+    # 实测记录 §2.8（bdm* 与 zm* 是同一笔两侧，jlr* 系列不可用）。
     "money_flow_daily": (
         "trade_date VARCHAR, "
         "code VARCHAR, "
