@@ -260,6 +260,13 @@ def _ensure_tables():
                 )
                 """
             )
+            # 多类型板块归属（sector_map）：补列 + 主键迁移（幂等，见 _SI_SECTOR_MAP_DDL）
+            for stmt in _SI_COLUMN_ALTERS:
+                cur.execute(stmt)
+            cur.execute(_SI_SECTOR_MAP_DDL)
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_si_type ON stock_industry (sector_type, sector_code)"
+            )
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS stock_financial_report (
@@ -400,6 +407,56 @@ _STOCK_COLUMN_ALTERS = [
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS total_shares BIGINT",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS instrument_at TIMESTAMPTZ",
 ]
+
+
+# stock_industry 多类型归属补列（sector_map，Phase 2 Task 2.5）
+#
+# 旧表主键 (code, industry_name) 不含类型：申万一级/二级/概念/证监会行业/地域
+# 同时写入时会互相覆盖。新增列均可空，保证存量行（akshare 行业路径写入的旧行）
+# 保持 sector_type IS NULL，语义不变。
+_SI_COLUMN_ALTERS = [
+    "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS sector_type VARCHAR",
+    "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS sector_code VARCHAR",
+    "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS source VARCHAR",
+    "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ",
+]
+
+
+# 主键迁移：DROP 旧 PRIMARY KEY (code, industry_name) → 新增
+# UNIQUE (code, sector_type, industry_name)。用 DO 块 + information_schema 判断，
+# 重复执行安全；UNIQUE 允许 NULL，因此旧路径的 sector_type IS NULL 行仍可写入。
+_SI_SECTOR_MAP_DDL = """
+DO $$
+DECLARE
+    pk_name text;
+    uq_exists boolean;
+BEGIN
+    SELECT tc.constraint_name INTO pk_name
+    FROM information_schema.table_constraints tc
+    WHERE tc.table_schema = current_schema()
+      AND tc.table_name = 'stock_industry'
+      AND tc.constraint_type = 'PRIMARY KEY';
+
+    IF pk_name IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE stock_industry DROP CONSTRAINT ' || quote_ident(pk_name);
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.table_constraints tc
+        WHERE tc.table_schema = current_schema()
+          AND tc.table_name = 'stock_industry'
+          AND tc.constraint_type = 'UNIQUE'
+          AND tc.constraint_name = 'uq_stock_industry_code_type_name'
+    ) INTO uq_exists;
+
+    IF NOT uq_exists THEN
+        ALTER TABLE stock_industry
+            ADD CONSTRAINT uq_stock_industry_code_type_name
+            UNIQUE (code, sector_type, industry_name);
+    END IF;
+END $$;
+"""
 
 
 def upsert_stock(
@@ -763,19 +820,28 @@ def delete_stock(code: str) -> bool:
 
 
 def upsert_industries(code: str, industries: list[dict]) -> None:
-    """批量 upsert 行业（先删后插策略）。"""
+    """批量 upsert 行业（先删后插策略，仅作用于 sector_type IS NULL 的旧行）。
+
+    兼容说明（sector_map 主键迁移后）：本函数是 akshare 行业同步路径
+    （``WebAPI/routers/stocks.py`` 的 POST /stocks）的既有入口，语义保持
+    「整 code 替换」。删除条件收窄到 ``sector_type IS NULL``，因此不会误删
+    ``upsert_sector_map`` 写入的申万/概念/证监会等行业归属行。
+    """
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
         return
     try:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM stock_industry WHERE code=%s", (code,))
+            cur.execute(
+                "DELETE FROM stock_industry WHERE code=%s AND sector_type IS NULL",
+                (code,),
+            )
             for ind in industries:
                 cur.execute(
                     """INSERT INTO stock_industry (code, industry_name, rank, is_primary)
                        VALUES (%s, %s, %s, %s)
-                       ON CONFLICT (code, industry_name) DO UPDATE SET
+                       ON CONFLICT (code, sector_type, industry_name) DO UPDATE SET
                          rank = EXCLUDED.rank,
                          is_primary = EXCLUDED.is_primary""",
                     (
@@ -805,6 +871,100 @@ def get_top_industries(code: str, limit: int = 3) -> list[dict]:
     finally:
         conn.close()
     return [{"name": r[0], "rank": r[1], "is_primary": r[2]} for r in rows]
+
+
+def list_stock_codes(codes: Optional[list[str]] = None) -> list[str]:
+    """读取 ``stock`` 表已存在的代码（可按 codes 过滤）；PG 不可用返回 ``[]``。
+
+    供板块成分同步脚本预校验：``stock_industry.code`` 有外键指向 ``stock(code)``，
+    成分股不在 stock 表时写入会触发 ForeignKeyViolation。脚本用本函数取白名单，
+    对库外代码记 warning 跳过。
+    """
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+    try:
+        with conn.cursor() as cur:
+            if codes:
+                cur.execute(
+                    "SELECT code FROM stock WHERE code = ANY(%s)",
+                    (list(codes),),
+                )
+            else:
+                cur.execute("SELECT code FROM stock")
+            return [row[0] for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+#: 板块类型取值域（与 Data/sync_sector_map.py 的前缀映射一致）
+SECTOR_TYPES = ("sw1", "sw2", "gn", "csrc", "region")
+
+
+def upsert_sector_map(rows: list[dict]) -> int:
+    """按 ``(code, sector_type, industry_name)`` 幂等写入板块归属，返回写入行数。
+
+    与 ``upsert_industries`` 的区别：**不整 code 删除**，同一条股票可以同时保留
+    申万一级/二级、概念、证监会行业、地域等多类型归属行；重复写入同一键只更新
+    ``sector_code/source/rank/is_primary/updated_at``。
+
+    行字段（缺省值见括号）：
+    - ``code``（必填）：项目格式股票代码，如 ``sz.000001``；
+    - ``sector_type``（必填）：``sw1``/``sw2``/``gn``/``csrc``/``region``；
+    - ``industry_name``（必填）：板块名称，也接受 ``name`` 别名；
+    - ``sector_code``（""）：麦蕊板块码，如 ``sw_yh``/``gn_bzsy``；
+    - ``source``（"mairui"）：数据来源标记；
+    - ``rank``（0）/ ``is_primary``（False）：展示排序与主行业标记。
+
+    输入中重复的键只保留最后一条（PostgreSQL 的 ``ON CONFLICT DO UPDATE``
+    不允许同一条语句触碰同一行两次）。
+    """
+    if not rows:
+        return 0
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return 0
+
+    deduped: dict[tuple[str, str, str], tuple] = {}
+    for row in rows:
+        code = row.get("code", "")
+        sector_type = row.get("sector_type", "")
+        industry_name = row.get("industry_name", row.get("name", ""))
+        if not code or not sector_type or not industry_name:
+            continue
+        key = (code, sector_type, industry_name)
+        deduped[key] = (
+            code,
+            sector_type,
+            industry_name,
+            row.get("sector_code", ""),
+            row.get("source", "mairui"),
+            row.get("rank", 0),
+            row.get("is_primary", False),
+        )
+    if not deduped:
+        return 0
+
+    try:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO stock_industry
+                       (code, sector_type, industry_name, sector_code, source,
+                        rank, is_primary, updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                   ON CONFLICT (code, sector_type, industry_name) DO UPDATE SET
+                     sector_code = EXCLUDED.sector_code,
+                     source = EXCLUDED.source,
+                     rank = EXCLUDED.rank,
+                     is_primary = EXCLUDED.is_primary,
+                     updated_at = NOW()""",
+                list(deduped.values()),
+            )
+        conn.commit()
+        return len(deduped)
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
