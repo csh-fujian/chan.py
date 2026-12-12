@@ -43,6 +43,19 @@ def _fmt_sure(item: dict) -> str:
     return "" if item.get("is_sure") else "（未确认）"
 
 
+def _fmt_kline(k: dict) -> str:
+    """单根 K 线摘要：OHLCV + 成交额/换手率（缺失字段整段省略，不写 None/0）。"""
+    line = (
+        f"  {_fmt_ts(k['timestamp'])} O={k['open']} H={k['high']} "
+        f"L={k['low']} C={k['close']} V={k['volume']}"
+    )
+    for label, key in (("额", "turnover"), ("换手", "turnover_rate")):
+        value = k.get(key)
+        if value is not None:
+            line += f" {label}={value}"
+    return line
+
+
 def build_structure_context(code: str, period: Optional[str] = None) -> str:
     """
     取 code/period 的缠论结构并裁剪拼成独立 context 段；任何失败静默返回空串。
@@ -56,7 +69,7 @@ def build_structure_context(code: str, period: Optional[str] = None) -> str:
     try:
         lines: list[str] = []
         kl_lines = [
-            f"  {_fmt_ts(k['timestamp'])} O={k['open']} H={k['high']} L={k['low']} C={k['close']} V={k['volume']}"
+            _fmt_kline(k)
             for k in data.get("klines", [])[-CTX_KLINES:]
         ]
         if kl_lines:

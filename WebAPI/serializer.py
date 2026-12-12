@@ -103,18 +103,28 @@ def cal_last_divergence(lst, seg_conf) -> Optional[bool]:
 
 
 def _serialize_klines(kl_list) -> List[Dict[str, Any]]:
-    """序列化所有原始 K 线为列表."""
+    """序列化所有原始 K 线为列表.
+
+    ``turnover``（成交额）与 ``turnover_rate``（换手率）在数据源提供时写入；
+    缺失（``None``）时整键省略，不写 ``0``——与「缺失即 None」的约定一致，
+    避免下游（LLM 上下文）把伪零当成真实成交。
+    """
     result: List[Dict[str, Any]] = []
     for klu in kl_list.klu_iter():
         volume = klu.trade_info.metric.get(DATA_FIELD.FIELD_VOLUME) or 0
-        result.append({
+        item = {
             "timestamp": int(klu.time.ts * 1000),
             "open": klu.open,
             "high": klu.high,
             "low": klu.low,
             "close": klu.close,
             "volume": int(volume),
-        })
+        }
+        for field in (DATA_FIELD.FIELD_TURNOVER, DATA_FIELD.FIELD_TURNRATE):
+            value = klu.trade_info.metric.get(field)
+            if value is not None:
+                item[field] = value
+        result.append(item)
     return result
 
 
