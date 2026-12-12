@@ -944,3 +944,31 @@ CREATE INDEX IF NOT EXISTS idx_sector_structure_date
     ON sector_structure (trade_date DESC);
 CREATE INDEX IF NOT EXISTS idx_sector_structure_kl_date
     ON sector_structure (kl_type, trade_date DESC);
+
+-- 2026-12-13 Phase 3 Task 3.2：预测 T+N 评估结果（prediction_outcome）。
+-- 列与 signal_outcome 同构，但外键列改名 prediction_event_id：
+-- signal_outcome.signal_event_id 是裸 INTEGER 无外键，prediction_event 与
+-- signal_event 的 SERIAL id 会撞空间，因此必须独立成表。
+-- 实际建表由 WebAPI/predictions/prediction_store._ensure_tables() 惰性完成，
+-- 此处为变更记录（幂等）。UNIQUE (prediction_event_id, horizon) 支持幂等
+-- upsert；status='unfillable' 表示入场日一字板无法成交，收益类字段为空。
+CREATE TABLE IF NOT EXISTS prediction_outcome (
+    id                   SERIAL PRIMARY KEY,
+    prediction_event_id  INTEGER NOT NULL,
+    horizon              INTEGER NOT NULL,
+    entry_date           VARCHAR NOT NULL,
+    entry_price          DOUBLE PRECISION,
+    eval_date            VARCHAR,
+    return_pct           DOUBLE PRECISION,
+    benchmark_code       VARCHAR NOT NULL DEFAULT 'sh.000001',
+    benchmark_return_pct DOUBLE PRECISION,
+    excess_pct           DOUBLE PRECISION,
+    direction_correct    BOOLEAN,
+    max_favorable_pct    DOUBLE PRECISION,
+    max_adverse_pct      DOUBLE PRECISION,
+    hit_stop             BOOLEAN,
+    hit_target           BOOLEAN,
+    first_hit            VARCHAR,
+    status               VARCHAR NOT NULL DEFAULT 'ok',
+    UNIQUE (prediction_event_id, horizon)
+);

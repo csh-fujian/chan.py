@@ -8,8 +8,8 @@
    时以该文件覆盖自动生成逻辑（直接作为 ``--config``）。
 2. ``EOD_POST_AT``（默认 17:00）：先看日线水位，当日无日线则建一条 ``eod_post``
    run 并置 ``skipped``，不跑后续；否则顺序执行 ``signal_sync`` → ``outcome_eval``
-   → ``alert_eod`` → ``market_review``。任一步失败只记日志 + 发 ``task.failed``
-   通知，不中断后续。
+   → ``prediction_eval`` → ``alert_eod`` → ``market_review``。任一步失败只记日志 +
+   发 ``task.failed`` 通知，不中断后续。
 
 灌数脚本是独立子进程（BaoStock 会话/限频在脚本内），同步步骤用
 ``task_manager.record`` 落 ``task_run`` 台账；整段在 ``asyncio.to_thread`` 中执行，
@@ -30,6 +30,7 @@ from pathlib import Path
 
 from ..alerts import alert_engine
 from ..notify import notifier
+from ..predictions import outcome as prediction_outcome
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -75,6 +76,9 @@ def _run_signal_sync() -> dict:
 POST_STEPS = (
     ("signal_sync", lambda today: _run_signal_sync()),
     ("outcome_eval", lambda today: outcome.evaluate_due(today)),
+    # 预测台账的 T+N 评估（Phase 3 Task 3.2）：紧跟信号结果评估，同样复用
+    # signals/outcome.evaluate_signal；落独立的 prediction_outcome 表。
+    ("prediction_eval", lambda today: prediction_outcome.evaluate_due(today)),
     ("alert_eod", lambda today: alert_engine.run_eod()),
     # Phase 2 日频底座快照（各自独立子进程；单步失败不中断后续）。
     # 顺序：市场 → 板块 → 资金 → 因子；复盘要读这些表，故在 market_review 之前。
