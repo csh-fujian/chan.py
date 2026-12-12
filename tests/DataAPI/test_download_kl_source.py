@@ -1,0 +1,299 @@
+# -*- coding: utf-8 -*-
+"""灌数脚本 source 参数化测试（不触网）。
+
+覆盖：
+1. ``--source mairui`` → ``CMairui``，``--source baostock`` → ``CBaoStock``（备份源仍可用）；
+2. 指数分钟线前置剔除按源区分：麦蕊支持（不剔除），BaoStock 保持剔除
+   （``iter_ingest_jobs`` 与 ``main`` 两层）；
+3. ``NON_RETRYABLE_MARKERS`` 按源区分：BaoStock 的「指数无分钟」不作用于麦蕊；
+4. ``--autype`` 缺省按级别取值（分钟级 ``NONE``、日线及以上 ``QFQ``），显式指定则尊重；
+5. ``ingest_config.*.json`` 的 ``source`` 字段生效，``--source`` 覆盖配置。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE
+from ChanAnalyse.DataAPI.IngestUtil import iter_ingest_jobs
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_download_kl():
+    """按文件路径加载 Data/download_kl.py（它不在包里，不能直接 import）。"""
+    path = ROOT / "Data" / "download_kl.py"
+    spec = importlib.util.spec_from_file_location("download_kl", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["download_kl"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeStore:
+    """``main`` 里 KLineStore(...) 的最小替身（上下文管理器）。"""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+@pytest.fixture
+def dk(monkeypatch):
+    """加载 download_kl，并把 main 的副作用（写库/PG/日历）全部换成轻量替身。"""
+    mod = load_download_kl()
+    monkeypatch.setattr(mod, "KLineStore", FakeStore)
+    monkeypatch.setattr(mod, "get_calendar", lambda: None)
+    monkeypatch.setattr(mod, "sync_pg_stock_master", lambda *a, **kw: None)
+    return mod
+
+
+# ---------------------------------------------------------------- 源分派
+def test_source_mairui_uses_cmairui(monkeypatch):
+    from ChanAnalyse.DataAPI import MairuiAPI
+
+    used = []
+    sentinel = [object()]
+
+    def fake_get(self):
+        used.append(self)
+        return iter(sentinel)
+
+    monkeypatch.setattr(MairuiAPI.CMairui, "get_kl_data", fake_get)
+
+    mod = load_download_kl()
+    out = mod.fetch_klus(
+        "mairui", "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, "2024-01-01", "2024-01-31"
+    )
+
+    assert out == sentinel
+    assert len(used) == 1
+    api = used[0]
+    assert api.code == "sz.000001"
+    assert api.k_type is KL_TYPE.K_DAY
+    assert api.autype is AUTYPE.QFQ
+    assert api.begin_date == "2024-01-01"
+    assert api.end_date == "2024-01-31"
+
+
+def test_source_baostock_still_works(monkeypatch):
+    from ChanAnalyse.DataAPI import BaoStockAPI
+
+    captured = {}
+
+    class FakeBaoStock:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def get_kl_data(self):
+            return iter(["k1", "k2"])
+
+    monkeypatch.setattr(BaoStockAPI, "CBaoStock", FakeBaoStock)
+
+    mod = load_download_kl()
+    out = mod.fetch_klus(
+        "baostock", "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, "2024-01-01", "2024-01-31"
+    )
+
+    assert out == ["k1", "k2"]
+    assert captured["code"] == "sz.000001"
+    assert captured["k_type"] is KL_TYPE.K_DAY
+    assert captured["autype"] is AUTYPE.QFQ
+    # 灌数仍按 min/max 修正 BaoStock 的脏 OHLC
+    assert captured["repair_bad_ohlc"] is True
+
+
+def test_unknown_source_rejected():
+    mod = load_download_kl()
+    with pytest.raises(ValueError):
+        mod.fetch_klus(
+            "sina", "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, "2024-01-01", "2024-01-31"
+        )
+
+
+# ---------------------------------------------------------------- 指数分钟剔除以源区分
+def test_index_minute_not_skipped_for_mairui(dk, monkeypatch):
+    cfg = {
+        "source": "mairui",
+        "stocks": [{"code": "sh.000001", "kl_types": ["K_DAY", "K_5M"]}],
+    }
+    jobs = list(iter_ingest_jobs(cfg))
+    assert [(c, kt.name) for c, kt, _ in jobs] == [
+        ("sh.000001", "K_DAY"),
+        ("sh.000001", "K_5M"),
+    ]
+
+    called = []
+    monkeypatch.setattr(dk, "ingest", lambda *a, **kw: called.append(a) or 0)
+    rc = dk.main(["--source", "mairui", "--code", "sh.000001", "--kl-type", "K_5M"])
+
+    assert rc == 0
+    assert len(called) == 1  # 麦蕊支持指数分钟：照常请求，不前置退出
+
+
+def test_index_minute_still_skipped_for_baostock(dk, monkeypatch):
+    cfg = {
+        "source": "baostock",
+        "stocks": [{"code": "sh.000001", "kl_types": ["K_DAY", "K_5M"]}],
+    }
+    jobs = list(iter_ingest_jobs(cfg))
+    assert [(c, kt.name) for c, kt, _ in jobs] == [("sh.000001", "K_DAY")]
+
+    called = []
+    monkeypatch.setattr(dk, "ingest", lambda *a, **kw: called.append(a) or 0)
+    rc = dk.main(["--source", "baostock", "--code", "sh.000001", "--kl-type", "K_5M"])
+
+    assert rc == 0
+    assert called == []  # BaoStock 指数无分钟：前置跳过、不请求接口
+
+
+# ---------------------------------------------------------------- 不可重试错误按源区分
+def test_non_retryable_markers_are_source_specific(dk, monkeypatch):
+    bao = dk.non_retryable_markers("baostock")
+    mai = dk.non_retryable_markers("mairui")
+    assert any("指数是没有分钟级别数据" in m for m in bao)
+    assert not any("指数是没有分钟级别数据" in m for m in mai)
+
+    attempts = []
+    sleeps = []
+
+    def fake_fetch_klus(source, *args, **kwargs):
+        attempts.append(source)
+        raise RuntimeError("指数是没有分钟级别数据")
+
+    monkeypatch.setattr(dk, "fetch_klus", fake_fetch_klus)
+    monkeypatch.setattr(dk, "relogin_for", lambda *a, **kw: None)
+    monkeypatch.setattr(dk.time, "sleep", lambda s: sleeps.append(s))
+
+    # 同样一句话：baostock 视为不可重试（只尝试 1 次）
+    with pytest.raises(RuntimeError):
+        dk.fetch_with_retry(
+            "sh.000001", KL_TYPE.K_5M, AUTYPE.QFQ, "2024-01-01", "2024-01-02",
+            source="baostock", retries=2,
+        )
+    assert len(attempts) == 1
+
+    # 麦蕊没有该语义：照常退避重试（1 + retries 次）
+    attempts.clear()
+    with pytest.raises(RuntimeError):
+        dk.fetch_with_retry(
+            "sh.000001", KL_TYPE.K_5M, AUTYPE.QFQ, "2024-01-01", "2024-01-02",
+            source="mairui", retries=2,
+        )
+    assert len(attempts) == 3
+    assert len(sleeps) == 2
+
+
+# ---------------------------------------------------------------- --autype 缺省
+def _captured_autypes(dk, monkeypatch, argv):
+    captured = []
+    monkeypatch.setattr(
+        dk, "ingest", lambda code, kt, au, store, **kw: captured.append(au) or 0
+    )
+    assert dk.main(argv) == 0
+    return captured
+
+
+def test_cli_autype_defaults_none_for_minute(dk, monkeypatch):
+    captured = _captured_autypes(
+        dk, monkeypatch, ["--code", "sz.000001", "--kl-type", "K_5M"]
+    )
+    assert captured == [AUTYPE.NONE]
+
+
+def test_cli_autype_defaults_qfq_for_daily(dk, monkeypatch):
+    captured = _captured_autypes(
+        dk, monkeypatch, ["--code", "sz.000001", "--kl-type", "K_DAY"]
+    )
+    assert captured == [AUTYPE.QFQ]
+
+
+def test_cli_autype_explicit_is_respected(dk, monkeypatch):
+    captured = _captured_autypes(
+        dk, monkeypatch, ["--code", "sz.000001", "--kl-type", "K_5M", "--autype", "QFQ"]
+    )
+    assert captured == [AUTYPE.QFQ]
+
+
+# ---------------------------------------------------------------- 区间重刷空结果
+class RecordingStore:
+    """记录 delete/upsert 的 ingest 存储替身。"""
+
+    def __init__(self):
+        self.deleted = []
+        self.upserted = 0
+
+    def max_time_key(self, *args):
+        return None
+
+    def min_time_key(self, *args):
+        return "2024-01-01 00:00:00"
+
+    def delete(self, *args):
+        self.deleted.append(args)
+        return 5
+
+    def upsert(self, df):
+        self.upserted += len(df)
+
+
+def _ingest_empty_refresh(dk, monkeypatch, source):
+    monkeypatch.setattr(dk, "fetch_with_retry", lambda *a, **kw: [])
+    store = RecordingStore()
+    n = dk.ingest(
+        "sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ, store,
+        begin="2024-01-02", end="2024-01-03", manage_auth=False, source=source,
+    )
+    return n, store
+
+
+def test_mairui_empty_refresh_keeps_local_rows(dk, monkeypatch):
+    """麦蕊失败开放返回空：区间重刷不能把「空」当无数据删掉本地历史。"""
+    n, store = _ingest_empty_refresh(dk, monkeypatch, "mairui")
+    assert n == 0
+    assert store.deleted == []
+
+
+def test_baostock_empty_refresh_still_mirrors(dk, monkeypatch):
+    """BaoStock 空结果表示数据源确实无数据：保持镜像语义（删除本地旧行）。"""
+    n, store = _ingest_empty_refresh(dk, monkeypatch, "baostock")
+    assert n == 0
+    assert len(store.deleted) == 1
+
+
+# ---------------------------------------------------------------- 配置文件 source
+def test_config_source_field_and_cli_override(dk, monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(
+        dk, "ingest_from_config", lambda cfg: seen.append(cfg["source"]) or {}
+    )
+    path = tmp_path / "ingest.json"
+
+    def write_cfg(**extra):
+        cfg = {"stocks": [{"code": "sz.000001", "kl_types": ["K_DAY"]}]}
+        cfg.update(extra)
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    # 配置未写 source：命令行缺省 mairui
+    write_cfg()
+    assert dk.main(["--config", str(path)]) == 0
+    assert seen[-1] == "mairui"
+
+    # 配置写 source：按配置走（BaoStock 备份源）
+    write_cfg(source="baostock")
+    assert dk.main(["--config", str(path)]) == 0
+    assert seen[-1] == "baostock"
+
+    # 命令行 --source 覆盖配置
+    assert dk.main(["--config", str(path), "--source", "mairui"]) == 0
+    assert seen[-1] == "mairui"

@@ -1,5 +1,6 @@
 {
   "db_path": "Data/kl_store.duckdb",
+  "source": "mairui",
   "begin": null,
   "end": null,
   "full": false,

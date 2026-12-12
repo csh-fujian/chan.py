@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-K 线灌数脚本：从 BaoStock 拉取原始 K 线 → 校验 → 幂等写入本地 DuckDB。
+K 线灌数脚本：从数据源（默认麦蕊，BaoStock 为备份源）拉取原始 K 线 → 校验 → 幂等写入本地 DuckDB。
 
 职责（对应 openspec 变更 persist-kl-to-duckdb）：
+- 数据源可选：``--source mairui``（默认，主源）/ ``--source baostock``（备份源）；
+  配置文件亦可用 ``source`` 字段指定，命令行优先。
 - 默认增量：断点 = 表内 max(time_key)，回看 N 个交易日自愈，二次运行只补尾部、无重复。
 - 已是最新则跳过：库内水位已覆盖「按交易日历推算、此刻本应存在的最新 K 线」时
   直接跳过、不发请求，避免重复拉同一段数据触发数据源限频（见 --force / --bar-lag-minutes）。
@@ -15,10 +17,11 @@ K 线灌数脚本：从 BaoStock 拉取原始 K 线 → 校验 → 幂等写入�
 - 缺口检测：按 exchange_calendars 交易日历检测日线缺失交易日。
 
 用法示例：
-    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --autype QFQ
-    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --autype QFQ --full
-    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --autype QFQ --begin 2024-01-01 --end 2024-06-30
-    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --autype QFQ --force   # 强制请求
+    python Data/download_kl.py --code sz.000001 --kl-type K_DAY            # 默认麦蕊
+    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --source baostock
+    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --full
+    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --begin 2024-01-01 --end 2024-06-30
+    python Data/download_kl.py --code sz.000001 --kl-type K_DAY --force   # 强制请求
 """
 
 import argparse
@@ -30,20 +33,26 @@ from datetime import date, datetime
 
 import pandas as pd
 
-from ChanAnalyse.Common.CEnum import KL_TYPE
+from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
 from ChanAnalyse.Common.func_util import is_index_code
 from ChanAnalyse.DataAPI.IngestUtil import (
     DEFAULT_BAR_LAG_MINUTES,
+    DEFAULT_SOURCE,
     DEFAULT_STALE_HOURS,
     EARLIEST,
+    LEGACY_SOURCE,
     LOOKBACK_SESSIONS,
+    SUPPORTED_SOURCES,
     expected_latest_time_key,
     get_calendar,
     iter_ingest_jobs,
     klu_to_row,
     load_config,
+    normalize_source,
     parse_autype,
     parse_kl_type,
+    resolve_source,
+    source_supports_index_intraday,
     validate,
 )
 from ChanAnalyse.DataAPI.KLineStore import KLineStore, DEFAULT_DB_PATH
@@ -66,8 +75,17 @@ BACKOFF_MAX_SECONDS = 60.0       # 退避时长上限
 SESSION_RESET_AFTER = 3          # 连续失败任务数达到该值 → 重登 BaoStock 会话
 ABORT_AFTER = 10                 # 连续失败任务数达到该值 → 中止批量（避免空转烧完配置）
 
-# 这类错误重试也不会成功（数据本身不存在），直接失败，不浪费退避时间
-NON_RETRYABLE_MARKERS = ("指数是没有分钟级别数据",)
+# 这类错误重试也不会成功（数据本身不存在），直接失败，不浪费退避时间。
+# 按数据源区分：BaoStock 的「指数无分钟线」语义不适用于麦蕊（麦蕊支持指数分钟）。
+NON_RETRYABLE_MARKERS = ("指数是没有分钟级别数据",)          # BaoStock 专用
+MAIRUI_NON_RETRYABLE_MARKERS = ("麦蕊数据源需要环境变量",)   # 缺证书：重试无意义
+
+
+def non_retryable_markers(source) -> tuple:
+    """返回该数据源的「不可重试」错误标记。"""
+    if normalize_source(source) == "baostock":
+        return NON_RETRYABLE_MARKERS
+    return MAIRUI_NON_RETRYABLE_MARKERS
 
 
 class BatchAborted(RuntimeError):
@@ -116,10 +134,21 @@ def sync_pg_stock_master(code, kl_type_name, autype_name) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 拉取：复用 CBaoStock
+# 拉取：按 source 分派（mairui 主源 / baostock 备份源）
 # ---------------------------------------------------------------------------
+def _source_api_class(source):
+    """返回该数据源的适配器类（惰性导入，便于测试替换）。"""
+    if normalize_source(source) == "mairui":
+        from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+        return CMairui
+    from ChanAnalyse.DataAPI.BaoStockAPI import CBaoStock
+
+    return CBaoStock
+
+
 def fetch_baostock(code, k_type, autype, begin, end):
-    """拉取 [begin, end] 区间的 K 线，返回 CKLine_Unit 列表。
+    """BaoStock 拉取 [begin, end] 区间的 K 线，返回 CKLine_Unit 列表。
 
     repair_bad_ohlc=True：BaoStock 指数历史数据存在 OHLC 自相矛盾的脏行
     （如上证 1991-05、深证成指 2016 年多行），严格模式会在 CKLine_Unit.check()
@@ -130,6 +159,26 @@ def fetch_baostock(code, k_type, autype, begin, end):
     api = CBaoStock(code=code, k_type=k_type, begin_date=begin, end_date=end, autype=autype,
                     repair_bad_ohlc=True)
     return list(api.get_kl_data())
+
+
+def fetch_mairui(code, k_type, autype, begin, end):
+    """麦蕊（Mairui）拉取 [begin, end] 区间的 K 线，返回 CKLine_Unit 列表。
+
+    麦蕊无会话/登录概念，取数失败由适配器失败开放（返回空列表）；
+    分钟级麦蕊只有不复权数据，适配器内部强制 ``n``，忽略传入的 autype。
+    """
+    from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+    api = CMairui(code=code, k_type=k_type, begin_date=begin, end_date=end, autype=autype)
+    return list(api.get_kl_data())
+
+
+def fetch_klus(source, code, k_type, autype, begin, end):
+    """按 ``source`` 分派拉取：mairui → CMairui，baostock → CBaoStock。"""
+    if normalize_source(source) == "mairui":
+        return fetch_mairui(code, k_type, autype, begin, end)
+    # 走模块级名字查找：保留调试脚本替换 dk.fetch_baostock 的能力
+    return fetch_baostock(code, k_type, autype, begin, end)
 
 
 def relogin(reason: str) -> None:
@@ -154,32 +203,56 @@ def relogin(reason: str) -> None:
     log.info("已重新登录 BaoStock 会话（%s）", reason)
 
 
-def fetch_with_retry(code, k_type, autype, begin, end, *, retries=DEFAULT_RETRY_ATTEMPTS):
-    """拉取 [begin, end]，失败按指数退避重试，每次重试前重登会话。
+def relogin_mairui(reason: str) -> None:
+    """重建麦蕊共享客户端（麦蕊无会话概念；证书轮换后也靠这里重建）。"""
+    from ChanAnalyse.DataAPI.MairuiAPI import CMairui
+
+    CMairui.do_close()
+    CMairui.do_init()
+    log.info("已重建麦蕊客户端（%s）", reason)
+
+
+def relogin_for(source, reason: str) -> None:
+    """按 ``source`` 分派「重连」：baostock 重登会话，mairui 重建客户端。"""
+    if normalize_source(source) == "mairui":
+        relogin_mairui(reason)
+    else:
+        # 模块级名字查找：保留调试脚本替换 dk.relogin 的能力
+        relogin(reason)
+
+
+def fetch_with_retry(code, k_type, autype, begin, end, *, source=None,
+                     retries=DEFAULT_RETRY_ATTEMPTS):
+    """按 source 拉取 [begin, end]，失败按指数退避重试，每次重试前重连数据源。
+
+    ``source`` 缺省为 ``LEGACY_SOURCE``（BaoStock），仅为兼容既有调用；
+    生产路径（``ingest``）总是显式传入。
 
     重试耗尽后抛出最后一次异常，由调用方决定记录还是中止。
     """
+    src = resolve_source(source, default=LEGACY_SOURCE)
+    markers = non_retryable_markers(src)
     delay = BACKOFF_BASE_SECONDS
     last_err = None
     for attempt in range(retries + 1):
         try:
-            return fetch_baostock(code, k_type, autype, begin, end)
+            return fetch_klus(src, code, k_type, autype, begin, end)
         except Exception as e:
             last_err = e
             msg = str(e)
-            if attempt >= retries or any(m in msg for m in NON_RETRYABLE_MARKERS):
+            if attempt >= retries or any(m in msg for m in markers):
                 break
             wait = min(delay, BACKOFF_MAX_SECONDS)
             log.warning(
-                "[%s/%s] %s~%s 拉取失败（第 %d/%d 次），%.0fs 后重试并重登会话：%s",
-                code, k_type.name, begin, end, attempt + 1, retries, wait, msg,
+                "[%s/%s] %s~%s 拉取失败（第 %d/%d 次），%.0fs 后重试并重连（%s）：%s",
+                code, k_type.name, begin, end, attempt + 1, retries, wait, src, msg,
             )
             time.sleep(wait)
             delay = min(delay * 2, BACKOFF_MAX_SECONDS)
             try:
-                relogin("%s/%s 第 %d 次重试" % (code, k_type.name, attempt + 1))
+                relogin_for(src, "%s/%s 第 %d 次重试" % (code, k_type.name, attempt + 1))
             except Exception as re_err:
-                log.warning("重登会话失败（继续重试）：%s", re_err)
+                log.warning("重连数据源失败（继续重试）：%s", re_err)
     raise last_err
 
 
@@ -252,7 +325,7 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
            full=False, chunk_days=None, cal=None, check_gaps=False,
            sleep=0.0, manage_auth=True, retries=DEFAULT_RETRY_ATTEMPTS,
            skip_fresh=True, bar_lag_minutes=DEFAULT_BAR_LAG_MINUTES,
-           now=None, stats=None):
+           now=None, stats=None, source=None):
     """灌数主流程，返回写入行数。
 
     三种模式（优先级从高到低）：
@@ -260,9 +333,11 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
     - 指定 begin 或 end：区间重刷，只处理 [begin/EARLIEST, end/今天]，按子区间删除旧行后重写；
     - 都不指定：增量续拉，水位已覆盖「此刻本应存在的最新 K 线」时直接跳过、不请求接口。
 
+    source: 数据源（mairui/baostock）；缺省为 LEGACY_SOURCE（BaoStock），
+        仅为兼容既有调用，命令行/批量灌数总是显式传入。
     sleep: 每次接口请求之间的间隔秒数（BaoStock 限频保护），<=0 则不额外等待。
     manage_auth: 是否在本函数内 do_init/do_close；批量灌数由外层登录一次复用。
-    retries: 单次拉取失败的重试次数（指数退避 + 重登会话），见 fetch_with_retry。
+    retries: 单次拉取失败的重试次数（指数退避 + 重连数据源），见 fetch_with_retry。
     skip_fresh: 库内水位已覆盖「此刻本应存在的最新 K 线」时不请求接口（返回 0），
         避免重复拉同一段数据触发限频。区间重刷（指定 --begin/--end）时该判定不生效。
     bar_lag_minutes: 判定「本应存在」时对 now 回拨的分钟数（数据发布延迟），
@@ -271,6 +346,7 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
     stats: 可选 dict 出参，回填 {"skipped": bool, "range_refresh": bool,
         "watermark": str|None, "expected": str|None}。
     """
+    src = resolve_source(source, default=LEGACY_SOURCE)
     kt_name, au_name = k_type.name, autype.name
     wm = store.max_time_key(code, kt_name, au_name)
 
@@ -320,17 +396,25 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
     if stats is not None:
         stats.update(skipped=False, watermark=wm, expected=None, range_refresh=refresh)
 
-    from ChanAnalyse.DataAPI.BaoStockAPI import CBaoStock
+    api_cls = _source_api_class(src)
 
     total = 0
     if manage_auth:
-        CBaoStock.do_init()
+        api_cls.do_init()
     try:
         for c_begin, c_end in chunk_range(start, stop, chunk_days):
-            klus = fetch_with_retry(code, k_type, autype, c_begin, c_end, retries=retries)
+            klus = fetch_with_retry(code, k_type, autype, c_begin, c_end,
+                                    source=src, retries=retries)
             if not klus:
-                # 数据源已答复该子区间无数据：区间重刷下同步删掉本地旧行（镜像数据源）
-                if refresh:
+                # 数据源已答复该子区间无数据：区间重刷下同步删掉本地旧行（镜像数据源）。
+                # 麦蕊适配器对取数失败失败开放（返回空），无法与「确实无数据」区分；
+                # 这里不删本地行（失败开放优先），避免一次网络故障抹掉历史。
+                if refresh and src == "mairui":
+                    log.warning(
+                        "[%s] %s-%s 麦蕊返回空结果（可能取数失败开放），"
+                        "保留本地旧行（不删除）", code, c_begin, c_end,
+                    )
+                elif refresh:
                     removed = store.delete(code, kt_name, au_name, c_begin, c_end)
                     if removed:
                         log.warning("[%s] %s-%s 数据源无数据，删除本地 %d 行",
@@ -356,7 +440,7 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
                 time.sleep(sleep)
     finally:
         if manage_auth:
-            CBaoStock.do_close()
+            api_cls.do_close()
 
     if check_gaps and cal is not None:
         warn_gaps(store, code, k_type, autype, cal)
@@ -369,16 +453,20 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
 def ingest_from_config(cfg: dict) -> dict:
     """按配置文件批量灌数，逐条目失败隔离，返回每条目结果。
 
-    登录/登出只做一次（复用 CBaoStock.is_connect 会话），每股之间按
-    request_interval_seconds 限频 sleep，避免全量跑触发 BaoStock 限频。
+    数据源取 ``cfg["source"]``（mairui/baostock）；未给时沿用 LEGACY_SOURCE
+    （BaoStock）以兼容既有调用，命令行入口会先补上缺省源（mairui）。
+
+    登录/登出只做一次（复用数据源的类级会话/客户端），每股之间按
+    request_interval_seconds 限频 sleep，避免全量跑触发数据源限频。
 
     失败处理（针对 2026-09-21 被掐断连接后 11 秒秒失败 2 万条的事故）：
     - 任务失败同样指数退避，禁止零等待连打；
-    - 连续失败 SESSION_RESET_AFTER 个任务 → 重登会话；
+    - 连续失败 SESSION_RESET_AFTER 个任务 → 重连数据源；
     - 连续失败达到 max_consecutive_failures → 抛 BatchAborted 中止批量
       （入库幂等，重跑同一条命令即从断点续传）。
     """
-    from ChanAnalyse.DataAPI.BaoStockAPI import CBaoStock
+    src = resolve_source(cfg.get("source"), default=LEGACY_SOURCE)
+    api_cls = _source_api_class(src)
 
     db_path = cfg.get("db_path", DEFAULT_DB_PATH)
     cal = get_calendar()
@@ -389,10 +477,10 @@ def ingest_from_config(cfg: dict) -> dict:
     bar_lag_minutes = cfg.get("bar_lag_minutes", DEFAULT_BAR_LAG_MINUTES)
     results = {}
     fail_streak = 0   # 连续失败任务数：只有成功才清零，达到阈值中止批量
-    backoff_level = 0  # 退避档位：成功或重登会话成功后清零
-    CBaoStock.do_init()
+    backoff_level = 0  # 退避档位：成功或重连数据源成功后清零
+    api_cls.do_init()
     try:
-        for code, kt, au in iter_ingest_jobs(cfg):
+        for code, kt, au in iter_ingest_jobs(cfg, source=src):
             key = (code, kt.name, au.name)
             try:
                 # 每个任务单独开合连接：DuckDB 的读写锁是「读写互斥」（read_only
@@ -413,6 +501,7 @@ def ingest_from_config(cfg: dict) -> dict:
                         skip_fresh=skip_fresh,
                         bar_lag_minutes=bar_lag_minutes,
                         stats=job_stats,
+                        source=src,
                     )
                 if job_stats.get("skipped"):
                     # 已是最新：既不算失败也不重置退避档位（本身就没发请求）
@@ -443,10 +532,10 @@ def ingest_from_config(cfg: dict) -> dict:
 
                 if backoff_level >= SESSION_RESET_AFTER:
                     try:
-                        relogin("连续失败 %d 次" % fail_streak)
+                        relogin_for(src, "连续失败 %d 次" % fail_streak)
                         backoff_level = 0
                     except Exception as re_err:
-                        log.error("重登会话失败：%s", re_err)
+                        log.error("重连数据源失败：%s", re_err)
 
                 if fail_streak >= abort_after:
                     raise BatchAborted(
@@ -457,9 +546,9 @@ def ingest_from_config(cfg: dict) -> dict:
                     )
     finally:
         try:
-            CBaoStock.do_close()
+            api_cls.do_close()
         except Exception as e:
-            log.debug("登出失败（忽略）: %s", e)
+            log.debug("登出/释放数据源失败（忽略）: %s", e)
     return results
 
 
@@ -495,11 +584,24 @@ def check_staleness(store: KLineStore, cfg: dict, now=None, thresholds=None) -> 
     return alerts
 
 
+def _single_stock_cfg(args) -> dict:
+    """--status/--check-stale 的单股配置（未显式给 autype 时按级别取）。"""
+    k_type = parse_kl_type(args.kl_type)
+    autype = parse_autype(args.autype) if args.autype else autype_for(k_type)
+    return {"stocks": [{"code": args.code, "kl_types": [k_type.name],
+                        "autypes": [autype.name]}]}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="拉取原始 K 线并幂等写入 DuckDB")
     p.add_argument("--code", help="股票代码，如 sz.000001（配置文件模式可省略）")
     p.add_argument("--kl-type", help="K 线级别，如 K_DAY/K_60M/K_5M")
-    p.add_argument("--autype", default="QFQ", help="复权类型 QFQ/HFQ/NONE")
+    p.add_argument("--source", choices=SUPPORTED_SOURCES, default=None,
+                   help="数据源：mairui（默认，主源）/ baostock（备份源）；"
+                        "配置文件可用 source 字段指定，--source 优先")
+    p.add_argument("--autype", default=None,
+                   help="复权类型 QFQ/HFQ/NONE；缺省按级别取（分钟级 NONE、"
+                        "日线及以上 QFQ，见 CEnum.autype_for）")
     p.add_argument("--begin", help="起始日期 YYYY-MM-DD；与 --end 一起进入区间重刷"
                                    "（该区间删除后重写，其余历史不变；缺省取库内最早一行）")
     p.add_argument("--end", help="结束日期 YYYY-MM-DD（默认今天）；单独指定即重刷"
@@ -536,7 +638,9 @@ def main(argv=None):
     if args.status:
         if not args.config and (not args.code or not args.kl_type):
             p.error("--status 需 --config 或 --code + --kl-type")
-        cfg = load_config(args.config) if args.config else {"stocks": [{"code": args.code, "kl_types": [args.kl_type], "autypes": [args.autype]}]}
+        cfg = load_config(args.config) if args.config else _single_stock_cfg(args)
+        cfg["source"] = resolve_source(args.source, cfg.get("source"),
+                                       default=DEFAULT_SOURCE)
         if args.code_prefix:
             cfg["code_prefix"] = args.code_prefix
         with KLineStore(args.db_path, read_only=True) as store:
@@ -547,7 +651,9 @@ def main(argv=None):
     if args.check_stale:
         if not args.config and (not args.code or not args.kl_type):
             p.error("--check-stale 需 --config 或 --code + --kl-type")
-        cfg = load_config(args.config) if args.config else {"stocks": [{"code": args.code, "kl_types": [args.kl_type], "autypes": [args.autype]}]}
+        cfg = load_config(args.config) if args.config else _single_stock_cfg(args)
+        cfg["source"] = resolve_source(args.source, cfg.get("source"),
+                                       default=DEFAULT_SOURCE)
         if args.code_prefix:
             cfg["code_prefix"] = args.code_prefix
         with KLineStore(args.db_path, read_only=True) as store:
@@ -559,6 +665,8 @@ def main(argv=None):
 
     if args.config:
         cfg = load_config(args.config)
+        cfg["source"] = resolve_source(args.source, cfg.get("source"),
+                                       default=DEFAULT_SOURCE)
         if args.code_prefix:
             cfg["code_prefix"] = args.code_prefix
         if args.sleep is not None:
@@ -590,15 +698,17 @@ def main(argv=None):
     if not args.code or not args.kl_type:
         p.error("单股模式需 --code 与 --kl-type（或改用 --config）")
 
+    source = resolve_source(args.source, default=DEFAULT_SOURCE)
     k_type = parse_kl_type(args.kl_type)
-    autype = parse_autype(args.autype)
+    autype = parse_autype(args.autype) if args.autype else autype_for(k_type)
     cal = get_calendar()
 
-    # 指数没有分钟级别数据（BaoStock 必抛「指数是没有分钟级别数据的」）。
-    # 这里前置判定并正常退出 0：批量脚本（Script/sync_kl.bat）按退出码统计失败级别数，
-    # 这种「请求必然失败」的任务不该被算作失败、也不该让断点续跑每次都重试一遍。
-    if k_type.value < KL_TYPE.K_DAY.value and is_index_code(args.code):
-        print(f"skip: {args.code} 是指数，无 {k_type.name} 级别数据（不请求接口）")
+    # 指数分钟线：BaoStock 没有（必抛「指数是没有分钟级别数据的」），麦蕊支持（实测）。
+    # 这里对不支持的数据源前置判定并正常退出 0：批量脚本（Script/sync_kl.bat）按退出码
+    # 统计失败级别数，这种「请求必然失败」的任务不该被算作失败、也不该让断点续跑每次重试。
+    if (k_type.value < KL_TYPE.K_DAY.value and is_index_code(args.code)
+            and not source_supports_index_intraday(source)):
+        print(f"skip: {args.code} 是指数，{source} 无 {k_type.name} 级别数据（不请求接口）")
         return 0
 
     stats = {}
@@ -613,6 +723,7 @@ def main(argv=None):
             bar_lag_minutes=(args.bar_lag_minutes if args.bar_lag_minutes is not None
                              else DEFAULT_BAR_LAG_MINUTES),
             stats=stats,
+            source=source,
         )
     if stats.get("skipped"):
         print(f"skip: {args.code} {k_type.name} {autype.name} 已是最新"

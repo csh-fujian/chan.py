@@ -24,6 +24,14 @@ log = logging.getLogger("ingest")
 
 EARLIEST = "1990-12-19"           # A 股最早交易日附近，作为首次全量回填的起始
 LOOKBACK_SESSIONS = 3             # 增量续拉的回看交易日数（自愈窗口）
+
+# 数据源：麦蕊为主源，BaoStock 保留为备份源（source 参数化的合法取值）。
+SUPPORTED_SOURCES = ("mairui", "baostock")
+# 产品默认源（命令行 / 新配置的缺省）；库函数缺省仍为 LEGACY_SOURCE，避免改变
+# 既有调用（WebAPI 直调 ingest、Debug 冒烟脚本）的行为。
+DEFAULT_SOURCE = "mairui"
+LEGACY_SOURCE = "baostock"
+
 JUMP_THRESHOLD = 0.20             # 单根涨跌幅告警阈值（可配，仅告警不拒绝）
 DEFAULT_STALE_HOURS = {"intraday": 0.5, "day": 48.0}  # 停更告警阈值（小时）
 
@@ -55,6 +63,35 @@ def parse_kl_type(s: str) -> KL_TYPE:
 
 def parse_autype(s: str) -> AUTYPE:
     return AUTYPE[s.upper()]
+
+
+def normalize_source(source) -> str:
+    """规范化数据源名（小写）；未知源抛 ``ValueError``。"""
+    name = str(source).strip().lower()
+    if name not in SUPPORTED_SOURCES:
+        raise ValueError(
+            "不支持的数据源：%r（可选：%s）" % (source, "、".join(SUPPORTED_SOURCES))
+        )
+    return name
+
+
+def resolve_source(*candidates, default: str = DEFAULT_SOURCE) -> str:
+    """返回第一个非空的候选数据源；全部为空时用 ``default``。
+
+    用于「命令行 > 配置文件 > 缺省」的分层取值，空串/None 视为未指定。
+    """
+    for candidate in candidates:
+        if candidate is not None and str(candidate).strip() != "":
+            return normalize_source(candidate)
+    return normalize_source(default)
+
+
+def source_supports_index_intraday(source) -> bool:
+    """该数据源是否提供指数分钟线。
+
+    麦蕊支持（实测）；BaoStock 对指数只提供日线及以上（请求分钟线必失败）。
+    """
+    return normalize_source(source) == "mairui"
 
 
 def klu_to_row(klu, code: str, k_type: KL_TYPE, autype: AUTYPE) -> dict:
@@ -266,15 +303,20 @@ def load_config(path: str) -> dict:
         return json.load(f)
 
 
-def iter_ingest_jobs(cfg: dict):
+def iter_ingest_jobs(cfg: dict, source=None):
     """按配置文件展开为 (code, KL_TYPE, AUTYPE) 三元组，供批量灌数/状态遍历。
 
     可选 cfg["code_prefix"]（如 "sz."）：只保留该前缀的股票，用于按市场分跑。
 
-    指数只保留日线及以上：BaoStock 对指数不提供分钟级别数据（BaoStockAPI 会抛
-    「指数是没有分钟级别数据的」），请求必失败。这里前置剔除，避免每轮批量灌数
-    都在这类必然失败的任务上浪费请求与退避时间。
+    数据源取 ``source`` 参数（显式传入优先）、``cfg["source"]``，都未给时沿用
+    ``LEGACY_SOURCE``（BaoStock）。
+
+    指数分钟线按源剔除：BaoStock 对指数不提供分钟级别数据（BaoStockAPI 会抛
+    「指数是没有分钟级别数据的」），请求必失败，前置剔除；麦蕊支持指数分钟
+    （实测），不剔除。
     """
+    src = resolve_source(source, cfg.get("source"), default=LEGACY_SOURCE)
+    keep_index_intraday = source_supports_index_intraday(src)
     defaults = cfg.get("defaults", {})
     default_autype = defaults.get("autype", "QFQ")
     prefix = cfg.get("code_prefix")
@@ -285,8 +327,12 @@ def iter_ingest_jobs(cfg: dict):
         index_like = is_index_code(code)
         for kt_name in s.get("kl_types", ["K_DAY"]):
             kt = parse_kl_type(kt_name)
-            if index_like and kt.value < KL_TYPE.K_DAY.value:
-                log.debug("[%s] 指数无 %s 级别数据，跳过该任务", code, kt.name)
+            if (
+                index_like
+                and kt.value < KL_TYPE.K_DAY.value
+                and not keep_index_intraday
+            ):
+                log.debug("[%s] 指数无 %s 级别数据（%s），跳过该任务", code, kt.name, src)
                 continue
             for au in s.get("autypes", [default_autype]):
                 yield code, kt, parse_autype(au)
