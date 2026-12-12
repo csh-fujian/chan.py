@@ -343,3 +343,31 @@ def test_sectors_endpoint_uses_primary_market_name():
     assert all(path.startswith("/hszg/") for path in client.paths)
     assert not any("sectors" in path for path in client.paths)
     assert not any("primarylist" in path for path in client.paths)
+
+
+def test_legacy_upsert_dedupes_duplicate_names(pg_conn, monkeypatch):
+    """旧路径同一次输入含重名行业时只落一行。
+
+    主键迁移为 UNIQUE(code, sector_type, industry_name) 后，旧行 sector_type 为
+    NULL，而 PostgreSQL 的 UNIQUE 认为 NULL 互不相等 → ON CONFLICT 不再生效。
+    若不显式去重，旧路径会从「去重」退化为「重复插入」。
+    """
+    from WebAPI import stock_store
+
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+
+    stock_store.upsert_industries(
+        "sz.000001",
+        [
+            {"name": "银行", "rank": 1, "is_primary": True},
+            {"name": "银行", "rank": 2, "is_primary": False},
+        ],
+    )
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM stock_industry "
+            "WHERE code='sz.000001' AND industry_name='银行'"
+        )
+        assert cur.fetchone()[0] == 1

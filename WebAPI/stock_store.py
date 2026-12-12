@@ -837,7 +837,15 @@ def upsert_industries(code: str, industries: list[dict]) -> None:
                 "DELETE FROM stock_industry WHERE code=%s AND sector_type IS NULL",
                 (code,),
             )
+            # 旧行的 sector_type 是 NULL，而 PostgreSQL 的 UNIQUE 认为 NULL 互不
+            # 相等 —— 下面的 ON CONFLICT 对旧路径**永远不会触发**。为保证与迁移前
+            # 一致（同一次输入里的重名行业只落一行），在 Python 侧按行业名去重。
+            seen_names: set[str] = set()
             for ind in industries:
+                name = ind.get("name", ind.get("industry_name", ""))
+                if name in seen_names:
+                    continue
+                seen_names.add(name)
                 cur.execute(
                     """INSERT INTO stock_industry (code, industry_name, rank, is_primary)
                        VALUES (%s, %s, %s, %s)
@@ -846,7 +854,7 @@ def upsert_industries(code: str, industries: list[dict]) -> None:
                          is_primary = EXCLUDED.is_primary""",
                     (
                         code,
-                        ind.get("name", ind.get("industry_name", "")),
+                        name,
                         ind.get("rank", 0),
                         ind.get("is_primary", False),
                     ),
