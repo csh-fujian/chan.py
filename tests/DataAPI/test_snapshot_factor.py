@@ -1,0 +1,236 @@
+# -*- coding: utf-8 -*-
+"""``Data/snapshot_factor.py`` 测试：动态因子清单、batch 分块、失败开放与落库口径。
+
+全部使用 fake client（有 ``get`` / ``post``），不触网；落库只写 ``tmp_path``
+下的临时 DuckDB。计划中的 7 个用例名保持不变。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import sys
+from pathlib import Path
+
+import pytest
+
+from ChanAnalyse.DataAPI.DuckStore import DuckStore
+from ChanAnalyse.DataAPI.mairui_client import MairuiError
+
+ROOT = Path(__file__).resolve().parents[2]
+LICENCE = "TEST-LIC-FACTOR-0001"
+
+
+def load_snapshot_factor():
+    """按文件路径加载 Data/snapshot_factor.py（它不在包里，不能直接 import）。"""
+    path = ROOT / "Data" / "snapshot_factor.py"
+    spec = importlib.util.spec_from_file_location("snapshot_factor", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["snapshot_factor"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def snapshot_factor():
+    return load_snapshot_factor()
+
+
+def make_catalog(factor_ids, *, category="valuation", tier="free"):
+    """构造 ``/factor/list`` 的 data 数组。"""
+    return [
+        {
+            "factor_id": factor_id,
+            "category": category,
+            "tier": tier,
+            "name": factor_id,
+            "description": f"{factor_id} description",
+        }
+        for factor_id in factor_ids
+    ]
+
+
+class FakeClient:
+    """最小 MairuiClient 替身：GET 返回因子清单，POST 返回 batch 截面。"""
+
+    def __init__(
+        self,
+        catalog=None,
+        *,
+        values=None,
+        missing_codes=(),
+        get_error=None,
+        post_error=None,
+    ):
+        self._licence = LICENCE
+        self.catalog = list(catalog or [])
+        self.values = dict(values or {})
+        self.missing_codes = set(missing_codes)
+        self.get_error = get_error
+        self.post_error = post_error
+        self.get_calls: list[str] = []
+        self.post_calls: list[tuple[str, dict]] = []
+
+    def get(self, path, params=None, *, pro=False):
+        self.get_calls.append(path)
+        if self.get_error is not None:
+            raise self.get_error
+        return {"code": 200, "data": self.catalog, "msg": "success"}
+
+    def post(self, path, payload, *, pro=False):
+        self.post_calls.append((path, payload))
+        if self.post_error is not None:
+            raise self.post_error
+        items = {}
+        for code in payload["codes"]:
+            if code in self.missing_codes:
+                continue
+            items[code] = {
+                factor_id: self.values.get((code, factor_id))
+                for factor_id in payload["factor_ids"]
+            }
+        return {
+            "code": 200,
+            "data": {"items": items, "trade_date": payload["trade_date"]},
+            "msg": "success",
+        }
+
+
+# ---------------------------------------------------------------------------
+# 计划 Step 1 的 7 个用例
+# ---------------------------------------------------------------------------
+def test_factor_ids_come_from_list_endpoint_not_hardcoded(snapshot_factor):
+    """因子清单必须来自 ``/factor/list``：只返回 3 个就只请求这 3 个。"""
+    catalog = make_catalog(["pe_ttm", "roe", "graham_value"])
+    client = FakeClient(catalog)
+
+    rows = snapshot_factor.collect_factor_snapshot(
+        client, ["sh.600519", "sz.000001"], "2026-12-11"
+    )
+
+    assert len(client.get_calls) == 1
+    assert client.get_calls[0] == f"/factor/list/{LICENCE}"
+    assert len(client.post_calls) == 1
+    posted_ids = client.post_calls[0][1]["factor_ids"]
+    assert posted_ids == ["pe_ttm", "roe", "graham_value"]
+    assert {row["factor_id"] for row in rows} == {"pe_ttm", "roe", "graham_value"}
+    assert len(rows) == 2 * 3
+
+
+def test_batch_chunks_respect_50_codes_x_20_factors(snapshot_factor):
+    """60 只 × 25 因子 → 2×2 = 4 次 batch，单次不超过 50 股 / 20 因子。"""
+    factor_ids = [f"f{index:02d}" for index in range(25)]
+    codes = [f"sh.600{index:03d}" for index in range(60)]
+    client = FakeClient(make_catalog(factor_ids))
+
+    snapshot_factor.collect_factor_snapshot(client, codes, "2026-12-11")
+
+    assert len(client.post_calls) == 4
+    for _, payload in client.post_calls:
+        assert len(payload["codes"]) <= 50
+        assert len(payload["factor_ids"]) <= 20
+    sent_pairs = {
+        (code, factor_id)
+        for _, payload in client.post_calls
+        for code in payload["codes"]
+        for factor_id in payload["factor_ids"]
+    }
+    assert len(sent_pairs) == 60 * 25  # 分块无缝且不重复
+
+
+def test_batch_uses_trade_date_for_backfill(snapshot_factor):
+    """``trade_date`` 必须进 payload（API 用 YYYYMMDD），落库保持 YYYY-MM-DD。"""
+    client = FakeClient(make_catalog(["pe_ttm"]))
+
+    rows = snapshot_factor.collect_factor_snapshot(
+        client, ["sh.600519"], "2026-12-11"
+    )
+
+    assert client.post_calls[0][1]["trade_date"] == "20261211"
+    assert rows[0]["trade_date"] == "2026-12-11"
+
+
+def test_403_skips_whole_run_without_retry(snapshot_factor, caplog):
+    """403 未加购：只请求一次、不重试、返回空、记 warning（失败开放）。"""
+    caplog.set_level(logging.WARNING, logger="snapshot_factor")
+    client = FakeClient(
+        make_catalog(["pe_ttm"]),
+        post_error=MairuiError("403 因子模块未开通", code=403, retryable=False),
+    )
+
+    rows = snapshot_factor.collect_factor_snapshot(
+        client, ["sh.600519"], "2026-12-11"
+    )
+
+    assert rows == []
+    assert len(client.post_calls) == 1
+    assert "403" in caplog.text
+    assert "跳过" in caplog.text
+
+
+def test_null_factor_value_stored_as_none(snapshot_factor, tmp_db_path):
+    """值为 null 仍写行，``value`` 存 None（不是 0），可区分「取到但为空」。"""
+    values = {("600519", "pe_ttm"): None, ("600519", "roe"): 12.5}
+    client = FakeClient(make_catalog(["pe_ttm", "roe"]), values=values)
+
+    rows = snapshot_factor.collect_factor_snapshot(
+        client, ["sh.600519"], "2026-12-11"
+    )
+    assert snapshot_factor.save_factor_rows(tmp_db_path, rows) == 2
+
+    stored = {
+        factor_id: value
+        for factor_id, value in DuckStore(tmp_db_path).execute(
+            "SELECT factor_id, value FROM factor_daily ORDER BY factor_id"
+        )
+    }
+    assert stored["pe_ttm"] is None
+    assert stored["roe"] == pytest.approx(12.5)
+
+
+def test_north_fields_stay_none(snapshot_factor):
+    """北向三字段按设计返回空：照实存 None，不当 bug 丢弃。"""
+    north = ["north_5d_net", "north_20d_net", "north_holding_ratio"]
+    client = FakeClient(make_catalog(north, category="money"), values={})
+
+    rows = snapshot_factor.collect_factor_snapshot(
+        client, ["sh.600519"], "2026-12-11"
+    )
+
+    assert [row["factor_id"] for row in rows] == north
+    assert all(row["value"] is None for row in rows)
+
+
+def test_tier_and_category_persisted(snapshot_factor, tmp_db_path):
+    """category / tier 来自 ``/factor/list`` 并随行落库。"""
+    catalog = [
+        {
+            "factor_id": "pe_ttm",
+            "category": "valuation",
+            "tier": "free",
+            "name": "市盈率(TTM)",
+        },
+        {
+            "factor_id": "graham_value",
+            "category": "valuation",
+            "tier": "pro",
+            "name": "格雷厄姆价值",
+        },
+    ]
+    client = FakeClient(catalog)
+
+    rows = snapshot_factor.collect_factor_snapshot(
+        client, ["sh.600519"], "2026-12-11"
+    )
+    assert snapshot_factor.save_factor_rows(tmp_db_path, rows) == 2
+
+    stored = {
+        factor_id: (category, tier)
+        for factor_id, category, tier in DuckStore(tmp_db_path).execute(
+            "SELECT factor_id, category, tier FROM factor_daily ORDER BY factor_id"
+        )
+    }
+    assert stored == {
+        "graham_value": ("valuation", "pro"),
+        "pe_ttm": ("valuation", "free"),
+    }
