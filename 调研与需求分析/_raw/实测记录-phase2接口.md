@@ -246,6 +246,31 @@ up = sum(1 for r in rows if r["p"] > r["yc"])
 
 ---
 
+## 2.12 补充实测：实时报价 / 指数 / 个股所属指数（Task 2.7 前置）
+
+为 Task 2.7（`MairuiProvider` 直连）补测的四个端点：
+
+| 端点 | 结果 | 说明 |
+|---|---|---|
+| `/hsrl/ssjy_more/{licence}?stock_codes=600519,000001` | 200，数组 | **参数名是 `stock_codes`**（不是 `codes`/`code`，传错返回 422 `no-stock-codes`）。返回 `[{"dm":"600519","p":1542,"yc":1525.52,"pc":1.0803,"ud":16.48,...}]` |
+| `/hsrl/ssjy/{code}/{licence}` | 200，对象 | 单只实时；`pc`=**涨跌幅**（1.08）、`ud`=涨跌额——与 K 线的 `pc`=前收盘 是两套语义 |
+| `/hsindex/list/{licence}` | 200，数组 | 指数清单 `[{"dm":"000001.SH","mc":"上证指数","jys":"SH"}, ...]` |
+| `/hsindex/latest/{code}/d/{licence}` | 200，数组 | 指数日 K 最后一条 `[{"h":3634.02,"c":3629.1,"pc":3652.71,"a":851878483470.5,"t":"2026-12-11","sf":0,...}]`；`pc`=前收盘（K 线语义），涨跌幅需自算 `(c/pc-1)*100` |
+| `/hscp/sszs/{code}/{licence}` | 200，数组 | 个股所属指数 `[{"mc":"上证180","dm":"000010","ind":"2002-07-01"}, ...]` |
+
+**两个坑**：
+
+1. **指数不能走 `/hsrl/ssjy/`**：`/hsrl/ssjy/000001.SH/` 与 `/hsrl/ssjy/000001/` 返回**同一条平安银行数据**。指数必须走 `/hsindex/*` 命名空间。
+2. `/hsrl/ssjy_more` 的 `pc` 是涨跌幅（百分数），不是前收盘；与 `/hsrl/ssjy/all/` 的 `pc`（实测 4% 为 0，收盘后语义不稳）不同，**批量报价统一用 `p` vs `yc` 自算涨跌幅**。
+
+→ 对 2.7 的结论：
+
+- `get_quotes(codes)` 走 `/hsrl/ssjy_more?stock_codes=`（≤20 只/批）。
+- `get_index_quotes()` 走 `/hsindex/latest/{code}/d/` 取最后一条 + 自算涨跌幅（**不是实时**，是日 K 最后一条；命名上要写清）。
+- `get_breadth()` 可用 `/hsrl/ssjy/all/` 自算（§2.9）。
+
+---
+
 ## 3. 对既有文档的修正（冲突项）
 
 | 位置 | 旧说法 | 实测修正 |
