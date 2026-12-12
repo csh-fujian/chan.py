@@ -260,6 +260,38 @@ class KLineStore:
         with self._open() as conn:
             return conn.execute(sql, params).fetchdf()
 
+    def latest_bars(
+        self, codes: list[str], kl_type: str, autype: str, n: int = 2
+    ) -> dict[str, list[dict]]:
+        """批量取多个 code 各自最近的 n 根 K 线（按 time_key 降序）。
+
+        单次查询用窗口函数按 code 分区取前 n 行，避免「先取全部历史行、
+        再在 Python 里挑第一条」的整表搬运。返回
+        ``{code: [{"time_key": str, "close": float}, ...]}``，仅含库里有数据的
+        code；每个列表按 time_key 从新到旧排列。
+        """
+        if not codes:
+            return {}
+
+        placeholders = ", ".join("?" for _ in codes)
+        sql = f"""
+            SELECT code, time_key, close
+            FROM kline
+            WHERE code IN ({placeholders}) AND kl_type = ? AND autype = ?
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY time_key DESC) <= ?
+            ORDER BY code, time_key DESC
+        """
+        params = [*codes, kl_type, autype, int(n)]
+        with self._open() as conn:
+            rows = conn.execute(sql, params).fetchall()
+
+        result: dict[str, list[dict]] = {}
+        for code, time_key, close in rows:
+            result.setdefault(code, []).append(
+                {"time_key": time_key, "close": close}
+            )
+        return result
+
     def delete(self, code, kl_type, autype, begin=None, end=None) -> int:
         """删除某 (code, kl_type, autype) 的全部或指定区间 K 线。
 

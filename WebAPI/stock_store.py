@@ -24,7 +24,7 @@ from typing import Any, Optional
 # （反向会成环）。这里只做转出，保持 `from WebAPI.stock_store import is_index_code` 可用。
 from ChanAnalyse.Common.func_util import is_index_code  # noqa: F401  (对外 API，勿删)
 
-from .config import PG_DSN
+from .config import DUCKDB_PATH, PG_DSN
 
 log = logging.getLogger("stock_store")
 
@@ -1516,71 +1516,34 @@ def get_stocks_with_daily_close(codes: list[str]) -> list[dict]:
 
 
 def _get_latest_close_from_duckdb(codes: list[str]) -> dict[str, dict]:
-    """从 DuckDB 获取各股票最新的收盘价和涨跌幅。"""
-    from .config import DUCKDB_PATH
+    """从 DuckDB 获取各股票最新的收盘价和涨跌幅。
 
+    单次窗口查询取每只股票最近两根日线（见 ``KLineStore.latest_bars``），
+    不再搬运全部历史行、也不再逐 code 开连接。
+    """
     if not codes or not os.path.exists(DUCKDB_PATH):
         return {}
 
     try:
-        import duckdb
+        # 延迟导入：duckdb 为可选依赖，仅需本函数时才要求可用。
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            code_list = ", ".join(f"'{c}'" for c in codes)
-            result = conn.execute(
-                f"""
-                SELECT code, close, time_key
-                FROM kline
-                WHERE code IN ({code_list})
-                  AND kl_type = 'K_DAY'
-                  AND autype = 'QFQ'
-                ORDER BY time_key DESC
-                """
-            ).fetchall()
-        finally:
-            conn.close()
+        with KLineStore(DUCKDB_PATH, read_only=True) as store:
+            bars_by_code = store.latest_bars(codes, "K_DAY", "QFQ", 2)
 
-        # 取每只股票最新一条
         latest: dict[str, dict] = {}
-        seen: set[str] = set()
-        for code_val, close, time_key in result:
-            if code_val not in seen:
-                seen.add(code_val)
-                latest[code_val] = {"close": close or 0}
-
-        # 补充涨跌幅（需要前一条日线）
-        if latest:
-            for code_val in list(latest.keys()):
-                try:
-                    conn2 = duckdb.connect(DUCKDB_PATH, read_only=True)
-                    try:
-                        rows = conn2.execute(
-                            f"""
-                            SELECT close FROM kline
-                            WHERE code = '{code_val}'
-                              AND kl_type = 'K_DAY'
-                              AND autype = 'QFQ'
-                            ORDER BY time_key DESC
-                            LIMIT 2
-                            """
-                        ).fetchall()
-                    finally:
-                        conn2.close()
-                    if len(rows) >= 2 and rows[1][0]:
-                        prev_close = rows[1][0]
-                        cur_close = latest[code_val]["close"]
-                        if prev_close and prev_close != 0:
-                            latest[code_val]["change_pct"] = round(
-                                (cur_close - prev_close) / prev_close * 100, 2
-                            )
-                        else:
-                            latest[code_val]["change_pct"] = 0
-                    else:
-                        latest[code_val]["change_pct"] = 0
-                except Exception:
-                    latest[code_val]["change_pct"] = 0
-
+        for code, bars in bars_by_code.items():
+            if not bars:
+                continue
+            latest[code] = {"close": bars[0].get("close") or 0}
+            prev_close = bars[1].get("close") if len(bars) >= 2 else None
+            if prev_close:
+                cur_close = latest[code]["close"]
+                latest[code]["change_pct"] = round(
+                    (cur_close - prev_close) / prev_close * 100, 2
+                )
+            else:
+                latest[code]["change_pct"] = 0
         return latest
     except Exception:
         return {}
