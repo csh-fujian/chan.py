@@ -37,9 +37,9 @@ def consume(api: CMairui):
     return list(api.get_kl_data())
 
 
-def _minute_row(t, o, h, l, c, v=1000, a=10000.0, pc=None, sf=0):
+def _minute_row(t, o, h, low, c, v=1000, a=10000.0, pc=None, sf=0):
     return {
-        "t": t, "o": o, "h": h, "l": l, "c": c,
+        "t": t, "o": o, "h": h, "l": low, "c": c,
         "v": v, "a": a, "pc": o if pc is None else pc, "sf": sf,
     }
 

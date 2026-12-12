@@ -62,8 +62,8 @@ def _freeze_now(monkeypatch, *args):
     monkeypatch.setattr(mairui_mod, "_beijing_now", lambda: frozen)
 
 
-def _row(t, *, o=10.0, h=10.2, l=9.9, c=10.1, v=1000, a=10000.0, pc=10.0, sf=0):
-    return {"t": t, "o": o, "h": h, "l": l, "c": c, "v": v, "a": a, "pc": pc, "sf": sf}
+def _row(t, *, o=10.0, h=10.2, low=9.9, c=10.1, v=1000, a=10000.0, pc=10.0, sf=0):
+    return {"t": t, "o": o, "h": h, "l": low, "c": c, "v": v, "a": a, "pc": pc, "sf": sf}
 
 
 def _consume(k_type, **kwargs):
@@ -206,7 +206,7 @@ def test_finished_week_yielded_with_pg_calendar(fake_rows, monkeypatch):
 # ---------------------------------------------------------------- 停牌 bar
 def _suspended_row(t="2026-12-10"):
     # 停牌：sf=1、v=0、a=0、OHLC 全等于前收，是合法 K 线
-    return _row(t, o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, pc=10.0, sf=1)
+    return _row(t, o=10.0, h=10.0, low=10.0, c=10.0, v=0, a=0, pc=10.0, sf=1)
 
 
 def test_suspended_bar_is_dropped_by_default(fake_rows):
@@ -225,7 +225,7 @@ def test_zero_volume_bar_dropped_even_without_sf_flag(fake_rows):
     """日线 ``sf`` 未置位但成交量为 0 且成交额为 0，同样视为停牌缺口。"""
     fake_rows["rows"] = [
         _row("2026-12-09"),
-        _row("2026-12-10", o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, sf=0),
+        _row("2026-12-10", o=10.0, h=10.0, low=10.0, c=10.0, v=0, a=0, sf=0),
     ]
 
     assert [_ymd(k) for k in _consume(KL_TYPE.K_DAY)] == [(2026, 12, 9)]
@@ -234,7 +234,7 @@ def test_zero_volume_bar_dropped_even_without_sf_flag(fake_rows):
 def test_minute_zero_volume_bar_is_kept(fake_rows):
     """分钟级 ``v=a=0`` 是真实无成交 bar（controller Ruling）→ 保留；``sf=1`` 仍丢弃。"""
     fake_rows["rows"] = [
-        _row("2026-12-11 10:00:00", o=10.0, h=10.0, l=10.0, c=10.0, v=0, a=0, sf=0),
+        _row("2026-12-11 10:00:00", o=10.0, h=10.0, low=10.0, c=10.0, v=0, a=0, sf=0),
         _row("2026-12-11 10:05:00", v=0, a=0, sf=0),
         _row("2026-12-11 10:10:00", v=0, a=0, sf=1),  # 明确停牌标志 → 丢
     ]
