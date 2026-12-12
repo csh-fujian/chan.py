@@ -16,6 +16,8 @@ HTTP 错误码、退避重试与限速由 :class:`MairuiClient` 处理。
 - 分钟级（``< K_DAY``）麦蕊只有不复权数据，强制 ``n``，忽略传入的 ``autype``；
 - ``pc``（前收价）与 ``sf``（停牌标志）不进入 ``CKLine_Unit``；
 - 构造 ``CKLine_Unit`` 前先修正 OHLC，避免脏数据触发 ``KL_DATA_INVALID``；
+- 周线/月线 ``t`` 是自然周周日 / 自然月末，归一到该周/月最后一个交易日；
+  日历不可用时失败开放（保留原始日期 + warning）；
 - ``SetBasciInfo`` 绝不联网（基类 ``__init__`` 末尾无条件调用，且每个级别一个实例）。
 """
 
@@ -132,6 +134,82 @@ def _parse_time(raw, *, auto: bool) -> CTime:
     return CTime(year, month, day, hour, minute, second, auto=auto)
 
 
+#: 交易日历名（上交所，A 股交易日的通用代理）。
+_CALENDAR_NAME = "XSHG"
+_calendar = None
+_calendar_loaded = False
+#: 已告警过的失败开放原因（避免逐行刷屏）。
+_warned_fail_open: set = set()
+
+
+def _get_calendar():
+    """懒加载并缓存 XSHG 交易日历；不可用时返回 ``None``（失败开放）。"""
+    global _calendar, _calendar_loaded
+    if not _calendar_loaded:
+        _calendar_loaded = True
+        try:
+            import exchange_calendars as xcals
+
+            _calendar = xcals.get_calendar(_CALENDAR_NAME)
+        except Exception as exc:  # 缺少可选依赖或日历加载失败
+            log.warning("交易日历 %s 不可用，周/月线保留原始日期：%s", _CALENDAR_NAME, exc)
+            _calendar = None
+    return _calendar
+
+
+def _last_trading_day(day: datetime.date, freq: str) -> datetime.date | None:
+    """``day`` 所在自然周/月（``freq`` 为 ``"W"``/``"M"``）的最后一个交易日。
+
+    返回 ``None`` 表示日历不可用或日期超出日历覆盖范围，由调用方失败开放。
+    """
+    cal = _get_calendar()
+    if cal is None:
+        return None
+    try:
+        import pandas as pd
+
+        sessions = cal.sessions
+        periods = sessions.to_period(freq)
+        target = pd.Timestamp(day).to_period(freq)
+        same = sessions[periods == target]
+        if len(same) == 0:  # 超出日历覆盖范围
+            return None
+        return same[-1].date()
+    except Exception as exc:
+        log.warning("交易日历归一失败（%s %s）：%s", freq, day, exc)
+        return None
+
+
+def normalize_bar_time(t_raw, k_type: KL_TYPE) -> CTime:
+    """把麦蕊 ``t`` 归一为项目约定的 time_key 语义。
+
+    - 日线及以上：``00:00:00`` + ``auto=True``（读回落在当日 23:59，成为分钟线父级）；
+    - 分钟线：保留原始收盘时刻，``auto=False``；
+    - 周线/月线：麦蕊标自然周周日 / 自然月末，统一映射到该周/月最后一个交易日。
+      日历不可用或日期超出覆盖范围时保留原日期（失败开放，只告警一次）。
+    """
+    auto = k_type.value >= KL_TYPE.K_DAY.value
+    time = _parse_time(t_raw, auto=auto)
+    if k_type not in (KL_TYPE.K_WEEK, KL_TYPE.K_MON):
+        return time
+
+    freq = "W" if k_type is KL_TYPE.K_WEEK else "M"
+    day = datetime.date(time.year, time.month, time.day)
+    last = _last_trading_day(day, freq)
+    if last is None:
+        key = (k_type, "calendar")
+        if key not in _warned_fail_open:
+            _warned_fail_open.add(key)
+            log.warning(
+                "交易日历不可用或超出覆盖范围，%s 线保留原始日期 %s（失败开放）",
+                k_type.name, day,
+            )
+        return time
+    if last == day:
+        return time
+    return CTime(last.year, last.month, last.day, 0, 0, auto=True)
+
+
 def _format_bound(value) -> str | None:
     """把 begin/end 日期转成麦蕊要求的 ``YYYYMMDD`` / ``YYYYMMDDhhmmss``。"""
     if value is None or value == "":
@@ -177,7 +255,7 @@ def _dividend_for(k_type: KL_TYPE, autype: AUTYPE) -> str:
     return _DIVIDEND_MAP[autype]
 
 
-def _create_item_dict(row: dict, code: str, *, auto: bool) -> dict | None:
+def _create_item_dict(row: dict, code: str, *, k_type: KL_TYPE) -> dict | None:
     """麦蕊一行 K 线 → ``CKLine_Unit`` 构造字典（pc/sf 不映射）。
 
     价格字段缺失或非正数时返回 ``None``（该行由调用方跳过并记 warning）；
@@ -186,7 +264,7 @@ def _create_item_dict(row: dict, code: str, *, auto: bool) -> dict | None:
     if "t" not in row:
         raise ValueError(f"麦蕊 K 线缺少时间字段 t：code={code} row={row!r}")
     try:
-        time = _parse_time(row["t"], auto=auto)
+        time = normalize_bar_time(row["t"], k_type)
     except ValueError as exc:
         raise ValueError(f"麦蕊 K 线时间无法解析：code={code} row={row!r} ({exc})") from None
 
@@ -263,10 +341,9 @@ class CMairui(CCommonStockApi):
             log.warning("麦蕊返回不是数组，失败开放：type=%s", type(rows).__name__)
             return
 
-        auto = self.k_type.value >= KL_TYPE.K_DAY.value
         items = []
         for row in rows:
-            item = _create_item_dict(row, self.code, auto=auto)
+            item = _create_item_dict(row, self.code, k_type=self.k_type)
             if item is not None:
                 items.append(item)
         # 麦蕊文档称按交易时间升序返回，但 CChan 有单调性硬校验，这里仍显式排序。
