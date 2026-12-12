@@ -117,6 +117,16 @@ class AUTYPE(Enum):
     NONE = auto()  # 不复权
 
 
+def autype_for(kl_type: KL_TYPE) -> AUTYPE:
+    """按级别选取复权口径：分钟级只有不复权数据（麦蕊），日线及以上用前复权。
+
+    ``KL_TYPE`` 的值随级别升高单调递增，``K_DAY`` 是分界点（日线及以上
+    用 QFQ）。计算侧所有读 K 线的入口都应经此函数，避免同一主键下混入
+    两种复权口径。
+    """
+    return AUTYPE.NONE if kl_type.value < KL_TYPE.K_DAY.value else AUTYPE.QFQ
+
+
 class TREND_TYPE(Enum):
     """趋势指标类型枚举"""
     MEAN = "mean"  # 均值（均线）

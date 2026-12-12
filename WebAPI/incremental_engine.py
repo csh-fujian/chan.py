@@ -38,7 +38,7 @@ import psycopg2
 
 from ChanAnalyse.Chan import CChan
 from ChanAnalyse.ChanConfig import CChanConfig
-from ChanAnalyse.Common.CEnum import AUTYPE
+from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE, autype_for
 from ChanAnalyse.DataAPI.DuckDBAPI import CDuckDB
 from ChanAnalyse.DataAPI.KLineStore import KLineStore, ctime_to_str
 from ChanAnalyse.DataAPI.RecomputeCursor import RecomputeCursor
@@ -72,7 +72,15 @@ def mark_eod_ok(dt: Optional[datetime] = None) -> None:
     _last_eod_ok_at = dt or datetime.now()
 
 
-DEFAULT_AUTYPE = "QFQ"
+# 复权口径不再写死：分钟级只有不复权数据，日线及以上前复权——
+# 统一由 `CEnum.autype_for(kl_type)` 决定（见 `_default_autype`）。
+# 调用方可以显式传 autype（如重算存量 QFQ 键），缺省时按级别解析。
+
+
+def _default_autype(kl_type) -> str:
+    """该级别缺省复权口径（枚举名，如 "NONE"/"QFQ"）。"""
+    return autype_for(kl_type).name
+
 
 # ---- L1 落库开关（bsp-ladder-change design D3 修订）----
 # 落库链路是否计算子级别共振（L1）。默认开启——买卖点页读 PG 落库值，
@@ -109,8 +117,13 @@ def _load_klus(code: str, kl_type, autype: str, begin: str | None = None):
     return list(api.get_kl_data())
 
 
-def source_watermark(code: str, kl_type_db: str, autype: str = DEFAULT_AUTYPE) -> str | None:
-    """源水位 = DuckDB max(time_key)。无数据返回 None。"""
+def source_watermark(code: str, kl_type_db: str, autype: str | None = None) -> str | None:
+    """源水位 = DuckDB max(time_key)。无数据返回 None。
+
+    autype 缺省时按 kl_type_db 解析（分钟级 NONE、日线及以上 QFQ）。
+    """
+    if autype is None:
+        autype = _default_autype(KL_TYPE[kl_type_db])
     with KLineStore(_duckdb_path(), read_only=True) as store:
         return store.max_time_key(code, kl_type_db, autype)
 
@@ -303,30 +316,36 @@ def _compute_sub_for_l1(code: str, kl_type, autype: str, canonical: str):
     计算复用主级别的快照续算机制：优先从 chan_snapshot 恢复（快照在 PG，
     子级别该股票若有独立快照则续算，否则全量）；**只读不落库、不推游标**——
     子级别快照/游标归其自身的 recompute 周期管，佐证判定只借结果。
+
+    子级别复权口径独立解析（D→30m 时父级 QFQ、子级 NONE），参数 ``autype``
+    仅为兼容既有调用方保留，不再参与子级别读写。
     """
     if not BSP_L1_PERSIST:
         return None
     sub_kl_type = resolve_sub_level(kl_type)
     if sub_kl_type is None:
         return None
+    # 子级别有自己的复权口径（D→30m：父级 QFQ，子级 NONE），不能沿用父级
+    # autype，否则迁移后子级别分钟线（NONE）一条都读不到，L1 佐证轴静默失效。
+    sub_autype = _default_autype(sub_kl_type)
     try:
         sub_canonical = period_of_db_name(sub_kl_type.name)
-        src = source_watermark(code, sub_kl_type.name, autype)
+        src = source_watermark(code, sub_kl_type.name, sub_autype)
         if src is None:
             return None  # DuckDB 无子级别 K 线 → 不计算佐证轴
-        sub_cursor = _get_cursor(code, sub_kl_type.name, AUTYPE[autype].name)
+        sub_cursor = _get_cursor(code, sub_kl_type.name, sub_autype)
         snapshot = None
         if sub_cursor is not None:
-            snapshot = get_snapshot(code, sub_canonical, autype)
+            snapshot = get_snapshot(code, sub_canonical, sub_autype)
         chan = None
         if snapshot and sub_cursor is not None:
             try:
-                chan = _compute_incremental(code, sub_kl_type, autype, sub_cursor, snapshot)
+                chan = _compute_incremental(code, sub_kl_type, sub_autype, sub_cursor, snapshot)
             except Exception:
                 log.debug("子级别续算失败回退全量: %s %s", code, sub_canonical)
                 chan = None
         if chan is None:
-            chan = _compute_full(code, sub_kl_type, autype)
+            chan = _compute_full(code, sub_kl_type, sub_autype)
         if chan is None:
             return None
         sub_kl = chan[sub_kl_type]
@@ -353,15 +372,20 @@ def _get_cursor(code: str, kl_type_db: str, autype_db: str) -> str | None:
 def recompute_stock(
     code: str,
     period: str,
-    autype: str = DEFAULT_AUTYPE,
+    autype: Optional[str] = None,
     force_full: bool = False,
 ) -> Optional[dict]:
     """补算单只 (code, kl_type, autype) 并整套替换落库。
 
     不做水位判断（那是 catch_up 的职责）——调用即计算+写入；force_full=True 强制
     全量重算（快照异常回退、索引被外部篡改后的收敛都走这条）。
+    autype 缺省时按级别解析（分钟级 NONE、日线及以上 QFQ），不再写死 QFQ。
     返回 summary dict；该股票在 DuckDB 无数据时返回 None。
     """
+    canonical, kl_type, kl_type_db = _period_vocab(period)
+    if autype is None:
+        autype = _default_autype(kl_type)
+
     if not PG_DSN:
         raise RuntimeError("PG_DSN 未配置，补算引擎需要 PostgreSQL")
 
@@ -373,7 +397,6 @@ def recompute_stock(
         log.info("skip %s %s: ST 股票已排除", code, period)
         return None
 
-    canonical, kl_type, kl_type_db = _period_vocab(period)
     autype_db = AUTYPE[autype].name
 
     src = source_watermark(code, kl_type_db, autype_db)
@@ -581,7 +604,9 @@ def catch_up(
     done, failed = [], []
     total = len(keys)
     for code, period, autype_db in keys:
-        autype = autype_db if autype_db in AUTYPE.__members__ else DEFAULT_AUTYPE
+        # 键里的 autype_db 来自 DuckDB kline.autype；不是合法枚举名时交给
+        # recompute_stock 按级别解析（不写死 QFQ）。
+        autype = autype_db if autype_db in AUTYPE.__members__ else None
         try:
             summary = recompute_stock(code, period, autype=autype)
             if summary is not None:

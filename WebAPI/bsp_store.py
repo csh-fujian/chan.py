@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 import psycopg2
 
+from ChanAnalyse.Common.CEnum import autype_for
+
 from .chan_service import PERIOD_MAP
 from .config import PG_DSN
 from .stock_store import ST_EXCLUDE_SQL
@@ -684,29 +686,28 @@ def get_industries_for_codes(codes: list[str], limit: int = 3) -> dict[str, list
 def fetch_current_prices(keys: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[float, float]]:
     """按页批量取股票最新两根 K 线收盘价 → 现价/涨跌幅（bsp-page-change 2.4）。
 
-    keys 为 (code, kl_type) 列表（kl_type 用 bsp 词表值，如 "D"），一次 DuckDB 查询
+    keys 为 (code, kl_type) 列表（kl_type 用 bsp 词表值，如 "D"），按 (code, kl_type)
     覆盖整页（≤ page_size 只）；按 (code, kl_type) 分区取最新两根，current_price =
     最新收盘价，change_pct = (最新 - 前收) / 前收 * 100（无前收时为 0）。
+
+    复权口径按级别决定（分钟级只有不复权、日线及以上前复权，见 `autype_for`）：
+    一页可能混有分钟与日线键，因此按 autype 分组查询，不能整页写死 QFQ。
 
     DuckDB 被灌数锁住/不可用时降级返回空映射（调用方给 0，列表照常渲染，不阻塞）。
     """
     if not keys:
         return {}
     # bsp 词表 -> DuckDB 枚举名（D1 桥接）；未知词表的行跳过
-    pairs: list[tuple[str, str, str]] = []  # (code, period, kl_type_db_name)
+    pairs: list[tuple[str, str, str, str]] = []  # (code, period, kl_type_db, autype_db)
     for code, period in keys:
         kl_type = PERIOD_MAP.get(period)
         if kl_type is None:
             continue
-        pairs.append((code, period, kl_type.name))
+        pairs.append((code, period, kl_type.name, autype_for(kl_type).name))
     if not pairs:
         return {}
 
-    codes = sorted({c for c, _, _ in pairs})
-    kl_names = sorted({k for _, _, k in pairs})
-    code_ph = ", ".join(["?"] * len(codes))
-    kl_ph = ", ".join(["?"] * len(kl_names))
-
+    closes: dict[tuple[str, str], dict[int, float]] = {}
     try:
         from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
 
@@ -714,27 +715,31 @@ def fetch_current_prices(keys: list[tuple[str, str]]) -> dict[tuple[str, str], t
 
         db_path = DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
         with KLineStore(db_path, read_only=True) as store:
-            rows = store.execute(
-                f"""
-                SELECT code, kl_type, close, rn FROM (
-                    SELECT code, kl_type, close,
-                           ROW_NUMBER() OVER (PARTITION BY code, kl_type ORDER BY time_key DESC) AS rn
-                    FROM kline
-                    WHERE code IN ({code_ph}) AND kl_type IN ({kl_ph}) AND autype = 'QFQ'
-                ) t WHERE rn <= 2
-                """,
-                codes + kl_names,
-            )
+            for autype_db in sorted({a for _, _, _, a in pairs}):
+                group = [(c, k) for c, _, k, a in pairs if a == autype_db]
+                codes = sorted({c for c, _ in group})
+                kl_names = sorted({k for _, k in group})
+                code_ph = ", ".join(["?"] * len(codes))
+                kl_ph = ", ".join(["?"] * len(kl_names))
+                rows = store.execute(
+                    f"""
+                    SELECT code, kl_type, close, rn FROM (
+                        SELECT code, kl_type, close,
+                               ROW_NUMBER() OVER (PARTITION BY code, kl_type ORDER BY time_key DESC) AS rn
+                        FROM kline
+                        WHERE code IN ({code_ph}) AND kl_type IN ({kl_ph}) AND autype = ?
+                    ) t WHERE rn <= 2
+                    """,
+                    codes + kl_names + [autype_db],
+                )
+                for code_val, kl_name, close, rn in rows:
+                    closes.setdefault((code_val, kl_name), {})[int(rn)] = float(close)
     except Exception as e:  # 锁冲突/文件缺失等：降级为 0，不阻塞列表
         log.warning("DuckDB 现价批量查询失败，降级为 0: %s", e)
         return {}
 
-    closes: dict[tuple[str, str], dict[int, float]] = {}
-    for code_val, kl_name, close, rn in rows:
-        closes.setdefault((code_val, kl_name), {})[int(rn)] = float(close)
-
     result: dict[tuple[str, str], tuple[float, float]] = {}
-    for code, period, kl_name in pairs:
+    for code, period, kl_name, _autype_db in pairs:
         two = closes.get((code, kl_name), {})
         cur_close = two.get(1)
         if cur_close is None:
@@ -767,10 +772,10 @@ def get_price_at(code: str, kl_type: str, time_key: str) -> Optional[dict]:
             rows = store.execute(
                 """
                 SELECT time_key, close FROM kline
-                WHERE code = ? AND kl_type = ? AND autype = 'QFQ' AND time_key <= ?
+                WHERE code = ? AND kl_type = ? AND autype = ? AND time_key <= ?
                 ORDER BY time_key DESC LIMIT 1
                 """,
-                [code, kl_name.name, time_key],
+                [code, kl_name.name, autype_for(kl_name).name, time_key],
             )
     except Exception as e:  # 锁冲突/文件缺失：与 fetch_current_prices 同口径降级
         log.warning("price-at 查询失败: %s %s %s: %s", code, kl_type, time_key, e)

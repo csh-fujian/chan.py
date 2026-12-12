@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from ChanAnalyse.Chan import CChan
 from ChanAnalyse.ChanConfig import CChanConfig
-from ChanAnalyse.Common.CEnum import AUTYPE, DATA_SRC, KL_TYPE
+from ChanAnalyse.Common.CEnum import DATA_SRC, KL_TYPE, autype_for
 
 from .cache import get_chan_cache
 from .config_fingerprint import config_fingerprint
@@ -160,7 +160,7 @@ def _compute_chan(symbol: str, kl_type: KL_TYPE, data_src: str) -> CChan:
         data_src=data_src,
         lv_list=[kl_type],
         config=_make_chan_config(),
-        autype=AUTYPE.QFQ,
+        autype=autype_for(kl_type),
     )
     return chan
 
@@ -188,7 +188,7 @@ def _query_kline_meta(symbol: str, kl_type: KL_TYPE) -> tuple[int, Optional[str]
         rows = store.execute(
             "SELECT count(*), max(time_key) FROM kline "
             "WHERE code=? AND kl_type=? AND autype=?",
-            [symbol, kl_type.name, AUTYPE.QFQ.name],
+            [symbol, kl_type.name, autype_for(kl_type).name],
         )
     row = rows[0] if rows else None
     if not row:
