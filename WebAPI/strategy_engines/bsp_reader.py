@@ -113,10 +113,12 @@ def _ensure_kl_data(code: str, period: str) -> bool:
     from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
 
     db = DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
-    from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE
+    from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
 
     kl_type = KL_TYPE[kl_type_db]
-    autype = AUTYPE["QFQ"]
+    # 口径按级别决定（30m → NONE、D → QFQ）：写死 QFQ 会读不到迁移后的分钟数据，
+    # 灌数也必须用同一口径（BaoStock adjustflag=3）。
+    autype = autype_for(kl_type)
     with KLineStore(db) as store:
         wm = store.max_time_key(code, kl_type.name, autype.name)
         if wm is not None:
@@ -179,9 +181,12 @@ def get_bsp_buy_points(
             log.warning("[engine补算] %s %s 灌数后仍无 K 线（数据源无此股/周期）", code, period)
             return None
 
-        from .incremental_engine import recompute_stock
+        # 引擎在 strategy_engines 包内，补算引擎在 WebAPI 顶层（..）——
+        # 原先写成 `.incremental_engine` 实际解析到不存在的子模块，补算链路从未成功。
+        from ..incremental_engine import recompute_stock
 
-        summary = recompute_stock(code, period, "QFQ")
+        # autype 不显式传：recompute_stock 按周期解析（30m → NONE、D → QFQ）。
+        summary = recompute_stock(code, period)
         if summary is None:
             log.warning("[engine补算] %s %s 缠论补算无结果（ST 跳过或无数据）", code, period)
             return None

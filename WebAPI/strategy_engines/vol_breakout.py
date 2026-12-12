@@ -36,6 +36,7 @@ bsp_reader 间接链路——只读 PG bsp_index + 按需调 incremental_engine 
 import logging
 from typing import Optional
 
+from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
 from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
 
 from ..config import DUCKDB_PATH
@@ -67,16 +68,17 @@ def _load_30m_kl(code: str) -> list[tuple]:
     B2 判定用（量能趋势门/逐日门在日线层）。失败返回空表 = B2 不可判
     （D5 暂态降级：不淘汰信号）。
     """
+    # 30m 是分钟级：复权口径必须经 autype_for（NONE），写死 QFQ 会读不到迁移后的数据。
     try:
         with KLineStore(_duckdb_path(), read_only=True) as store:
             rows = store.execute(
                 """
                 SELECT time_key, open, close, volume
                 FROM kline
-                WHERE code = ? AND kl_type = 'K_30M' AND autype = 'QFQ'
+                WHERE code = ? AND kl_type = 'K_30M' AND autype = ?
                 ORDER BY time_key
                 """,
-                [code],
+                [code, autype_for(KL_TYPE.K_30M).name],
             )
     except Exception as e:
         log.warning("读取 30m K 线失败 %s: %s", code, e)

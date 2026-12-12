@@ -17,6 +17,8 @@ import logging
 from datetime import date, datetime
 from typing import Any, Optional
 
+from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
+
 from ..push_store import collect_signal_keys, diff_signals
 from .common import (
     DISCLAIMER,
@@ -65,8 +67,8 @@ def _kline_last_timestamp(symbol: str, kl_type: str = "K_DAY") -> Optional[int]:
         try:
             row = conn.execute(
                 """SELECT MAX(time_key) FROM kline
-                   WHERE code = ? AND kl_type = ? AND autype = 'QFQ'""",
-                [symbol, kl_type],
+                   WHERE code = ? AND kl_type = ? AND autype = ?""",
+                [symbol, kl_type, autype_for(KL_TYPE[kl_type]).name],
             ).fetchone()
         finally:
             conn.close()
