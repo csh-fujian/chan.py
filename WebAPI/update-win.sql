@@ -837,3 +837,40 @@ CREATE TABLE IF NOT EXISTS trade_calendar_fetch (
     fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (exchange, year)
 );
+
+-- 2026-12-12 Phase 3 Task 3.1：预测台账（prediction_event / prediction_sync_state）。
+-- 实际建表由 WebAPI/predictions/prediction_store._ensure_tables() 惰性完成，
+-- 此处为变更记录（幂等）。dedup_key = kind:target_type:target_key:trade_date；
+-- 同键再次出现只更新 verdict/score/qual/axes_json/evidence_json 并推进
+-- last_seen_at，完全未变的行跳过。backfilled=true 为首次回填，不触发通知。
+CREATE TABLE IF NOT EXISTS prediction_event (
+    id            SERIAL PRIMARY KEY,
+    kind          VARCHAR NOT NULL,
+    market        VARCHAR NOT NULL DEFAULT 'cn',
+    target_type   VARCHAR NOT NULL,
+    target_key    VARCHAR NOT NULL,
+    trade_date    VARCHAR NOT NULL,
+    verdict       VARCHAR NOT NULL,
+    score         SMALLINT,
+    qual          VARCHAR(16),
+    axes_json     JSONB NOT NULL DEFAULT '{}',
+    evidence_json JSONB NOT NULL DEFAULT '{}',
+    dedup_key     VARCHAR NOT NULL UNIQUE,
+    status        VARCHAR NOT NULL DEFAULT 'active',
+    backfilled    BOOLEAN NOT NULL DEFAULT FALSE,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    closed_at     TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_prediction_event_kind_status
+    ON prediction_event (kind, status, trade_date DESC);
+CREATE INDEX IF NOT EXISTS idx_prediction_event_target
+    ON prediction_event (target_type, target_key, trade_date DESC);
+
+-- 每类预测的回填水位：存在行 = 该类已完成首次回填。上游读取失败时不得
+-- 写本表（否则历史判定会被当成新预测推送）。
+CREATE TABLE IF NOT EXISTS prediction_sync_state (
+    kind          VARCHAR PRIMARY KEY,
+    backfilled_at TIMESTAMPTZ NOT NULL
+);
