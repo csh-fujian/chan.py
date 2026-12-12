@@ -128,16 +128,72 @@ def test_get_kl_data_maps_fields_to_ckline_unit(api_calls):
 
 def test_ohlc_repaired_before_ckline_unit(api_calls):
     _, response = api_calls
-    # high 低于 close、low 高于 open：构造 CKLine_Unit 前必须先修正，否则抛 KL_DATA_INVALID
+    # 四价都为正、仅 high < close：构造 CKLine_Unit 前先修正，否则抛 KL_DATA_INVALID
     response["rows"] = [{
-        "t": "2026-12-11", "o": 10.2, "h": 10.1, "l": 10.6, "c": 10.5,
+        "t": "2026-12-11", "o": 10.2, "h": 10.1, "l": 10.0, "c": 10.5,
         "v": 1000, "a": 10000.0, "pc": 10.0, "sf": 0,
     }]
 
     [klu] = consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY))
 
-    assert klu.high == 10.6
-    assert klu.low == 10.1
+    assert klu.high == 10.5
+    assert klu.low == 10.0
+
+
+def test_row_with_missing_price_is_skipped(api_calls, caplog):
+    _, response = api_calls
+    response["rows"] = [
+        {"t": "2026-12-11", "o": 10.0, "l": 9.9, "c": 10.0},  # 缺 high
+        _minute_row("2026-12-12 10:00:00", 10.0, 10.2, 9.9, 10.1),
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="mairui"):
+        klus = consume(CMairui("sz.000001", k_type=KL_TYPE.K_5M))
+
+    assert [str(k.time) for k in klus] == ["2026/12/12 10:00"]
+    assert any("跳过" in record.getMessage() and "sz.000001" in record.getMessage()
+               for record in caplog.records)
+
+
+def test_non_positive_price_is_skipped(api_calls):
+    _, response = api_calls
+    response["rows"] = [
+        {"t": "2026-12-11", "o": 0, "h": 10.2, "l": 9.9, "c": 10.1},
+        {"t": "2026-12-12", "o": 10.0, "h": 10.2, "l": 9.9, "c": 10.1},
+    ]
+
+    klus = consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY))
+
+    assert [str(k.time) for k in klus] == ["2026/12/12"]
+
+
+def test_daily_time_auto_true_even_with_midnight(api_calls):
+    _, response = api_calls
+    response["rows"] = [
+        {"t": "2026-12-11 00:00:00", "o": 10.0, "h": 10.2, "l": 9.9, "c": 10.1},
+    ]
+
+    [daily] = consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY))
+    assert daily.time.auto is True
+
+    response["rows"] = [_minute_row("2026-12-11 09:35:00", 10.0, 10.2, 9.9, 10.1)]
+    [minute] = consume(CMairui("sz.000001", k_type=KL_TYPE.K_5M))
+    assert minute.time.auto is False
+
+
+def test_missing_time_raises_contextual_error(api_calls):
+    _, response = api_calls
+    response["rows"] = [{"o": 10.0, "h": 10.2, "l": 9.9, "c": 10.1}]
+
+    with pytest.raises(ValueError, match="sz.000001") as exc:
+        consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY))
+    assert "t" in str(exc.value)
+
+
+def test_unknown_autype_raises(api_calls):
+    _, _ = api_calls
+    with pytest.raises(ValueError, match="复权"):
+        consume(CMairui("sz.000001", k_type=KL_TYPE.K_DAY, autype="bad"))
 
 
 # ------------------------------------------------------------ 不联网 / 空

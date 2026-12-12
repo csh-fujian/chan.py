@@ -25,7 +25,7 @@ import datetime
 import logging
 import os
 
-from ChanAnalyse.Common.CEnum import AUTYPE, DATA_FIELD, KL_TYPE, autype_for
+from ChanAnalyse.Common.CEnum import AUTYPE, DATA_FIELD, KL_TYPE
 from ChanAnalyse.Common.CTime import CTime
 from ChanAnalyse.KLine.KLine_Unit import CKLine_Unit
 
@@ -86,17 +86,30 @@ def from_mairui_code(mcode: str) -> str:
 
 
 def _num(value) -> float:
-    """麦蕊数值字段转 float；缺失/空串按 0.0 处理。"""
+    """非价格数值字段转 float；缺失/空串按 0.0 处理。"""
     if value is None or value == "":
         return 0.0
     return float(value)
 
 
-def _parse_time(raw) -> CTime:
+def _price(row: dict, key: str) -> float | None:
+    """读取价格字段；缺失、不可解析或非正数时返回 ``None``（绝不伪造）。"""
+    value = row.get(key)
+    if value is None or value == "":
+        return None
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
+
+
+def _parse_time(raw, *, auto: bool) -> CTime:
     """解析麦蕊 ``t`` 字段：``YYYY-MM-DD`` 或 ``YYYY-MM-DD HH:MM:SS``。
 
-    纯日期按 ``auto=True``（日线语义）构造；带时刻的按 ``auto=False``，
-    与 ``MinuteAPI`` 一致，避免 00:00 的分钟 bar 被改写成 23:59。
+    ``auto`` 由 K 线级别决定（日线及以上 ``True``，分钟级 ``False``），
+    与字符串是否带时刻无关——避免日线返回 ``00:00:00`` 时被当成当天零点，
+    破坏父子级别的时间包含关系。
     """
     if isinstance(raw, CTime):
         return raw
@@ -108,7 +121,7 @@ def _parse_time(raw) -> CTime:
     year, month, day = int(date_digits[:4]), int(date_digits[4:6]), int(date_digits[6:])
 
     if not time_part:
-        return CTime(year, month, day, 0, 0)
+        return CTime(year, month, day, 0, 0, auto=auto)
 
     time_digits = "".join(ch for ch in time_part if ch.isdigit())
     if len(time_digits) == 4:
@@ -116,7 +129,7 @@ def _parse_time(raw) -> CTime:
     if len(time_digits) != 6:
         raise ValueError(f"无法识别的麦蕊时间：{raw!r}")
     hour, minute, second = int(time_digits[:2]), int(time_digits[2:4]), int(time_digits[4:])
-    return CTime(year, month, day, hour, minute, second, auto=False)
+    return CTime(year, month, day, hour, minute, second, auto=auto)
 
 
 def _format_bound(value) -> str | None:
@@ -157,19 +170,41 @@ def _repair_ohlc(item: dict) -> None:
 
 def _dividend_for(k_type: KL_TYPE, autype: AUTYPE) -> str:
     """级别 + 复权类型 → 麦蕊除权方式；分钟级强制 ``n``。"""
-    # autype_for 的分钟级判定：分钟只有不复权，日线及以上尊重传入的 autype。
-    effective = AUTYPE.NONE if autype_for(k_type) is AUTYPE.NONE else autype
-    return _DIVIDEND_MAP.get(effective, "n")
+    if k_type.value < KL_TYPE.K_DAY.value:
+        return "n"  # 麦蕊分钟级只有不复权数据，忽略传入的 autype
+    if autype not in _DIVIDEND_MAP:
+        raise ValueError(f"不支持的复权类型：{autype!r}")
+    return _DIVIDEND_MAP[autype]
 
 
-def _create_item_dict(row: dict) -> dict:
-    """麦蕊一行 K 线 → ``CKLine_Unit`` 构造字典（pc/sf 不映射）。"""
+def _create_item_dict(row: dict, code: str, *, auto: bool) -> dict | None:
+    """麦蕊一行 K 线 → ``CKLine_Unit`` 构造字典（pc/sf 不映射）。
+
+    价格字段缺失或非正数时返回 ``None``（该行由调用方跳过并记 warning）；
+    四价齐全且为正、仅 high/low 关系不对时，才进入 ``_repair_ohlc``。
+    """
+    if "t" not in row:
+        raise ValueError(f"麦蕊 K 线缺少时间字段 t：code={code} row={row!r}")
+    try:
+        time = _parse_time(row["t"], auto=auto)
+    except ValueError as exc:
+        raise ValueError(f"麦蕊 K 线时间无法解析：code={code} row={row!r} ({exc})") from None
+
+    prices = {}
+    for key in ("o", "h", "l", "c"):
+        price = _price(row, key)
+        if price is None:
+            log.warning("麦蕊 K 线价格缺失或非正，跳过：code=%s time=%s row=%s",
+                        code, row.get("t"), row)
+            return None
+        prices[key] = price
+
     item = {
-        DATA_FIELD.FIELD_TIME: _parse_time(row["t"]),
-        DATA_FIELD.FIELD_OPEN: _num(row.get("o")),
-        DATA_FIELD.FIELD_HIGH: _num(row.get("h")),
-        DATA_FIELD.FIELD_LOW: _num(row.get("l")),
-        DATA_FIELD.FIELD_CLOSE: _num(row.get("c")),
+        DATA_FIELD.FIELD_TIME: time,
+        DATA_FIELD.FIELD_OPEN: prices["o"],
+        DATA_FIELD.FIELD_HIGH: prices["h"],
+        DATA_FIELD.FIELD_LOW: prices["l"],
+        DATA_FIELD.FIELD_CLOSE: prices["c"],
     }
     if "v" in row:
         item[DATA_FIELD.FIELD_VOLUME] = _num(row["v"])
@@ -228,7 +263,12 @@ class CMairui(CCommonStockApi):
             log.warning("麦蕊返回不是数组，失败开放：type=%s", type(rows).__name__)
             return
 
-        items = [_create_item_dict(row) for row in rows]
+        auto = self.k_type.value >= KL_TYPE.K_DAY.value
+        items = []
+        for row in rows:
+            item = _create_item_dict(row, self.code, auto=auto)
+            if item is not None:
+                items.append(item)
         # 麦蕊文档称按交易时间升序返回，但 CChan 有单调性硬校验，这里仍显式排序。
         items.sort(key=lambda item: (
             item[DATA_FIELD.FIELD_TIME].year,
