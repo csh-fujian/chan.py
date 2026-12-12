@@ -389,6 +389,23 @@ def recompute_stock(
     if not PG_DSN:
         raise RuntimeError("PG_DSN 未配置，补算引擎需要 PostgreSQL")
 
+    autype_db = AUTYPE[autype].name
+
+    # 整分支 review C-1：分钟级只允许不复权（麦蕊分钟线只有 ``n``）。若 DuckDB
+    # 的分钟线仍是迁移前的 ``QFQ``，键会被原样送到这里；不拦就会把
+    # bsp_index/chan_structure/chan_snapshot/recompute_cursor/pattern_signal
+    # 的分钟级 QFQ 行重新写回 PG，静默撤销 T12 的清理。这里让「迁移前误跑」
+    # 变成可见告警而不是静默写回（上层的 list_stale_keys 也会先过滤掉这些键）。
+    if kl_type.value < KL_TYPE.K_DAY.value and autype_db != AUTYPE.NONE.name:
+        log.error(
+            "拒绝分钟级非不复权补算：%s %s autype=%s（分钟级只允许 NONE；"
+            "若分钟线仍为旧口径，请先运行 Script/migrate_minute_autype.py）",
+            code,
+            canonical,
+            autype_db,
+        )
+        return None
+
     # exclude-st-stocks D6：入口处判定 ST（最低层兜底，单只 catch-up 与 CLI 也经此）。
     # 名称来源不可用抛 StockNameSourceUnavailable（失败关闭，不写入任何结果）。
     from . import stock_store
@@ -396,8 +413,6 @@ def recompute_stock(
     if stock_store.is_st_name(stock_store.get_stock_name(code)):
         log.info("skip %s %s: ST 股票已排除", code, period)
         return None
-
-    autype_db = AUTYPE[autype].name
 
     src = source_watermark(code, kl_type_db, autype_db)
     if src is None:
@@ -509,6 +524,14 @@ def _load_cursor_map() -> dict[tuple[str, str, str], str]:
     return {(c, k, a): t for c, k, a, t in rows}
 
 
+def _is_minute_kl_name(kl_type_db: str) -> bool:
+    """DuckDB 级别名是否分钟级（含秒级）；未知名字按非分钟级处理。"""
+    try:
+        return KL_TYPE[kl_type_db].value < KL_TYPE.K_DAY.value
+    except KeyError:
+        return False
+
+
 def _exclude_st_keys(
     keys: list[tuple[str, str, str]],
 ) -> list[tuple[str, str, str]]:
@@ -562,13 +585,30 @@ def list_stale_keys(
 
     cursors = _load_cursor_map()
     stale: list[tuple[str, str, str]] = []
+    rejected: list[tuple[str, str, str]] = []
     for code, kl_type_db, autype_db, src in rows:
         if day and not str(src).startswith(day):
             continue
         cur = cursors.get((code, kl_type_db, autype_db))
         if not force and cur is not None and str(src) <= str(cur):
             continue  # src <= cur：数据无变化，跳过（重复触发幂等）
-        stale.append((code, period_of_db_name(kl_type_db) or kl_type_db, autype_db))
+        entry = (code, period_of_db_name(kl_type_db) or kl_type_db, autype_db)
+        # C-1：分钟级只允许不复权。DuckDB 分钟线若仍是迁移前的 QFQ，这些键
+        # 一旦进入 catch_up 就会把分钟级 QFQ 结论写回 PG（撤销 T12）。这里
+        # 先剔除并给出显式 error，让「迁移前误跑」可见而不是静默写回。
+        if _is_minute_kl_name(kl_type_db) and autype_db != AUTYPE.NONE.name:
+            rejected.append(entry)
+            continue
+        stale.append(entry)
+
+    if rejected:
+        log.error(
+            "跳过 %d 个分钟级非不复权键（分钟级只允许 %s；若 DuckDB 分钟线仍为旧口径，"
+            "请先运行 Script/migrate_minute_autype.py）：示例 %s",
+            len(rejected),
+            AUTYPE.NONE.name,
+            rejected[:5],
+        )
 
     # exclude-st-stocks D6：limit 截断之前过滤 ST（保证 limit 语义是「有效键数」；
     # PG 不可用抛 StockNameSourceUnavailable，catch_up 据此失败关闭不写入任何结果）。
