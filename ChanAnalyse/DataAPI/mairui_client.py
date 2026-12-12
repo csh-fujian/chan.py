@@ -24,6 +24,11 @@ import requests
 
 log = logging.getLogger("mairui")
 
+# licence 拼在 URL path 上，urllib3 的 DEBUG 日志会打印完整 URL。
+# 本模块自身只记录脱敏 path，依赖库的 DEBUG 必须单独压制到 INFO。
+for _urllib3_logger in ("urllib3", "urllib3.connectionpool", "urllib3.util.retry"):
+    logging.getLogger(_urllib3_logger).setLevel(logging.INFO)
+
 #: 永久错误：重试也不会成功（超限/证书无效/未开通/未加购）。
 _NON_RETRYABLE_CODES = frozenset({101, 102, 107, 108, 403})
 #: 临时错误：值得退避后重试。
@@ -33,7 +38,16 @@ _KNOWN_CODES = _NON_RETRYABLE_CODES | _RETRYABLE_CODES
 _MAX_RETRIES = 3
 _BACKOFF_SECONDS = (5.0, 10.0, 20.0)
 _MAX_BACKOFF_SECONDS = 60.0
-_TIMEOUT_SECONDS = 15.0
+_TIMEOUT_SECONDS = 5.0
+
+#: 配置类异常（base_url 拼错等）重试也不会成功，必须立即失败。
+_PERMANENT_REQUEST_ERRORS = (
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.InvalidURL,
+    requests.exceptions.URLRequired,
+    requests.exceptions.InvalidHeader,
+)
 
 #: 麦蕊错误响应形如 ``"108:未开通或已过期的量化Pro增强包"``。
 _ERROR_CODE_RE = re.compile(r"^\s*(\d{3})(?=\D|$)")
@@ -160,17 +174,22 @@ class MairuiClient:
                     allow_redirects=False,
                 )
             except requests.RequestException as exc:
-                last_error = MairuiError(
+                retryable = not isinstance(exc, _PERMANENT_REQUEST_ERRORS)
+                error = MairuiError(
                     f"麦蕊请求网络异常：path={safe_path} ({type(exc).__name__})",
                     code=None,
-                    retryable=True,
+                    retryable=retryable,
                 )
+                last_error = error
                 log.warning(
-                    "麦蕊请求网络异常：path=%s type=%s",
+                    "麦蕊请求网络异常：path=%s type=%s retryable=%s",
                     safe_path,
                     type(exc).__name__,
+                    retryable,
                 )
-                continue
+                if retryable:
+                    continue
+                raise error from exc
 
             try:
                 return self._parse_response(response, safe_path)
@@ -218,12 +237,17 @@ class MairuiClient:
         if code is not None:
             raise self._error(safe_path, code)
 
+        # 429/503 的可重试性优先于「JSON error 字典」兜底：
+        # 即使响应体是 {"error": "Service Unavailable"} 也必须可重试。
+        if status in _RETRYABLE_CODES:
+            raise self._error(safe_path, status)
+
+        # 403 等已知的永久状态码。
+        if status in _NON_RETRYABLE_CODES:
+            raise self._error(safe_path, status)
+
         if isinstance(data, dict) and _is_error_dict(data):
             raise self._error(safe_path, None)
-
-        # 转发的 429/503、以及 403 等已知状态码。
-        if status in _KNOWN_CODES:
-            raise self._error(safe_path, status)
 
         if status >= 400 or status < 200:
             raise self._error(safe_path, None)

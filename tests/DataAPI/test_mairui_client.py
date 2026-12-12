@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 
 import pytest
+import requests
 
 from ChanAnalyse.DataAPI import mairui_client
 from ChanAnalyse.DataAPI.mairui_client import MairuiClient, MairuiError
@@ -224,3 +225,45 @@ def test_never_logs_licence(monkeypatch, caplog):
     # 日志确实记录了 path 与错误码
     assert "102" in caplog.text
     assert "/hsstock/history" in caplog.text
+
+
+def test_429_with_json_error_body_stays_retryable(monkeypatch):
+    """HTTP 429 + {"error": "Service Unavailable"} 必须仍可重试。"""
+    sleeps = patch_sleep(monkeypatch)
+    client, session = make_client(
+        monkeypatch,
+        [FakeResponse(429, json_data={"error": "Service Unavailable"})] * 4,
+    )
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.code == 429
+    assert exc.value.retryable is True
+    assert session.calls == 4
+    assert sleeps == [5.0, 10.0, 20.0]
+
+
+def test_permanent_url_error_is_not_retried(monkeypatch):
+    sleeps = patch_sleep(monkeypatch)
+    client = MairuiClient(LICENCE, min_interval=0.0)
+    calls = []
+
+    def boom(url, **kwargs):
+        calls.append(url)
+        raise requests.exceptions.MissingSchema("Invalid URL 'x': No scheme supplied")
+
+    monkeypatch.setattr(client._session, "get", boom)
+
+    with pytest.raises(MairuiError) as exc:
+        client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE)
+
+    assert exc.value.retryable is False
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_dependency_debug_loggers_suppressed():
+    """urllib3 的 DEBUG 会打印含 licence 的完整 URL，必须在模块导入时压到 INFO。"""
+    for name in ("urllib3", "urllib3.connectionpool", "urllib3.util.retry"):
+        assert logging.getLogger(name).level == logging.INFO
