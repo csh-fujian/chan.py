@@ -164,6 +164,7 @@ def _compute(
     }
 
     output: list[dict] = []
+    skipped = 0
     for key in sorted(set(today_agg) & set(prev_agg)):
         sector_type, code = key
         today = _summary(today_agg[key])
@@ -238,6 +239,7 @@ def _compute(
             hits = ["today_consistent", "yesterday_consistent", "limit_count_stable"]
             basis = "两日均封成比高、炸板率低、涨停家数稳定"
         else:
+            skipped += 1
             log.info(
                 "分歧判定：%s/%s 无明确规则可套（今日一致=%s 昨日分歧=%s），不写状态行",
                 sector_type,
@@ -247,10 +249,10 @@ def _compute(
             )
             continue
 
-        if verdict == VERDICT_CONSISTENT:
-            score = 100 if limit_stable else 80
-        else:
-            score = 100
+        # m3：状态判定不输出强度分值。四种状态都由规则命中定义，
+        # 「命中占比」恒为 100%，继续给 score 只会让「一致」与「进入分歧」
+        # 都显示「很强」；原始量级保留在 axes_json.today/yesterday/signals。
+        score = None
 
         handoff = None
         if verdict == VERDICT_TO_EBB:
@@ -299,6 +301,8 @@ def _compute(
                 "evidence_json": evidence_json,
             }
         )
+    if skipped:
+        log.info("分歧判定：%d 个板块无明确规则可套，未写状态行", skipped)
     return output
 
 
@@ -332,7 +336,7 @@ def compute_divergence(
 def _previous_trading_day(day: str) -> str | None:
     """从 ``sector_daily`` 已有日期里找 ``day`` 之前最近的一天。"""
     try:
-        start = (date.fromisoformat(day) - timedelta(days=10)).isoformat()
+        start = (date.fromisoformat(day) - timedelta(days=30)).isoformat()
     except ValueError:
         return None
     rows = kl_reader.sector_daily_range(start, day)

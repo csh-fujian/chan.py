@@ -187,3 +187,47 @@ def test_insufficient_history_yields_none():
     )
 
     assert out == []
+
+
+def test_previous_trading_day_survives_long_holiday(monkeypatch):
+    """m8：长假后前一交易日可能超出 10 个自然日，回看窗口已放宽到 30 日。"""
+    seen: dict = {}
+
+    def fake_range(start, end):
+        seen["start"] = start
+        return [{"trade_date": "2026-01-08"}, {"trade_date": "2026-01-20"}]
+
+    monkeypatch.setattr(dv.kl_reader, "sector_daily_range", fake_range)
+
+    assert dv._previous_trading_day("2026-01-20") == "2026-01-08"
+    assert seen["start"] == "2025-12-21"
+
+
+def test_score_is_none_for_divergence_states():
+    """m3：状态判定不输出强度分值，避免「一致」与「进入分歧」都显示很强。"""
+    consistent = _compute(_consistent_day(TODAY), _consistent_day(YDAY))[0]
+    entering = _compute(
+        [
+            _pool(TODAY, "sh.600000", seal=40.0, zbc=2),
+            _pool(TODAY, "sh.600002", pool="broken", zbc=2),
+        ],
+        _consistent_day(YDAY),
+    )[0]
+
+    assert consistent["score"] is None
+    assert consistent["qual"] is None
+    assert entering["score"] is None
+
+
+def test_unmatched_sector_is_logged(caplog):
+    """m7：无明确规则可套时仍不写行，但日志要能查到丢弃数量。"""
+    yday = _consistent_day(YDAY)
+    today = [
+        _pool(TODAY, f"sh.60000{i}", seal=60.0) for i in range(4)
+    ]
+
+    with caplog.at_level("INFO", logger="predictions.divergence"):
+        out = _compute(today, yday)
+
+    assert out == []
+    assert any("无明确规则" in record.message for record in caplog.records)
