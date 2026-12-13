@@ -345,6 +345,8 @@ def test_post_chain_continues_after_one_failure(monkeypatch):
         "sector_snapshot",
         "money_flow_snapshot",
         "factor_snapshot",
+        "institution_snapshot",
+        "institution_judge",
         "market_review",
     ]
     assert len(notes) == 1
@@ -378,6 +380,8 @@ def test_post_chain_notifies_each_failure(monkeypatch):
         "sector_snapshot",
         "money_flow_snapshot",
         "factor_snapshot",
+        "institution_snapshot",
+        "institution_judge",
         "market_review",
     ]
     assert [m.context["kind"] for m in notes] == calls
