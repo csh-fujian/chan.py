@@ -422,6 +422,15 @@ def factor_snapshot(
     return out
 
 
+def institution_seats(start: str, end: str) -> list[dict]:
+    """龙虎榜机构席位明细序列（含首尾），按 ``trade_date`` 升序。
+
+    Phase 6 Task 6.2 的机构行为代理用；单位万元，主键含 ``seat_type``。
+    表缺失/库不可用时返回空（失败开放）。
+    """
+    return _query_series("institution_seat_daily", "trade_date", start, end)
+
+
 # ---------------------------------------------------------------- 内部
 def _rows_of(df) -> list[dict]:
     """DataFrame → ``list[dict]``，NaN 归一为 None（不让 NaN 漏给序列化层）。"""

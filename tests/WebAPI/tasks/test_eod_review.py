@@ -17,6 +17,8 @@ _EXPECTED_KINDS = [
     "money_flow_snapshot",
     "sector_flow_judge",
     "factor_snapshot",
+    "institution_snapshot",
+    "institution_judge",
     "market_review",
 ]
 
@@ -35,13 +37,14 @@ def test_snapshot_steps_precede_market_review():
         "sector_snapshot",
         "money_flow_snapshot",
         "factor_snapshot",
+        "institution_snapshot",
     ]
     for kind in snapshot_kinds:
         assert kinds.index(kind) < review_at
 
 
 def _fake_record(kinds: list, **hooks):
-    """记录步骤名；快照步骤不真跑子进程（返回空 dict）。"""
+    """记录步骤名；快照与判定步骤不真跑（返回空 dict）。"""
 
     def fake_record(kind, fn, params=None):
         kinds.append(kind)

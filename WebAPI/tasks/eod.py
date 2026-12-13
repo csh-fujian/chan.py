@@ -30,6 +30,7 @@ from pathlib import Path
 
 from ..alerts import alert_engine
 from ..notify import notifier
+from ..predictions import institution as institution_proxy
 from ..predictions import outcome as prediction_outcome
 from ..predictions import sector_flow, sentiment
 from ..review import service as review_service
@@ -95,6 +96,13 @@ POST_STEPS = (
     # 个股资金流），读取失败不写状态行。
     ("sector_flow_judge", lambda today: sector_flow.judge_and_persist(today)),
     ("factor_snapshot", lambda today: _run_snapshot_script("snapshot_factor.py", today)),
+    # 龙虎榜机构席位明细（Phase 6 Task 6.2）：先落库，再按「当日 vs 已累积基线」
+    # 产出客观判定；接口无历史回补通道，基线不足时 verdict=样本不足。
+    (
+        "institution_snapshot",
+        lambda today: _run_snapshot_script("snapshot_institution.py", today),
+    ),
+    ("institution_judge", lambda today: institution_proxy.judge(today)),
     # 大盘复盘（模板 + 可选 LLM 摘要 + 推送）；失败只记日志，不中断链路。
     ("market_review", lambda today: review_service.generate(today)),
 )

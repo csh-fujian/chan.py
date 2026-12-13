@@ -1,0 +1,369 @@
+{
+  "generated_at": "2026-12-13T14:28:47",
+  "probe_date": "2026-12-11",
+  "sample_code": "000001",
+  "window_n": 5,
+  "endpoint_count": 12,
+  "confirmed_path_count": 5,
+  "unconfirmed_path_count": 7,
+  "ok_count": 5,
+  "error_count": 7,
+  "results": [
+    {
+      "group": "每日详情",
+      "name": "每日详情（当日快照，文档路径）",
+      "method": "GET",
+      "path_template": "/hilh/mrxq/{licence}",
+      "path_unconfirmed": false,
+      "params": {},
+      "note": "文档：无参数；每日 20:00；返回 12 类榜单数组（dpl7/z20/...）",
+      "http_status": 200,
+      "result_type": "dict",
+      "keys": [
+        "df15",
+        "dpl7",
+        "h20",
+        "st12",
+        "st15",
+        "std12",
+        "std15",
+        "t",
+        "wxz",
+        "wxztp",
+        "z20",
+        "zf15",
+        "zpl7"
+      ],
+      "count": 76,
+      "list_lengths": {
+        "t": null,
+        "dpl7": 10,
+        "z20": 16,
+        "zpl7": 10,
+        "h20": 14,
+        "st15": 0,
+        "st12": 0,
+        "std15": 4,
+        "std12": 0,
+        "zf15": 9,
+        "df15": 3,
+        "wxz": 10,
+        "wxztp": 0
+      },
+      "sample": [
+        {
+          "dm": "000826",
+          "mc": "*ST启环",
+          "c": 0.65,
+          "val": -9.34,
+          "v": 21974.2537,
+          "e": 14568.9384
+        },
+        {
+          "dm": "002086",
+          "mc": "东方海洋",
+          "c": 5.98,
+          "val": -9.34,
+          "v": 70243.5598,
+          "e": 446753.1042
+        }
+      ],
+      "error_code": null,
+      "error": null,
+      "elapsed_ms": 437.0
+    },
+    {
+      "group": "每日详情",
+      "name": "每日详情（按日期，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/mrxq/2026-12-11/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：按日期形态与日期格式均未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/mrxq/2026-12-11/*** code=None retryable=False"
+      },
+      "elapsed_ms": 47.0
+    },
+    {
+      "group": "每日详情",
+      "name": "每日详情（按代码，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/mrxq/000001/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：按代码形态未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/mrxq/000001/*** code=None retryable=False"
+      },
+      "elapsed_ms": 47.0
+    },
+    {
+      "group": "个股上榜统计",
+      "name": "个股上榜统计（文档路径）",
+      "method": "GET",
+      "path_template": "/hilh/ggsb/5/{licence}",
+      "path_unconfirmed": false,
+      "params": {},
+      "note": "文档：n=5/10/30/60；字段 count/totalb/totals/netp/xb/xs",
+      "http_status": 200,
+      "result_type": "list",
+      "count": 146,
+      "sample": [
+        {
+          "dm": "300324",
+          "mc": "旋极信息",
+          "count": 3,
+          "totalb": 131970.3,
+          "totals": 85087.02,
+          "netp": 46883.28,
+          "xb": 10,
+          "xs": 9,
+          "t": "2026-12-11"
+        },
+        {
+          "dm": "301661",
+          "mc": "猎奇智能",
+          "count": 1,
+          "totalb": 34152.29,
+          "totals": 7637.04,
+          "netp": 26515.25,
+          "xb": 5,
+          "xs": 5,
+          "t": "2026-12-11"
+        }
+      ],
+      "error_code": null,
+      "error": null,
+      "elapsed_ms": 78.0
+    },
+    {
+      "group": "个股上榜统计",
+      "name": "个股上榜统计（按日期，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/ggsb/5/2026-12-11/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：历史回补形态与日期格式未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/ggsb/5/2026-12-11/*** code=None retryable=False"
+      },
+      "elapsed_ms": 31.0
+    },
+    {
+      "group": "营业部上榜统计",
+      "name": "营业部上榜统计（文档路径）",
+      "method": "GET",
+      "path_template": "/hilh/yybsb/5/{licence}",
+      "path_unconfirmed": false,
+      "params": {},
+      "note": "文档：n=5/10/30/60；字段 yybmc/count/totalb/bcount/totals/scount/top3",
+      "http_status": 200,
+      "result_type": "list",
+      "count": 240,
+      "sample": [
+        {
+          "yybmc": "开源证券股份有限公司西安西大街证券营业部",
+          "count": 53,
+          "totalb": 214165.8,
+          "bcount": 34,
+          "totals": 118864.23,
+          "scount": 19,
+          "top3": "利欧股份,中国长城,天娱数科,",
+          "t": "2026-12-11"
+        },
+        {
+          "yybmc": "国泰海通证券股份有限公司南京太平南路证券营业部",
+          "count": 9,
+          "totalb": 11526.47,
+          "bcount": 4,
+          "totals": 18001.83,
+          "scount": 5,
+          "top3": "天圣制药,恒宝股份,中国长城,",
+          "t": "2026-12-11"
+        }
+      ],
+      "error_code": null,
+      "error": null,
+      "elapsed_ms": 94.0
+    },
+    {
+      "group": "营业部上榜统计",
+      "name": "营业部上榜统计（按日期，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/yybsb/5/2026-12-11/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：历史回补形态与日期格式未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/yybsb/5/2026-12-11/*** code=None retryable=False"
+      },
+      "elapsed_ms": 31.0
+    },
+    {
+      "group": "机构席位追踪",
+      "name": "机构席位追踪（文档路径）",
+      "method": "GET",
+      "path_template": "/hilh/jgxw/5/{licence}",
+      "path_unconfirmed": false,
+      "params": {},
+      "note": "文档：n=5/10/30/60；字段 dm/mc/be/bcount/se/scount/ende",
+      "http_status": 200,
+      "result_type": "list",
+      "count": 79,
+      "sample": [
+        {
+          "dm": "600895",
+          "mc": "张江高科",
+          "be": 0.0,
+          "bcount": 0,
+          "se": 27790.2,
+          "scount": 1,
+          "ende": 0.0,
+          "t": "2026-12-11"
+        },
+        {
+          "dm": "603991",
+          "mc": "领先股份",
+          "be": 0.0,
+          "bcount": 0,
+          "se": 26144.03,
+          "scount": 4,
+          "ende": 0.0,
+          "t": "2026-12-11"
+        }
+      ],
+      "error_code": null,
+      "error": null,
+      "elapsed_ms": 63.0
+    },
+    {
+      "group": "机构席位追踪",
+      "name": "机构席位追踪（按日期，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/jgxw/5/2026-12-11/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：历史回补形态与日期格式未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/jgxw/5/2026-12-11/*** code=None retryable=False"
+      },
+      "elapsed_ms": 62.0
+    },
+    {
+      "group": "机构席位成交明细",
+      "name": "机构席位成交明细（文档路径）",
+      "method": "GET",
+      "path_template": "/hilh/xwmx/{licence}",
+      "path_unconfirmed": false,
+      "params": {},
+      "note": "文档：无参数；仅近 5 个交易日、按日期倒序；字段 dm/mc/t/buy/sell/type",
+      "http_status": 200,
+      "result_type": "list",
+      "count": 99,
+      "sample": [
+        {
+          "dm": "688785",
+          "mc": "恒运昌",
+          "t": "2026-12-11",
+          "buy": 20960.94,
+          "sell": 0.0,
+          "type": 0
+        },
+        {
+          "dm": "688651",
+          "mc": "盛邦安全",
+          "t": "2026-12-11",
+          "buy": 7212.6,
+          "sell": 0.0,
+          "type": 0
+        }
+      ],
+      "error_code": null,
+      "error": null,
+      "elapsed_ms": 31.0
+    },
+    {
+      "group": "机构席位成交明细",
+      "name": "机构席位成交明细（按日期，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/xwmx/2026-12-11/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：历史回补形态与日期格式未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/xwmx/2026-12-11/*** code=None retryable=False"
+      },
+      "elapsed_ms": 63.0
+    },
+    {
+      "group": "机构席位成交明细",
+      "name": "机构席位成交明细（按代码，待确认）",
+      "method": "GET",
+      "path_template": "/hilh/xwmx/000001/{licence}",
+      "path_unconfirmed": true,
+      "params": {},
+      "note": "TODO 待实测：按代码过滤形态未在文档中给出",
+      "http_status": 422,
+      "result_type": null,
+      "count": 0,
+      "sample": [],
+      "error_code": null,
+      "error": {
+        "type": "MairuiError",
+        "code": null,
+        "retryable": false,
+        "message": "麦蕊接口错误：path=/hilh/xwmx/000001/*** code=None retryable=False"
+      },
+      "elapsed_ms": 62.0
+    }
+  ]
+}

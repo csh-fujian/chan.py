@@ -121,6 +121,23 @@ _TABLES: dict[str, str] = {
         "collected_at VARCHAR, "
         "PRIMARY KEY (trade_date, code)"
     ),
+    # 龙虎榜机构席位明细（Phase 6 Task 6.2）：来源 ``/hilh/xwmx/``，仅近 6 个交易日。
+    # 主键含 ``seat_type``：同股同日可能有多个 ``type`` 行（实测最多 2 行）。
+    # ``buy_amount`` / ``sell_amount`` 单位为**万元**（接口原始口径），
+    # ``net_amount = buy_amount - sell_amount``。
+    # ⚠️ 不落 ``/hilh/jgxw/``：实测 ``be`` 恒 0、``ende != be - se``、与 xwmx
+    # 对不上账，字段语义不可信（见 ``_raw/实测记录-龙虎榜.md`` §2.4）。
+    "institution_seat_daily": (
+        "trade_date VARCHAR, "
+        "code VARCHAR, "
+        "seat_type INTEGER, "
+        "buy_amount DOUBLE, "
+        "sell_amount DOUBLE, "
+        "net_amount DOUBLE, "
+        "source VARCHAR, "
+        "collected_at VARCHAR, "
+        "PRIMARY KEY (trade_date, code, seat_type)"
+    ),
     # 因子日快照（Task 2.6）：长表，因子清单动态（不硬编码数量）。
     "factor_daily": (
         "trade_date VARCHAR, "
