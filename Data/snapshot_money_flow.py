@@ -109,6 +109,7 @@ from ChanAnalyse.DataAPI.mairui_fields import (  # noqa: E402
     normalize_stock_code,
     now_beijing_iso,
     num_or_none,
+    today_beijing,
     trade_date_of,
 )
 
@@ -619,7 +620,7 @@ def write_rows(db_path: str, rows: list[dict]) -> int:
 
 def _default_trade_date() -> str:
     """最近交易日：优先交易日历，不可用时按工作日回退。"""
-    today = date.today()
+    today = today_beijing()
     try:
         from ChanAnalyse.DataAPI.IngestUtil import get_calendar
 

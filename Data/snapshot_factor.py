@@ -54,6 +54,7 @@ from ChanAnalyse.DataAPI.mairui_fields import (  # noqa: E402
     normalize_stock_code,
     now_beijing_iso,
     num_or_none,
+    today_beijing,
 )
 
 log = logging.getLogger("snapshot_factor")
@@ -449,7 +450,7 @@ def _resolve_dates(date_arg, backfill_days: int, db_path: str) -> list[str]:
         dates = _kline_dates(db_path, count, end=end)
         return dates or [end]
     dates = _kline_dates(db_path, count)
-    return dates or [datetime.now().strftime("%Y-%m-%d")]
+    return dates or [today_beijing().isoformat()]
 
 
 # ---------------------------------------------------------------------------

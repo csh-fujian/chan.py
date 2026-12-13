@@ -22,7 +22,7 @@ Phase 2 的四个采集脚本都要处理三类历史遗留问题，集中在这
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 #: 采集时刻统一用北京时间：``collected_at`` 若各表各取本机时区，跨表对账
 #: 会出现「同一时刻不同字符串」；统一带 ``+08:00`` 偏移，读的人不用猜时区。
@@ -148,3 +148,12 @@ def now_beijing_iso(timespec: str = "seconds") -> str:
     ``datetime.now()``（本机时区）造成跨表 ``collected_at`` 不一致。
     """
     return datetime.now(_BEIJING_TZ).isoformat(timespec=timespec)
+
+
+def today_beijing() -> date:
+    """当前北京时间的日期（「最近交易日」回退用）。
+
+    主机若在非 UTC+8 时区，``date.today()`` 会在跨日窗口里差一天，
+    导致回退出来的交易日与北京时间不一致。
+    """
+    return datetime.now(_BEIJING_TZ).date()

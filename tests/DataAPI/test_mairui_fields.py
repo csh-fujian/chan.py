@@ -11,7 +11,9 @@ import pytest
 from ChanAnalyse.DataAPI.mairui_fields import (
     int_or_none,
     normalize_stock_code,
+    now_beijing_iso,
     num_or_none,
+    today_beijing,
     trade_date_of,
 )
 
@@ -112,3 +114,18 @@ def test_int_or_none(raw, expected):
 @pytest.mark.parametrize("raw", [None, "", "abc"])
 def test_int_or_none_returns_none_when_missing(raw):
     assert int_or_none(raw) is None
+
+
+# ---------------------------------------------------------------- 时钟口径
+def test_now_beijing_iso_carries_beijing_offset():
+    """``collected_at`` 统一带 ``+08:00`` 偏移（各表跨表对账不用猜时区）。"""
+    text = now_beijing_iso()
+
+    assert text.endswith("+08:00")
+    # 秒级 ISO：YYYY-MM-DDTHH:MM:SS+08:00
+    assert len(text) == 25
+
+
+def test_today_beijing_matches_now_beijing_iso_date():
+    """「最近交易日」回退用的日期与北京时间一致（不随主机时区漂移）。"""
+    assert today_beijing().isoformat() == now_beijing_iso()[:10]
