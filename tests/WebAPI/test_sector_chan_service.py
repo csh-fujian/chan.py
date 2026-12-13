@@ -407,6 +407,13 @@ def test_does_not_write_bsp_index(pg_conn, monkeypatch):
 # 内核不可改
 # ----------------------------------------------------------------------
 def test_no_kernel_modification():
+    """开发期护栏：7.6 的实现不应顺手改缠论内核。
+
+    局限（第二轮 review Minor 5）：它只看**工作区**状态，对已提交的内核改动
+    无效，且任何无关的 ``ChanAnalyse/`` 未提交改动都会让它红。作为「开发时
+    不要边做边改内核」的提醒保留；真正的内核回归由 `ChanAnalyse` 自身的测试
+    覆盖。
+    """
     out = subprocess.run(
         ["git", "status", "--porcelain", "--", "ChanAnalyse"],
         cwd=_REPO_ROOT,

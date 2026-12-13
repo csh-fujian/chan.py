@@ -46,7 +46,9 @@ def _get_pg_conn():
 
     try:
         conn = psycopg2.connect(PG_DSN)
-    except psycopg2.OperationalError as e:
+    except psycopg2.Error as e:
+        # 不只 OperationalError：畸形 DSN 抛 ProgrammingError/InterfaceError，
+        # 若不在这里接住，「失败开放」的承诺会被击穿（第二轮 review M4）。
         if not _pg_down:
             log.warning("PG 不可达，板块结构落库降级为无数据库模式: %s", e)
             _pg_down = True

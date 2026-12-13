@@ -34,6 +34,7 @@ from ChanAnalyse.ChanConfig import CChanConfig
 from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE
 from ChanAnalyse.Common.ChanException import CChanException
 from ChanAnalyse.DataAPI.DuckDBAPI import CDuckDB
+from ChanAnalyse.DataAPI.sector_code import split_sector_code
 from ChanAnalyse.DataAPI.KLineStore import ctime_to_str
 
 from .sector_structure_store import upsert_sector_structure
@@ -55,19 +56,12 @@ _RECENT_BSP = 5
 
 
 def _split_sector_code(sector_code) -> tuple[str, str]:
-    """板块码 → (DuckDB kline.code, 裸板块码)。
+    """板块码 → (DuckDB kline.code, 裸板块码)，唯一实现在 ``DataAPI.sector_code``。
 
-    ``BK0995`` → (``bk.BK0995``, ``BK0995``)；已带 ``bk.``/东财 ``90.`` 前缀时
-    只补/换前缀，**不做任何市场归一化**（`markets.normalize_code` 会把板块码
-    改写成 ``US.BK0995``，`meta_sync.normalize_code` 直接返回 None）。
+    这里不再自己拼前缀：曾因本函数不做 ``upper()``，``bk.bk0995`` 与
+    ``sector_daily.sector_code='BK0995'`` 变成两个码空间（第二轮 review M3）。
     """
-    raw = str(sector_code).strip()
-    if raw.lower().startswith(KLINE_CODE_PREFIX):
-        bare = raw[len(KLINE_CODE_PREFIX):]
-        return f"{KLINE_CODE_PREFIX}{bare}", bare
-    if raw.startswith("90."):  # 东财 secid 前缀（90 = 板块/概念）
-        raw = raw[len("90."):]
-    return f"{KLINE_CODE_PREFIX}{raw}", raw
+    return split_sector_code(sector_code)
 
 
 def _resolve_kl_type(kl_type) -> KL_TYPE:
@@ -189,6 +183,10 @@ def compute_sector_structure(
 
     if db_path is not None:
         # 与 CDuckDB.db_path 的类属性约定一致（见 DuckDBAPI 模块 docstring）。
+        # ⚠️ 进程级副作用：CDuckDB.db_path 是**类属性**，这里覆盖后**不恢复**；
+        # 目前唯一调用方是批算脚本（与个股灌数同路径），从 API 进程用别的
+        # db_path 调用会让进程内所有 CChan 改读该库。修复留给 Task 2.8
+        # （reader 层统一时改为实例级路径）。
         CDuckDB.db_path = db_path
 
     try:

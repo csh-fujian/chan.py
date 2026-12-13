@@ -41,6 +41,10 @@ import argparse
 import logging
 from datetime import date, datetime
 
+from ChanAnalyse.DataAPI.sector_code import (
+    normalize_sector_code as _normalize_sector_code,
+    sector_kline_code,
+)
 from WebAPI.data.providers.eastmoney_client import EastmoneyClient, EastmoneyError
 
 log = logging.getLogger("eastmoney_kline")
@@ -74,20 +78,10 @@ _UNSET = object()
 _CLOSE_MINUTES = 15 * 60
 
 
-def normalize_sector_code(sector_code: str) -> str:
-    """把 ``BK0995`` / ``bk.BK0995`` / ``90.BK0995`` 统一成裸码 ``BK0995``。"""
-    s = str(sector_code).strip()
-    lowered = s.lower()
-    if lowered.startswith("bk."):
-        s = s[3:]
-    elif lowered.startswith("90."):
-        s = s[3:]
-    return s.upper()
-
-
-def sector_row_code(sector_code: str) -> str:
-    """板块在 ``kline`` 表的 code：``bk.{BK码}``。"""
-    return SECTOR_CODE_PREFIX + normalize_sector_code(sector_code)
+# 归一逻辑唯一实现在 ``DataAPI.sector_code``（第二轮 review M3：这里与
+# sector_chan_service 曾各写一份，其中一份不 upper）。保留同名导出供既有调用。
+normalize_sector_code = _normalize_sector_code
+sector_row_code = sector_kline_code
 
 
 def normalize_time_key(raw: str) -> str:
