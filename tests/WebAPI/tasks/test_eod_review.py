@@ -17,6 +17,7 @@ _EXPECTED_KINDS = [
     "money_flow_snapshot",
     "sector_flow_judge",
     "mainline_judge",
+    "style_judge",
     "ebb_judge",
     "divergence_judge",
     "prediction_notify",

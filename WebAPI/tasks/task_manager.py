@@ -32,6 +32,8 @@ PER_KIND_CONCURRENCY: dict[str, int] = {
     "sector_snapshot": 1,
     "money_flow_snapshot": 1,
     "factor_snapshot": 1,
+    # Phase 6 Task 6.1：市场风格判定（只读当日底座表 + 情绪判定）。
+    "style_judge": 1,
 }
 
 # 模块级运行时状态：事件循环、队列、调度协程、每类型信号量、在飞任务
