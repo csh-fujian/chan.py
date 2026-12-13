@@ -103,6 +103,12 @@ ATTRIBUTION_SYSTEM_PROMPT = """# Role: 缠论交易归因分析专家
 【归因类别】计算逻辑错误 或 缠论失效（二选一，取主因）
 【失败原因总结】2-4 句话给出失败原因总结（是什么、为什么导致亏损）
 【依据】列出判断依据（结合本次给出的交易数据逐条说明；若怀疑计算逻辑错误，指出可疑计算环节）
+
+## 证据使用纪律（归因专用）
+1. 若提供了「建仓时点证据」，其中的数字与结论只能原样引用，不得外推、换算或编造。
+2. 标注「当时无该数据」的项，必须直接说明当时无该数据，不得用当前行情或其他时点的数据替代。
+3. 历史胜率只是历史统计，不代表本次交易的必然结果，引用时需说明这是历史统计。
+4. 只做定性归因，不给出买卖与仓位建议，不使用承诺收益或不可验证的主体归因措辞。
 """ + _DISCLAIMER_RULE
 
 
@@ -163,11 +169,173 @@ def build_review_prompt(payload: dict) -> tuple[str, str]:
     return REVIEW_SYSTEM_PROMPT, prompt
 
 
-def build_attribution_prompt(monitor: dict, news=None) -> str:
+#: 证据缺失时的统一文案（与 ``attribution_evidence.MISSING_TEXT`` 同文，
+#: 这里独立定义避免 prompt 模块反向依赖证据采集模块）。
+_EVIDENCE_MISSING_TEXT = "当时无该数据"
+
+
+def _fmt_amount(value) -> str:
+    """金额文本：元 → 万元；``None`` 显示「暂无」。"""
+    if value is None:
+        return "暂无"
+    return f"{float(value) / 1e4:,.2f} 万元"
+
+
+def _fmt_ratio(value, signed: bool = False) -> str:
+    """小数比率 → 百分比文本；``None`` 显示「暂无」。"""
+    if value is None:
+        return "暂无"
+    number = float(value) * 100
+    sign = "+" if signed and number > 0 else ""
+    return f"{sign}{number:.2f}%"
+
+
+def _fmt_pct(value, signed: bool = False) -> str:
+    """已是百分数的值 → 文本；``None`` 显示「暂无」。"""
+    if value is None:
+        return "暂无"
+    number = float(value)
+    sign = "+" if signed and number > 0 else ""
+    return f"{sign}{number:.2f}%"
+
+
+def _structure_text(item: dict) -> str:
+    """结构证据：建仓日前最近一条买卖点。"""
+    kl_type = str(item.get("kl_type") or "未知级别")
+    bsp_type = str(item.get("bsp_type") or "未知类型")
+    direction = "买入" if item.get("is_buy") else "卖出"
+    text = f"{kl_type} {bsp_type}（{direction}）"
+    if item.get("bsp_date"):
+        text += f"，买卖点日期 {item['bsp_date']}"
+    if item.get("price") is not None:
+        text += f"，价格 {float(item['price']):.2f}"
+    if item.get("ladder"):
+        text += f"，阶梯 {item['ladder']}"
+    if item.get("entry_point"):
+        text += "，介入点成立"
+    return text
+
+
+def _money_flow_text(item: dict) -> str:
+    """资金流证据：建仓日当天的日截面。"""
+    parts: list[str] = []
+    if item.get("main_net") is not None:
+        parts.append(f"主力净流入 {_fmt_amount(item['main_net'])}")
+    if item.get("main_net_ratio") is not None:
+        parts.append(f"占成交额 {_fmt_ratio(item['main_net_ratio'])}")
+    if item.get("retail_net") is not None:
+        parts.append(f"散户净流入 {_fmt_amount(item['retail_net'])}")
+    if item.get("consecutive_days") is not None:
+        parts.append(f"主力连续净流入 {item['consecutive_days']} 天")
+    return "，".join(parts)
+
+
+def _sector_text(item: dict) -> str:
+    """板块证据：建仓日当天该股所属板块截面。"""
+    lines: list[str] = []
+    for sector in item.get("items") or []:
+        name = str(sector.get("sector_name") or sector.get("sector_code") or "")
+        if not name:
+            continue
+        detail = name
+        if sector.get("change_pct") is not None:
+            detail += f"（涨跌幅 {_fmt_pct(sector['change_pct'], signed=True)}"
+            if sector.get("net_inflow") is not None:
+                detail += f"，净流入 {_fmt_amount(sector['net_inflow'])}"
+            detail += "）"
+        elif sector.get("net_inflow") is not None:
+            detail += f"（净流入 {_fmt_amount(sector['net_inflow'])}）"
+        lines.append(detail)
+    return "；".join(lines)
+
+
+def _sentiment_text(item: dict) -> str:
+    """情绪证据：不晚于建仓日的最近一条情绪判定。"""
+    text = str(item.get("verdict") or "")
+    if not text:
+        return ""
+    detail = text
+    extras: list[str] = []
+    if item.get("score") is not None:
+        extras.append(f"分 {item['score']}")
+    if item.get("qual"):
+        extras.append(str(item["qual"]))
+    if extras:
+        detail += f"（{'，'.join(extras)}）"
+    if item.get("trade_date"):
+        detail += f"，判定日 {item['trade_date']}"
+    return detail
+
+
+def _history_text(item: dict) -> str:
+    """历史胜率证据（与 ``query_signal_outcome`` 同源）。"""
+    kind = str(item.get("kind") or "")
+    horizon = item.get("horizon")
+    samples = item.get("samples")
+    known = item.get("with_return")
+    if samples is None:
+        return ""
+    head = f"{kind} 类 T+{horizon} 历史样本 {samples}"
+    if known is not None:
+        head += f"（已评估 {known}）"
+    parts = [
+        head,
+        f"胜率 {_fmt_ratio(item.get('win_rate'))}",
+        f"平均收益 {_fmt_pct(item.get('avg_return_pct'), signed=True)}",
+        f"平均超额 {_fmt_pct(item.get('avg_excess_pct'), signed=True)}",
+    ]
+    return "，".join(parts)
+
+
+def _evidence_lines(evidence: dict) -> list[str]:
+    """把 ``collect_entry_evidence`` 的结果渲染为 prompt 证据块。
+
+    每项缺失都显式写「当时无该数据」——绝不渲染当前值。
+    """
+    day = str(evidence.get("trade_date") or "未知")
+    lines = [
+        "",
+        f"建仓时点证据（按监控开始日 {day} 对应的交易日读取，仅用于解释本笔交易）：",
+    ]
+
+    structure = evidence.get("structure")
+    lines.append(
+        "- 结构："
+        + (_structure_text(structure) if structure else _EVIDENCE_MISSING_TEXT)
+    )
+
+    money_flow = evidence.get("money_flow")
+    money_text = _money_flow_text(money_flow) if money_flow else ""
+    lines.append("- 资金流：" + (money_text or _EVIDENCE_MISSING_TEXT))
+
+    sector = evidence.get("sector")
+    sector_text = _sector_text(sector) if sector else ""
+    lines.append("- 板块：" + (sector_text or _EVIDENCE_MISSING_TEXT))
+
+    sentiment = evidence.get("sentiment")
+    sentiment_text = _sentiment_text(sentiment) if sentiment else ""
+    lines.append("- 情绪：" + (sentiment_text or _EVIDENCE_MISSING_TEXT))
+
+    history = evidence.get("history")
+    history_text = _history_text(history) if history else ""
+    lines.append("- 历史胜率：" + (history_text or _EVIDENCE_MISSING_TEXT))
+
+    lines += [
+        f"- 免责：{DISCLAIMER}",
+        "",
+        "说明：标注「当时无该数据」的项表示该交易日无数据，不得用当前行情或其他时点",
+        "的数据替代，也不得编造；证据中的数字只能原样引用，不得外推。",
+    ]
+    return lines
+
+
+def build_attribution_prompt(monitor: dict, news=None, evidence=None) -> str:
     """组装归因 prompt：标的信息 + 交易结果（monitor 为 monitor_store.get_monitor 结果）。
 
-    ``news`` 非空时在末尾追加「近期公告与新闻」，明确标注仅作解释证据、不改变
-    结构判断；不传/空列表时输出与旧版逐字一致。
+    ``news`` 非空时追加「近期公告与新闻」，明确标注仅作解释证据、不改变结构判断。
+    ``evidence`` 为 :func:`WebAPI.attribution_evidence.collect_entry_evidence` 的结果；
+    **不传/``None`` 时不渲染证据块，输出与旧版逐字一致**。传了证据时，缺失项显式
+    写「当时无该数据」，不得用当前值冒充。
     """
     lines = [
         "请对以下监控完成的交易标的做归因分析：",
@@ -182,11 +350,13 @@ def build_attribution_prompt(monitor: dict, news=None) -> str:
         "",
         "注意：最终盈利低于 5%，请按输出协议给出归因结论。",
     ]
-    evidence = _news_lines(news)
-    if evidence:
+    if evidence is not None:
+        lines += _evidence_lines(evidence)
+    news_lines = _news_lines(news)
+    if news_lines:
         lines += [
             "",
             "近期公告与新闻（仅作解释证据，不改变结构判断）：",
-            *evidence,
+            *news_lines,
         ]
     return "\n".join(lines)

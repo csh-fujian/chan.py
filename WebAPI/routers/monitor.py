@@ -9,6 +9,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 
+from .. import attribution_evidence
 from ..llm_client import LLMError, complete
 from ..llm_prompts import ATTRIBUTION_SYSTEM_PROMPT, build_attribution_prompt
 from ..llm_store import resolve_llm_config
@@ -276,6 +277,18 @@ async def monitor_analyze(monitor_id: int):
     if llm_cfg is None:
         raise HTTPException(status_code=400, detail="LLM 未配置")
 
+    # 归因证据按建仓时点（monitor_start_time 对应交易日）采集：取不到为 None，
+    # prompt 显式写「当时无该数据」，绝不用当前值冒充。采集失败整体降级为空证据
+    # （仍保留证据块与免责，明确告知「当时无该数据」）。
+    try:
+        evidence = await asyncio.to_thread(
+            attribution_evidence.collect_entry_evidence, monitor
+        )
+    except Exception:
+        evidence = {
+            "trade_date": str(monitor.get("monitor_start_time") or "")[:10]
+        }
+
     # 近期新闻仅作归因解释证据；读取失败静默降级为空（不影响归因主流程）。
     news: list[dict] = []
     code = normalize_code(monitor.get("code") or "")
@@ -289,7 +302,7 @@ async def monitor_analyze(monitor_id: int):
         except Exception:
             news = []
 
-    prompt = build_attribution_prompt(monitor, news=news)
+    prompt = build_attribution_prompt(monitor, news=news, evidence=evidence)
     try:
         text = complete(
             ATTRIBUTION_SYSTEM_PROMPT,
