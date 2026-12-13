@@ -32,7 +32,7 @@ from ..alerts import alert_engine
 from ..notify import notifier
 from ..predictions import institution as institution_proxy
 from ..predictions import outcome as prediction_outcome
-from ..predictions import sector_flow, sentiment
+from ..predictions import mainline, sector_flow, sentiment
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -95,6 +95,9 @@ POST_STEPS = (
     # 板块资金方向/持续性（Phase 3 Task 3.4）：读 sector_daily（+ money_flow 已有的
     # 个股资金流），读取失败不写状态行。
     ("sector_flow_judge", lambda today: sector_flow.judge_and_persist(today)),
+    # 主线板块识别（Phase 4 Task 4.1）：五轴加权 + 资金/涨幅同向硬门槛；
+    # 依赖 sector_daily + limit_pool_daily（Task 4.0），结构轴等 Phase 7.6。
+    ("mainline_judge", lambda today: mainline.judge_and_persist(today)),
     ("factor_snapshot", lambda today: _run_snapshot_script("snapshot_factor.py", today)),
     # 龙虎榜机构席位明细（Phase 6 Task 6.2）：先落库，再按「当日 vs 已累积基线」
     # 产出客观判定；接口无历史回补通道，基线不足时 verdict=样本不足。
