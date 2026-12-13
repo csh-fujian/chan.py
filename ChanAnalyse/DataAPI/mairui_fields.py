@@ -22,6 +22,11 @@ Phase 2 的四个采集脚本都要处理三类历史遗留问题，集中在这
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
+
+#: 采集时刻统一用北京时间：``collected_at`` 若各表各取本机时区，跨表对账
+#: 会出现「同一时刻不同字符串」；统一带 ``+08:00`` 偏移，读的人不用猜时区。
+_BEIJING_TZ = timezone(timedelta(hours=8))
 
 #: 时间戳的日期前缀（有空格无空格都能取到）。
 _DATE_PREFIX_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
@@ -134,3 +139,12 @@ def int_or_none(value) -> int | None:
         return int(number)
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def now_beijing_iso(timespec: str = "seconds") -> str:
+    """当前北京时间 ISO 文本（各表 ``collected_at`` 的统一口径）。
+
+    只做格式化，不参与任何业务判断；放在这里是为了避免四个采集脚本各自
+    ``datetime.now()``（本机时区）造成跨表 ``collected_at`` 不一致。
+    """
+    return datetime.now(_BEIJING_TZ).isoformat(timespec=timespec)

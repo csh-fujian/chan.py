@@ -847,13 +847,14 @@ def upsert_industries(code: str, industries: list[dict]) -> None:
             )
             # 旧行的 sector_type 是 NULL，而 PostgreSQL 的 UNIQUE 认为 NULL 互不
             # 相等 —— 下面的 ON CONFLICT 对旧路径**永远不会触发**。为保证与迁移前
-            # 一致（同一次输入里的重名行业只落一行），在 Python 侧按行业名去重。
-            seen_names: set[str] = set()
+            # 一致（同一次输入里的重名行业只落一行），在 Python 侧按行业名去重；
+            # 且必须**后到覆盖**：迁移前是「第二条 INSERT 触发 ON CONFLICT DO
+            # UPDATE」，取的是最后一条的 rank/is_primary。
+            by_name: dict[str, dict] = {}
             for ind in industries:
                 name = ind.get("name", ind.get("industry_name", ""))
-                if name in seen_names:
-                    continue
-                seen_names.add(name)
+                by_name[name] = ind
+            for name, ind in by_name.items():
                 cur.execute(
                     """INSERT INTO stock_industry (code, industry_name, rank, is_primary)
                        VALUES (%s, %s, %s, %s)

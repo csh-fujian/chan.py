@@ -37,14 +37,22 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import datetime
 
 import pandas as pd
 
-from ChanAnalyse.DataAPI.DuckStore import DuckStore
-from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH
-from ChanAnalyse.DataAPI.mairui_client import MairuiClient
-from ChanAnalyse.DataAPI.mairui_fields import num_or_none, trade_date_of
+# 允许直接运行本脚本（免 PYTHONPATH），与 snapshot_market / sync_sector_map 一致
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from ChanAnalyse.DataAPI.DuckStore import DuckStore  # noqa: E402
+from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH  # noqa: E402
+from ChanAnalyse.DataAPI.mairui_client import MairuiClient  # noqa: E402
+from ChanAnalyse.DataAPI.mairui_fields import (  # noqa: E402
+    now_beijing_iso,
+    num_or_none,
+    trade_date_of,
+)
 
 log = logging.getLogger("snapshot_sector")
 
@@ -223,7 +231,7 @@ def collect_sector_daily(
         log.warning("板块接口未返回任何可解析的交易日（t），不落库")
         return []
 
-    collected_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    collected_at = now_beijing_iso()
     rows = []
     for item in merged.values():
         item["trade_date"] = data_date

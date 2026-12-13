@@ -367,10 +367,14 @@ def test_legacy_upsert_dedupes_duplicate_names(pg_conn, monkeypatch):
     )
     with pg_conn.cursor() as cur:
         cur.execute(
-            "SELECT count(*) FROM stock_industry "
+            "SELECT rank, is_primary FROM stock_industry "
             "WHERE code='sz.000001' AND industry_name='银行'"
         )
-        assert cur.fetchone()[0] == 1
+        rows = cur.fetchall()
+    assert len(rows) == 1
+    # 后到覆盖：迁移前第二条 INSERT 会触发 ON CONFLICT DO UPDATE，留下的
+    # 是最后一条的 rank/is_primary（不是第一条）。
+    assert rows[0] == (2, False)
 
 
 @pg_only
@@ -432,3 +436,34 @@ def test_upsert_sector_map_skips_ddl_when_ensure_false(monkeypatch):
     assert len(calls) == 1
     stock_store.upsert_sector_map(rows, ensure=False)
     assert len(calls) == 1, "ensure=False 不应再跑 DDL"
+
+
+# ---------------------------------------------------------------------------
+# 7. 无 PG 也能跑的契约护栏（迁移 DDL 文本 / 变更记录一致）
+# ---------------------------------------------------------------------------
+
+
+def test_sector_map_migration_ddl_contract():
+    """主键迁移的 DDL 文本必须同时含「DROP 旧 PK」和「新 UNIQUE」（钉住 M6）。
+
+    这条不连 PG：``_ensure_tables`` 在默认门禁里是 skip 的（无 TEST_PG_DSN），
+    迁移这条最危险的路径至少要有文本级护栏，防有人删掉 DO 块或改错约束名。
+    """
+    from WebAPI import stock_store
+
+    ddl = stock_store._SI_SECTOR_MAP_DDL
+    assert "DROP CONSTRAINT" in ddl
+    assert "uq_stock_industry_code_type_name" in ddl
+    assert "UNIQUE (code, sector_type, industry_name)" in ddl
+    assert "information_schema.table_constraints" in ddl, "必须靠 information_schema 保证幂等"
+
+    # 四个新列都在补列清单里
+    alters = "\n".join(stock_store._SI_COLUMN_ALTERS)
+    for column in ("sector_type", "sector_code", "source", "updated_at"):
+        assert f"ADD COLUMN IF NOT EXISTS {column}" in alters
+
+    # update-win.sql 必须记录同一变更（CLAUDE.md：DDL 变更要留变更记录）
+    sql = (ROOT / "WebAPI" / "update-win.sql").read_text(encoding="utf-8")
+    assert "uq_stock_industry_code_type_name" in sql
+    assert "sector_type" in sql
+    assert "idx_si_type" in sql

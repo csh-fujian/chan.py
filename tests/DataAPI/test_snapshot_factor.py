@@ -339,3 +339,29 @@ def test_batch_keeps_rows_when_served_date_matches(monkeypatch):
     assert len(rows) == 1
     assert rows[0]["value"] == pytest.approx(8.8)
     assert rows[0]["trade_date"] == "2026-12-11"
+
+
+def test_dry_run_does_not_write(monkeypatch, tmp_path):
+    """``--dry-run`` 只打印请求次数/覆盖率：不调 ``save_factor_rows``、不建库。"""
+    monkeypatch.setenv("MAIRUI_LICENCE", "TEST-LICENCE")
+    from Data import snapshot_factor as sf
+
+    catalog = make_catalog(["pe_ttm"])
+    db_path = str(tmp_path / "dry_run.duckdb")
+    saved: list = []
+
+    monkeypatch.setattr(
+        sf, "MairuiClient", lambda licence, **kwargs: FakeClient(catalog)
+    )
+    monkeypatch.setattr(sf, "_kline_codes", lambda *args, **kwargs: ["sz.000001"])
+    monkeypatch.setattr(
+        sf,
+        "save_factor_rows",
+        lambda path, rows: saved.append((path, len(rows))) or 0,
+    )
+
+    code = sf.main(["--date", "2026-12-11", "--dry-run", "--db-path", db_path])
+
+    assert code == 0
+    assert saved == [], "dry-run 不得写库"
+    assert not Path(db_path).exists()

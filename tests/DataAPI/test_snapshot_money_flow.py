@@ -382,3 +382,64 @@ def test_official_jlr_is_ignored_even_when_nonzero():
         client, ["sz.000001"], "2026-12-11", "2026-12-11"
     )
     assert rows[0]["main_net_inflow"] == pytest.approx(1200.0)
+
+
+def test_dirty_lxlr_ts_over_1000_is_nulled(caplog):
+    """``lxlr`` 的 ``ts`` 有脏值（实测 max=5562）→ >1000 一律置 None。
+
+    落 242 这种真值、丢掉 5562 这种「连续流入 22 年」的脏值；不能截断成
+    1000（会被下游当成真实的连续天数）。
+    """
+    client = FakeClient(
+        _ranking_handler(
+            {
+                NET_INFLOW_PATH: [
+                    {"t": "2026-12-1116:12:02", "dm": "688825", "jlr": 1.0},
+                    {"t": "2026-12-1116:12:02", "dm": "688729", "jlr": 1.0},
+                ],
+                STREAK_PATH: [
+                    {"dm": "688825", "ts": 5562},
+                    {"dm": "688729", "ts": 22},
+                ],
+            }
+        )
+    )
+    with caplog.at_level("DEBUG"):
+        rows = collect_daily_cross_section(client, "2026-12-11", codes=[])
+    by_code = {row["code"]: row for row in rows}
+
+    assert by_code["sh.688825"]["main_streak_days"] is None
+    assert by_code["sh.688729"]["main_streak_days"] == 22
+
+
+def test_streak_is_negative_for_consecutive_outflow():
+    """连续净流出 → ``main_streak_days`` 为负（-1/-2/-3），符号必须保留。"""
+    days = [
+        ("2026-12-09", -100.0),
+        ("2026-12-10", -200.0),
+        ("2026-12-11", -300.0),
+    ]
+
+    def handler(path, params):
+        return [
+            {
+                "t": day,
+                "zmbddcjzl": 0.0,
+                "zmbtdcjzl": 0.0,
+                "zmsddcjzl": -net,  # 卖出为负 → 净额 = 0 - (-net) = net
+                "zmstdcjzl": 0.0,
+            }
+            for day, net in days
+        ]
+
+    rows = backfill_from_transaction(
+        FakeClient(handler), ["sz.000001"], "2026-12-09", "2026-12-11"
+    )
+
+    assert [row["main_net_inflow"] for row in rows] == [
+        pytest.approx(-100.0),
+        pytest.approx(-200.0),
+        pytest.approx(-300.0),
+    ]
+    assert [row["main_streak_days"] for row in rows] == [-1, -2, -3]
+

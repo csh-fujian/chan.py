@@ -19,6 +19,7 @@ import pytest
 
 import Data.snapshot_market as sm
 from ChanAnalyse.DataAPI.DuckStore import DuckStore
+from ChanAnalyse.DataAPI.mairui_client import MairuiError
 
 DATE = "2026-12-11"
 LICENCE = "test-licence"
@@ -303,3 +304,65 @@ def test_include_live_market_false_skips_request():
         include_live_market=False,
     )
     assert not any("ssjy/all" in path for path in calls)
+
+
+def test_lup_limit_404_is_retried():
+    """``lup/limit`` 的 404 是 upstream 偶发 → 同一只股重试到 200。
+
+    与股池 404（确定性、不重试）是两套语义，见实测记录 §2.2。
+    """
+    attempts = {"n": 0}
+
+    class FlakyClient:
+        def get(self, path, params=None):
+            if "/hslt/ztgc/" in path:
+                return ZT_ROWS
+            if "/lup/limit/000721/" in path:
+                attempts["n"] += 1
+                if attempts["n"] < 3:
+                    raise MairuiError("404 Not Found", code=None, retryable=False)
+                return [{"t": DATE, "vr": 61.149234, "fr": 6.676194, "dr": 1}]
+            return []  # 其余接口（跌停/炸板/全市场）无数据
+
+    row = sm.collect_market_daily(
+        FlakyClient(), DATE, codes=["000721"], licence="TESTLIC"
+    )
+
+    assert attempts["n"] == 3, "lup/limit 的 404 必须重试"
+    assert row["seal_ratio_mean"] == pytest.approx(61.149234)
+
+
+def test_pool_404_is_not_retried():
+    """股池 404 是「该日无池」的确定语义 → 每个池只请求一次，不重试。"""
+    calls: list[str] = []
+
+    class Pool404Client:
+        def get(self, path, params=None):
+            calls.append(path)
+            if "/hslt/" in path:
+                raise MairuiError("404 Not Found", code=None, retryable=False)
+            return []
+
+    row = sm.collect_market_daily(
+        Pool404Client(), "2026-12-13", codes=[], licence="TESTLIC"
+    )
+
+    pool_calls = [path for path in calls if "/hslt/" in path]
+    assert len(pool_calls) == 3, "涨停/跌停/炸板三个池各一次，不得重试"
+    assert len(set(pool_calls)) == 3
+    assert row["limit_up_count"] is None
+    assert row["broken_count"] is None
+
+
+def test_dry_run_does_not_write_db(tmp_db_path, monkeypatch):
+    """``--dry-run`` 只打印，不建库、不写行。"""
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    monkeypatch.setattr(sm, "is_session_day", lambda trade_date: True)
+    monkeypatch.setattr(
+        sm, "MairuiClient", lambda *args, **kwargs: FakeClient(_base_routes())
+    )
+
+    code = sm.main(["--date", DATE, "--dry-run", "--db-path", tmp_db_path])
+
+    assert code == 0
+    assert not os.path.exists(tmp_db_path)

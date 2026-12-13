@@ -18,6 +18,7 @@ Task 2.3 与 ``_raw/实测记录-phase2接口.md`` §2.4/§2.5）：
 from __future__ import annotations
 
 import logging
+import os
 
 import pytest
 
@@ -253,3 +254,20 @@ def test_caller_date_mismatch_keeps_data_date(caplog):
 
     assert {row["trade_date"] for row in rows} == {"2026-12-11"}
     assert any("不一致" in record.message for record in caplog.records)
+
+
+# ------------------------------------------------------- 7. dry-run 不写库
+def test_dry_run_does_not_write_db(tmp_path, monkeypatch):
+    """``--dry-run`` 只采集打印，不建库、不写行。"""
+    db_path = str(tmp_path / "dry_run.duckdb")
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    monkeypatch.setattr(
+        snapshot_sector, "MairuiClient", lambda licence: FakeClient(_all_ok())
+    )
+
+    code = snapshot_sector.main(
+        ["--date", "2026-12-11", "--dry-run", "--db-path", db_path]
+    )
+
+    assert code == 0
+    assert not os.path.exists(db_path)

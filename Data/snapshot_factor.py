@@ -29,15 +29,31 @@ import csv
 import logging
 import os
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-from ChanAnalyse.DataAPI.DuckStore import DuckStore
-from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
-from ChanAnalyse.DataAPI.mairui_client import MairuiClient, MairuiError
-from ChanAnalyse.DataAPI.mairui_fields import normalize_stock_code, num_or_none
+# 允许直接运行本脚本（免 PYTHONPATH），与 snapshot_market / sync_sector_map 一致
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from ChanAnalyse.DataAPI.DuckStore import DuckStore  # noqa: E402
+from ChanAnalyse.DataAPI.KLineStore import (  # noqa: E402
+    DEFAULT_DB_PATH,
+    KLineStore,
+)
+from ChanAnalyse.DataAPI.mairui_client import (  # noqa: E402
+    MairuiClient,
+    MairuiError,
+)
+from ChanAnalyse.DataAPI.mairui_fields import (  # noqa: E402
+    normalize_stock_code,
+    now_beijing_iso,
+    num_or_none,
+)
 
 log = logging.getLogger("snapshot_factor")
 
@@ -288,7 +304,7 @@ def collect_factor_snapshot(
         return []
 
     licence = _licence_of(client)
-    collected_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    collected_at = now_beijing_iso()
     rows: list[dict] = []
 
     try:
