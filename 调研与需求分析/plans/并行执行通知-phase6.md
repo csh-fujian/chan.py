@@ -60,16 +60,19 @@ money_flow/factor/institution` **5 个快照步骤全部 AttributeError**。已�
 
 ---
 
-## 恢复执行（2026-12-13，Phase 2/3/4/5 已完成，4.1 已合入）
+## 恢复执行（2026-12-13）：四条泳道已全部合入
 
-三条泳道并行开工，均在**独立 worktree**，不改主树、不 `git add -A`：
+Phase 2/3/4/5 与 4.1 完成后恢复 Phase 6 剩余四项。四条泳道均在**独立 worktree**
+实现，主树只剩状态文档未提交（已先落 `938bcc9`），随后按依赖顺序合并：
 
-| 泳道 | 任务 | 触碰文件 | 与主树并行会话的交集 |
+| 泳道 | 任务 | 实现提交 | 合并提交 |
 |---|---|---|---|
-| `lane-p6-style` | 6.1 市场风格 | `WebAPI/predictions/style.py`（新）、`predictions/kinds.py`、`tasks/eod.py`、`tasks/task_manager.py`、`tests/WebAPI/predictions/test_style.py`（新） | `predictions/` 目录不同文件；`eod.py` 追加 `style_judge`（与 6.2 已合入的 `institution_*`、并行会话的快照/判定步骤按并集排） |
-| `lane-p6-analysis` | 6.3 单股综合分析 | `agents/registry.py`、`agents/tools/chan_structure.py`、`agents/runner.py`（最小）、`Debug/test_agent_tools.py`、`tests/WebAPI/test_analysis_*.py`（新） | 无（主树并行会话在 `signals/kl_reader.py`、`screening/runner.py`） |
-| `lane-p6-attribution` | 6.5 归因升级 | `WebAPI/attribution_evidence.py`（新）、`llm_prompts.py`、`routers/monitor.py`、`tests/WebAPI/test_attribution_prompt.py`（新） | 无 |
+| `lane-p6-style` | 6.1 市场风格 | `775770b` | `23b6228` |
+| `lane-p6-analysis` | 6.3 单股综合分析 | `63c2066` | `6d3831f` |
+| `lane-p6-attribution` | 6.5 归因升级 | `093aecd` | `cb3df74` |
+| `lane-p6-review` | 6.4 复盘升级 | `8f97e48` | `cbaad7f`（含 6.5，故在其后） |
 
-6.4 复盘升级在 6.1 落地后单独做（与 6.5 共享 `llm_prompts.py`，串行避免冲突）。
+**合并结果**：零冲突（共用文件 `llm_prompts.py` 的 6.5/6.4 改动是相邻不相交 hunk；`kinds.py` 的 Phase 3 与 6.1 新增也在不同 hunk）。合并后门禁 **1497 passed / 244 skipped**，`Debug/test_agent_tools.py` / `Debug/test_push_renderer.py` 均 `ALL PASS`；`eod.POST_STEPS` 中 `style_judge` 位于 `mainline_judge` 之后、`ebb_judge` 之前。
 
-> 当前主树有另一会话的未提交改动（`Data/snapshot_*.py`、`predictions/sentiment.py`、`screening/runner.py`、`signals/kl_reader.py` 及测试），本泳道**不碰这些文件**。
+四条 lane 的 worktree 与分支已在合并后清理，当前只剩 main 工作树。
+
