@@ -31,7 +31,7 @@ import logging
 import os
 import sys
 import tempfile
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 import psycopg2
@@ -216,24 +216,450 @@ def _compute_incremental(
 # 结果抽取
 # ----------------------------------------------------------------------
 
-def _context_inputs(code, bsp_date, is_buy):
+def _ctx_num(value):
+    """上下文取数的数值归一：非法/NaN/Inf → None（缺失不写 0）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _ctx_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ctx_day(value) -> str:
+    return str(value or "")[:10]
+
+
+class _ContextData:
+    """一次 ``_extract_bsp_rows`` 的三轴取数缓存（按 code 批量）。
+
+    逐个买卖点取数会为每个点各开一次 DuckDB/PG 连接；同一只股票的几百个
+    买卖点会放大成几千次连接。本类在第一次取数时把整段数据各取一次：
+
+    - ``money_flow_daily``：该 code 从最早买卖点前 10 天到最新买卖点的序列；
+    - ``sector_daily``：同区间全部板块（算当日强度分位需要全截面）；
+    - ``prediction_event``：``sector_mainline`` / ``market_sentiment`` 台账；
+    - ``stock_industry`` 的 sector_map 归属与 ``sector_structure`` 结构行。
+
+    每轴独立失败开放：某轴读取异常只让该轴为 ``None``，不影响其余轴。
+    """
+
+    STALE_DAYS = 10
+
+    def __init__(self, code: str, dates: list[str]):
+        self.code = str(code)
+        self.dates = sorted({_ctx_day(day) for day in dates if _ctx_day(day)})
+        self.start = self._shift(self.dates[0], -self.STALE_DAYS) if self.dates else ""
+        self.end = self.dates[-1] if self.dates else ""
+        self._loaded = False
+        self._money: list[dict] = []
+        self._sector_by_code: dict[str, dict[str, dict]] = {}
+        self._sector_by_name: dict[str, dict[str, dict]] = {}
+        self._sector_rank: dict[str, dict[str, float]] = {}
+        self._mainline: dict[str, dict[str, str]] = {}
+        self._sentiment: dict[str, dict] = {}
+        self._memberships: list[dict] = []
+        self._industries: list[str] = []
+        self._structures: dict[tuple[str, str], dict] = {}
+        self._structure_tried: set[str] = set()
+
+    @staticmethod
+    def _shift(day: str, offset: int) -> str:
+        try:
+            return (date.fromisoformat(day) + timedelta(days=offset)).isoformat()
+        except (TypeError, ValueError):
+            return day
+
+    @staticmethod
+    def _age_days(day: str, other: str) -> int | None:
+        try:
+            return (date.fromisoformat(day) - date.fromisoformat(other)).days
+        except (TypeError, ValueError):
+            return None
+
+    def _load(self) -> None:
+        if self._loaded or not self.dates:
+            return
+        self._loaded = True
+
+        from .signals import kl_reader
+
+        try:
+            self._money = kl_reader.money_flow_range(
+                self.code, self.start, self.end
+            ) or []
+        except Exception:
+            log.warning("上下文资金序列读取失败（资金轴缺失）: %s", self.code)
+            self._money = []
+
+        try:
+            rows = kl_reader.sector_daily_range(self.start, self.end) or []
+        except Exception:
+            log.warning("上下文板块序列读取失败（板块轴缺失）: %s", self.code)
+            rows = []
+        for row in rows:
+            day = _ctx_day(row.get("trade_date"))
+            sector_code = str(row.get("sector_code") or "")
+            sector_name = str(row.get("sector_name") or "")
+            if not day:
+                continue
+            if sector_code:
+                self._sector_by_code.setdefault(sector_code, {})[day] = row
+            if sector_name:
+                self._sector_by_name.setdefault(sector_name, {})[day] = row
+        by_date: dict[str, list[dict]] = {}
+        for row in rows:
+            day = _ctx_day(row.get("trade_date"))
+            if day:
+                by_date.setdefault(day, []).append(row)
+        self._sector_rank = {
+            day: self._rank(day_rows) for day, day_rows in by_date.items()
+        }
+
+        try:
+            from .stock_store import list_sector_memberships
+
+            self._memberships = (
+                list_sector_memberships([self.code], limit=3).get(self.code) or []
+            )
+        except Exception:
+            log.warning("上下文板块归属读取失败（板块轴缺失）: %s", self.code)
+            self._memberships = []
+
+        # 没有 sector_map（Phase 2 未同步）时回退 akshare 旧行业名，按
+        # sector_daily.sector_name 匹配；两种口径不混用，只做 fallback。
+        if not self._memberships:
+            try:
+                from .bsp_store import get_industries_for_codes
+
+                self._industries = (
+                    get_industries_for_codes([self.code], limit=3).get(self.code)
+                    or []
+                )
+            except Exception:
+                log.warning("上下文行业名读取失败（板块轴缺失）: %s", self.code)
+                self._industries = []
+
+        self._mainline = self._load_mainline()
+        self._sentiment = self._load_sentiment()
+        self._structures = self._load_structures()
+
+    @staticmethod
+    def _rank(rows: list[dict]) -> dict[str, float]:
+        def strength(row: dict) -> float:
+            net = _ctx_num(row.get("net_inflow"))
+            return net if net is not None else (_ctx_num(row.get("change_pct")) or 0.0)
+
+        ordered = [row for row in rows if row.get("sector_code")]
+        ordered.sort(key=strength, reverse=True)
+        denominator = len(ordered) - 1
+        return {
+            str(row.get("sector_code")): (
+                (index / denominator) if denominator > 0 else 0.0
+            )
+            for index, row in enumerate(ordered)
+        }
+
+    def _events(self, kind: str) -> list[dict]:
+        from .predictions import prediction_store
+
+        items: list[dict] = []
+        page = 1
+        while page <= 20:
+            result = prediction_store.list_events(
+                kind=kind,
+                date_from=self.start,
+                date_to=self.end,
+                page=page,
+                page_size=500,
+            ) or {}
+            batch = result.get("items") or []
+            items.extend(batch)
+            total = result.get("total") or 0
+            if not batch or len(batch) < 500 or len(items) >= total:
+                break
+            page += 1
+        return items
+
+    def _load_mainline(self) -> dict[str, dict[str, str]]:
+        out: dict[str, dict[str, str]] = {}
+        try:
+            events = self._events("sector_mainline")
+        except Exception:
+            log.warning("上下文主线台账读取失败（主线缺失）: %s", self.code)
+            return out
+        for event in events:
+            day = _ctx_day(event.get("trade_date"))
+            key = str(event.get("target_key") or "")
+            if day and key:
+                out.setdefault(day, {})[key] = str(event.get("verdict") or "")
+        return out
+
+    def _load_sentiment(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        try:
+            events = self._events("market_sentiment")
+        except Exception:
+            log.warning("上下文情绪台账读取失败（情绪缺失）: %s", self.code)
+            return out
+        for event in events:
+            day = _ctx_day(event.get("trade_date"))
+            if day:
+                out[day] = event
+        return out
+
+    def _load_structures(self) -> dict[tuple[str, str], dict]:
+        codes = [
+            str(item.get("sector_code"))
+            for item in self._memberships
+            if item.get("sector_code")
+        ]
+        if not codes:
+            return {}
+        try:
+            from .sector_structure_store import list_structures
+
+            rows = list_structures(codes, self.start, self.end) or []
+        except Exception:
+            log.warning("上下文板块结构读取失败（同向轴缺失）: %s", self.code)
+            return {}
+        out: dict[tuple[str, str], dict] = {}
+        for row in rows:
+            day = _ctx_day(row.get("trade_date"))
+            sector_code = str(row.get("sector_code") or "")
+            if not day or not sector_code:
+                continue
+            key = (sector_code, day)
+            current = out.get(key)
+            if current is None or (
+                row.get("kl_type") == "K_DAY"
+                and current.get("kl_type") != "K_DAY"
+            ):
+                out[key] = row
+        return out
+
+    def _money_flow(self, day: str):
+        rows = [
+            row
+            for row in self._money
+            if _ctx_day(row.get("trade_date")) <= day
+        ]
+        if not rows:
+            return None
+        row = rows[-1]
+        row_day = _ctx_day(row.get("trade_date"))
+        age = self._age_days(day, row_day)
+        if age is None or age > self.STALE_DAYS:
+            return None
+
+        main_net = _ctx_num(row.get("main_net_inflow"))
+        rate = _ctx_num(row.get("main_net_inflow_rate"))
+        streak = _ctx_int(row.get("main_streak_days"))
+        if streak is None:
+            streak = self._streak(rows)
+        retail = _ctx_num(row.get("retail_net_inflow"))
+        if main_net is None and rate is None and streak is None and retail is None:
+            return None
+        return {
+            "main_net": main_net,
+            # 表内是百分数（11.55 = 11.55%），契约要有符号小数。
+            "main_net_ratio": None if rate is None else rate / 100.0,
+            "consecutive_days": streak,
+            "retail_net": retail,
+        }
+
+    @staticmethod
+    def _streak(rows: list[dict]) -> int | None:
+        net = _ctx_num(rows[-1].get("main_net_inflow"))
+        if net is None or net == 0:
+            return None
+        sign = 1 if net > 0 else -1
+        count = 0
+        for row in reversed(rows):
+            value = _ctx_num(row.get("main_net_inflow"))
+            if value is None or value * sign <= 0:
+                break
+            count += 1
+        return sign * count
+
+    def _sector_row(self, sector_code: str, day: str):
+        series = self._sector_by_code.get(sector_code) or {}
+        eligible = [value for value in series if value <= day]
+        if not eligible:
+            return None, None
+        row_day = max(eligible)
+        age = self._age_days(day, row_day)
+        if age is None or age > self.STALE_DAYS:
+            return None, None
+        return series[row_day], row_day
+
+    def _name_row(self, name: str, day: str):
+        series = self._sector_by_name.get(name) or {}
+        eligible = [value for value in series if value <= day]
+        if not eligible:
+            return None, None
+        row_day = max(eligible)
+        age = self._age_days(day, row_day)
+        if age is None or age > self.STALE_DAYS:
+            return None, None
+        return series[row_day], row_day
+
+    def _add_structures(self, rows: list[dict]) -> None:
+        for row in rows:
+            day = _ctx_day(row.get("trade_date"))
+            sector_code = str(row.get("sector_code") or "")
+            if not day or not sector_code:
+                continue
+            key = (sector_code, day)
+            current = self._structures.get(key)
+            if current is None or (
+                row.get("kl_type") == "K_DAY"
+                and current.get("kl_type") != "K_DAY"
+            ):
+                self._structures[key] = row
+
+    def _ensure_sector_structures(self, sector_code: str) -> None:
+        # 无论是否查到行都只尝试一次：没有结构表时不能每个买卖点都重连 PG。
+        if sector_code in self._structure_tried:
+            return
+        self._structure_tried.add(sector_code)
+        try:
+            from .sector_structure_store import list_structures
+
+            self._add_structures(
+                list_structures([sector_code], self.start, self.end) or []
+            )
+        except Exception:
+            log.warning(
+                "上下文板块结构读取失败（同向轴缺失）: %s %s",
+                self.code,
+                sector_code,
+            )
+
+    def _structure_row(self, sector_code: str, day: str):
+        self._ensure_sector_structures(sector_code)
+        eligible = [
+            value
+            for code, value in self._structures
+            if code == sector_code and value <= day
+        ]
+        if not eligible:
+            return None
+        row_day = max(eligible)
+        age = self._age_days(day, row_day)
+        if age is None or age > self.STALE_DAYS:
+            return None
+        return self._structures[(sector_code, row_day)]
+
+    def _trend_aligned(self, sector_code: str, day: str, is_buy: bool):
+        row = self._structure_row(sector_code, day)
+        if row is None:
+            return None
+        if not row.get("has_bsp"):
+            return False
+        sector_is_buy = row.get("bsp_is_buy")
+        if sector_is_buy is None:
+            return None
+        if row.get("bsp_is_sure") is False:
+            return False
+        bsp_day = _ctx_day(row.get("bsp_date"))
+        if bsp_day:
+            age = self._age_days(day, bsp_day)
+            if age is not None and age > self.STALE_DAYS:
+                return False
+        return bool(sector_is_buy) is bool(is_buy)
+
+    def _sector(self, day: str, is_buy: bool):
+        chosen = None
+        for member in self._memberships:
+            sector_code = str(member.get("sector_code") or "")
+            if not sector_code:
+                continue
+            row, row_day = self._sector_row(sector_code, day)
+            if row is not None:
+                chosen = (sector_code, row_day)
+                break
+        if chosen is None:
+            # sector_map 未同步时按 akshare 旧行业名匹配 sector_daily。
+            for name in self._industries:
+                row, row_day = self._name_row(name, day)
+                if row is not None:
+                    chosen = (str(row.get("sector_code") or ""), row_day)
+                    break
+        if chosen is None or not chosen[0]:
+            return None
+        sector_code, row_day = chosen
+        rank_pct = (self._sector_rank.get(row_day) or {}).get(sector_code)
+        verdict = self._mainline.get(day, {}).get(sector_code)
+        is_mainline = (verdict == "主线") if verdict is not None else None
+        trend_aligned = self._trend_aligned(sector_code, day, is_buy)
+        if is_mainline is None and trend_aligned is None and rank_pct is None:
+            return None
+        return {
+            "is_mainline": is_mainline,
+            "trend_aligned": trend_aligned,
+            "rank_pct": rank_pct,
+        }
+
+    def _sentiment_for(self, day: str):
+        event = self._sentiment.get(day)
+        if not event:
+            return None
+        axes = event.get("axes_json")
+        axes = axes if isinstance(axes, dict) else {}
+        cycle = event.get("verdict") or axes.get("cycle")
+        broken = _ctx_num(axes.get("broken_rate"))
+        if cycle is None and broken is None:
+            return None
+        return {"cycle": cycle, "broken_ratio": broken}
+
+    def inputs(self, bsp_date, is_buy: bool):
+        day = _ctx_day(bsp_date)
+        if not day:
+            return None, None, None
+        self._load()
+        return (
+            self._money_flow(day),
+            self._sector(day, bool(is_buy)),
+            self._sentiment_for(day),
+        )
+
+
+def _context_inputs(code, bsp_date, is_buy, data: "_ContextData | None" = None):
     """上下文三轴取数（Phase 5 Task 5.5 的唯一接线点）。
 
-    **TODO(Task 2.8)**：统一 reader 落地后在此取数，当前一律返回三个 None：
-    - ``money_flow``：``money_flow_daily`` 当日/近 N 日主力净流入、连续天数、
-      散户净流入（字段契约见 ``WebAPI/bsp_context.py``）；
-    - ``sector``：``sector_daily`` + 主线判定（Task 2.5 的 sector_map 扩展）；
-    - ``sentiment``：全市场涨跌家数/炸板率（Task 2.2 的 ``/hsrl/ssjy/all/``
-      口径，或 ``prediction_event`` 的情绪判定）。
+    三轴全部来自已落库数据，**不联网**：
 
-    返回 None 是**预期**：``compute_context_score`` 会把缺失轴记为
-    ``missing`` 且 ``context_score`` 落 NULL（不写 0）。这里不得自行打开
-    DuckDB/PG 连接——取数口径必须走 Task 2.8 的统一 reader。
+    - ``money_flow``：``money_flow_daily`` 序列（主力净额/占比/连续天数/散户）；
+    - ``sector``：``stock_industry`` 的 sector_map 归属 + ``sector_daily`` 强度
+      分位 + ``prediction_event(kind='sector_mainline')`` 主线判定 +
+      ``sector_structure`` 板块缠论同向；
+    - ``sentiment``：``prediction_event(kind='market_sentiment')`` 的情绪周期
+      与炸板率。
+
+    任一轴缺失 → 该轴 ``None``，最终 ``context_score`` 落 NULL（不写 0）。
+    ``data`` 是一次 ``_extract_bsp_rows`` 共享的批量缓存；单点调用时自动新建。
     """
-    return None, None, None
+    if not code:
+        return None, None, None
+    if not isinstance(data, _ContextData):
+        data = _ContextData(str(code), [str(bsp_date)])
+    return data.inputs(bsp_date, bool(is_buy))
 
 
-def _context_columns(code, bsp_date, is_buy):
+def _context_columns(code, bsp_date, is_buy, data: "_ContextData | None" = None):
     """独立算两列 ``(context_score, context_json)``；异常只影响这两列。
 
     与 ``grade_score`` 完全解耦：上下文取数/评分失败时返回
@@ -241,7 +667,9 @@ def _context_columns(code, bsp_date, is_buy):
     不阻断主链路。
     """
     try:
-        money_flow, sector, sentiment = _context_inputs(code, bsp_date, is_buy)
+        money_flow, sector, sentiment = _context_inputs(
+            code, bsp_date, is_buy, data=data
+        )
     except Exception:
         log.exception("上下文三轴取数失败（context 两列落 NULL）: %s %s",
                       code, bsp_date)
@@ -265,6 +693,27 @@ def _context_columns(code, bsp_date, is_buy):
             "is_buy": bool(is_buy),
             "error": "context_score_failed",
         }
+
+
+def _context_write_enabled() -> bool:
+    """在线链路是否写 ``context_score``（默认开启，``BSP_CONTEXT_WRITE=0`` 关闭）。
+
+    Task 5.6 守门在本机数据上判为「无法判定」（历史 BSP 无板块/情绪数据），
+    按计划字面应停止写入；但关闭写入会让上下文样本永远无法积累，形成死锁。
+    因此保留默认写入（只积累、不做证据/不展示），需要严格按计划停写时设
+    ``BSP_CONTEXT_WRITE=0``。回填脚本不受此开关影响。
+    """
+    raw = os.environ.get("BSP_CONTEXT_WRITE")
+    if raw is None:
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _context_columns_live(code, bsp_date, is_buy, data=None):
+    """在线链路入口：受 ``BSP_CONTEXT_WRITE`` 开关控制。"""
+    if not _context_write_enabled():
+        return None, {"disabled": "BSP_CONTEXT_WRITE=0"}
+    return _context_columns(code, bsp_date, is_buy, data=data)
 
 
 def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
@@ -291,8 +740,8 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
     ——介入判定的必要条件本来就只在未确认段候选上成立，无子级即无候选。
     context_*：独立上下文轴（Phase 5 Task 5.5）——在 `grade_from_feature`
     **之后独立**计算，异常只影响这两列（`_context_columns` 内部兜底），
-    同行的 `grade_score` / 三道边界不受影响。取数接线见 `_context_inputs`
-    （TODO(Task 2.8)）。
+    同行的 `grade_score` / 三道边界不受影响。三轴取数见 `_context_inputs`
+    （已接 Phase 2/3/4 落库数据）；`BSP_CONTEXT_WRITE=0` 可停写。
     """
     from ChanAnalyse.BuySellPoint.BSPointList import entry_point_result
 
@@ -303,7 +752,15 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
     if code is None:
         code = getattr(chan, "code", None)
     rows: list[tuple] = []
-    for bsp in kl.bs_point_lst.getSortedBspList():
+    bsp_list = kl.bs_point_lst.getSortedBspList()
+    # 同一 code 的几百个买卖点共享一份三轴取数缓存，避免逐点开库连接。
+    context_data = None
+    if code and bsp_list:
+        context_data = _ContextData(
+            str(code),
+            [bsp.klu.time.toDateStr("-") for bsp in bsp_list],
+        )
+    for bsp in bsp_list:
         klu = bsp.klu
         price = float(klu.low if bsp.is_buy else klu.high)
         time_key = ctime_to_str(klu.time)
@@ -346,9 +803,8 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
             grade_score, grade_qual = None, None
         # 独立上下文轴（Phase 5 Task 5.5）：在 grade 之后算，内部自带异常
         # 兜底，失败只让本行 context 两列为 NULL，不影响上面的 grade_score。
-        # 当前取数未接线（TODO(Task 2.8)），恒为 (None, {"missing": [...]})。
-        context_score, context_json = _context_columns(
-            code, bsp_date, bool(bsp.is_buy))
+        context_score, context_json = _context_columns_live(
+            code, bsp_date, bool(bsp.is_buy), data=context_data)
         rows.append((bsp_date, bsp.primary_type.value, bool(bsp.is_buy),
                      price, time_key, is_sure, ladder,
                      bool(entry_hit), entry_method, entry_level,

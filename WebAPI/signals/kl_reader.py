@@ -412,6 +412,20 @@ def money_flow_snapshot(
     }
 
 
+def money_flow_range(code: str, start: str, end: str) -> list[dict]:
+    """个股资金流区间序列（升序，含首尾；买卖点上下文按历史日期回看用）。
+
+    与 ``money_flow``（取最近 N 行）不同，本函数不会把「未来」的行算进
+    历史买卖点；一次查询拿到整段，调用方自行按 ``trade_date`` 截取。
+    """
+    value = str(code or "").strip()
+    if not value:
+        return []
+    return _query_series(
+        "money_flow_daily", "trade_date", start, end, {"code": value}
+    )
+
+
 def factor_ids(trade_date: str) -> list[str]:
     """某日 ``factor_daily`` 实际存在的因子 id（升序）；无数据返回 ``[]``。"""
     rows = _query_table(

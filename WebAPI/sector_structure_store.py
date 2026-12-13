@@ -249,3 +249,45 @@ def get_sector_structure(
         except ValueError:
             pass
     return out
+
+
+def list_structures(
+    sector_codes: list[str], start, end
+) -> list[dict[str, Any]]:
+    """批量读一段时间的结构快照（Phase 5.5 上下文轴按 code 一次取）。
+
+    返回按 ``sector_code, trade_date, kl_type`` 升序的行列表；表不存在/
+    PG 不可用/无行均返回 ``[]``（失败开放）。调用方按需优先 ``K_DAY``。
+    """
+    codes = [str(code) for code in (sector_codes or []) if code]
+    if not codes:
+        return []
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {', '.join(_FIELDS)} FROM sector_structure "
+                "WHERE sector_code = ANY(%s) AND trade_date BETWEEN %s AND %s "
+                "ORDER BY sector_code, trade_date, kl_type",
+                (codes, _trade_date_str(start), _trade_date_str(end)),
+            )
+            rows = cur.fetchall()
+    except psycopg2.Error as e:
+        if not _pg_down:
+            log.warning("sector_structure 批量读取失败（失败开放）: %s", e)
+        return []
+    finally:
+        conn.close()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(zip(_FIELDS, row))
+        if item.get("trade_date") is not None and not isinstance(
+            item["trade_date"], str
+        ):
+            item["trade_date"] = item["trade_date"].isoformat()
+        out.append(item)
+    return out

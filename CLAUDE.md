@@ -252,7 +252,8 @@ CChan (ChanAnalyse/Chan.py)  ← 门面，接收 stock code + CChanConfig
 - **分数与措辞必须同源推导**：`_grade_of()` 用库里分数覆盖 `score` 后，必须调 `grade_for_score()` 重算 `grade`/`advice`，否则会出现「20 分显示成一般」。已确认行例外（`grade_bsp` 早返回的「已确认成立」比通用档位措辞更准）。
 - **`blocked_by` 键恒存在**：`grade_bsp` 三个分支（已确认 / 无轴向 / 正常）都显式给出该键，值为 None 或说明句。缺键会让调用方 KeyError。
 - **无短路原因键 ≠ 判据全过**：`bsp2_reason` / `bsp1_standard_reason` 只在一买/二买判据链里透出。三买/二卖候选没有这些键，不能说「全部判据通过」——`grade_from_feature` 按家族区分，返回「该类型买卖点不适用逐步判据，按各轴评估结果综合判断」。
-- **不写「推荐买入」「满仓」**：`bsp_grade.py` 的措辞一律是「证据够不够」。回测（`Debug/vp_entry/reports/final_conclusion.md`）显示未确认信号 T+10 胜率约 41.67%、均值 -0.82%，低于随机；写成胜率承诺会误导。每条建议都附 `DISCLAIMER = "证据充分度，不构成投资建议"`。
+- **不写「推荐买入」「满仓」**：`bsp_grade.py` 的措辞一律是「证据够不够」。真实基线见 `调研与需求分析/reports/phase5-基线.md`（`signal_outcome`，按分数分档 × 是否确认 × 买卖方向；例如 `80+ 已确认/买入` T+10 为 n=863 / 71.38%）。**不要引用 `Debug/vp_entry` 的 41.67%/-0.82%**——那是 ALL 汇总桶且未调用 CChan，不是 `bsp_index` 的基线。每条建议都附 `DISCLAIMER = "证据充分度，不构成投资建议"`。
+- **买卖点上下文轴（Phase 5.5）**：`bsp_index.context_score`（资金 15 + 板块 10 + 情绪 5，0~30）与 `context_json` 是**独立列**，`grade_score` / 三道边界 / `LADDER_SCHEMA_VERSION` 逐字未变；三轴任一缺失写 NULL（不写 0）。Task 5.6 守门在本机数据判「无法判定」（历史 BSP 无板块/情绪历史），按裁定**只积累、不展示、不作为交易证据**；`BSP_CONTEXT_WRITE=0` 可停写。
 - **DDL**：`bsp_index` 加 `grade_score SMALLINT` / `grade_qual VARCHAR(8)`，惰性 DDL 在 `bsp_store._ensure_tables()`，`update-win.sql` / `update-mac.sql` 只是变更记录。
 
 ## 前端（`Front/`）

@@ -30,9 +30,9 @@
 ## 输入契约（由 Task 2.8 统一 reader 填充）
 
 本模块是**纯函数**，不打开任何连接；三轴数据由调用方取好传入。
-当前落库链路只接了桩（见 ``incremental_engine._context_inputs``），
-因此三轴恒为 ``None``，``context_score`` 恒为 ``NULL``；等 Task 2.8 的
-统一 reader 落地后只改取数函数，不动本模块。
+在线链路的取数接线在 ``incremental_engine._context_inputs``（资金/板块/情绪
+全部来自已落库数据）；``context_score`` 未通过 Task 5.6 守门前只积累、
+不展示，``BSP_CONTEXT_WRITE=0`` 可停写。
 
 ``money_flow``::
 

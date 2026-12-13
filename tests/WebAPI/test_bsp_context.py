@@ -197,16 +197,176 @@ def test_no_fingerprint_bump():
 
 
 # ----------------------------------------------------------------------
-# 接线：桩与异常隔离
+# 接线：三轴取数与异常隔离
 # ----------------------------------------------------------------------
 
-def test_context_inputs_is_stub():
+def _patch_context_sources(monkeypatch, **over):
+    from WebAPI import sector_structure_store, stock_store
+    from WebAPI.predictions import prediction_store
+    from WebAPI.signals import kl_reader
+
+    money = over.get(
+        "money",
+        [
+            {
+                "trade_date": "2026-12-01",
+                "main_net_inflow": 10_000_000.0,
+                "main_net_inflow_rate": 6.0,
+                "main_streak_days": 3,
+                "retail_net_inflow": -3_000_000.0,
+            }
+        ],
+    )
+    sectors = over.get(
+        "sectors",
+        [
+            {
+                "trade_date": "2026-12-01",
+                "sector_code": "BK1",
+                "sector_name": "甲",
+                "net_inflow": 10.0,
+            },
+            {
+                "trade_date": "2026-12-01",
+                "sector_code": "BK2",
+                "sector_name": "乙",
+                "net_inflow": 5.0,
+            },
+        ],
+    )
+    members = over.get(
+        "members",
+        {CODE: [{"sector_type": "gn", "sector_code": "BK1", "sector_name": "甲"}]},
+    )
+    structures = over.get(
+        "structures",
+        [
+            {
+                "sector_code": "BK1",
+                "kl_type": "K_DAY",
+                "trade_date": "2026-12-01",
+                "has_bsp": True,
+                "bsp_is_buy": True,
+                "bsp_is_sure": True,
+                "bsp_date": "2026-11-28",
+            }
+        ],
+    )
+
+    monkeypatch.setattr(
+        kl_reader, "money_flow_range", lambda code, start, end: list(money)
+    )
+    monkeypatch.setattr(
+        kl_reader, "sector_daily_range", lambda start, end: list(sectors)
+    )
+    monkeypatch.setattr(
+        stock_store,
+        "list_sector_memberships",
+        lambda codes, limit=3: dict(members),
+    )
+    monkeypatch.setattr(
+        sector_structure_store,
+        "list_structures",
+        lambda codes, start, end: list(structures),
+    )
+
+    def fake_events(kind="", **kwargs):
+        if kind == "sector_mainline":
+            return {
+                "items": [
+                    {
+                        "target_key": "BK1",
+                        "trade_date": "2026-12-01",
+                        "verdict": "主线",
+                    }
+                ],
+                "total": 1,
+            }
+        if kind == "market_sentiment":
+            return {
+                "items": [
+                    {
+                        "trade_date": "2026-12-01",
+                        "verdict": "修复",
+                        "axes_json": {"broken_rate": 0.15},
+                    }
+                ],
+                "total": 1,
+            }
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(prediction_store, "list_events", fake_events)
+
+
+def test_context_inputs_wires_three_axes(monkeypatch):
+    _patch_context_sources(monkeypatch)
+
+    money, sector, sentiment = incremental_engine._context_inputs(
+        CODE, "2026-12-01", True
+    )
+
+    assert money == {
+        "main_net": 10_000_000.0,
+        "main_net_ratio": pytest.approx(0.06),
+        "consecutive_days": 3,
+        "retail_net": -3_000_000.0,
+    }
+    assert sector == {
+        "is_mainline": True,
+        "trend_aligned": True,
+        "rank_pct": 0.0,
+    }
+    assert sentiment == {"cycle": "修复", "broken_ratio": 0.15}
+
+    score, ctx = incremental_engine._context_columns(CODE, "2026-12-01", True)
+    assert score is not None
+    assert 0 <= score <= CONTEXT_MAX
+    assert ctx["missing"] == []
+
+
+def test_context_inputs_stale_money_is_missing(monkeypatch):
+    _patch_context_sources(
+        monkeypatch,
+        money=[
+            {
+                "trade_date": "2026-11-01",
+                "main_net_inflow": 10_000_000.0,
+                "main_streak_days": 3,
+            }
+        ],
+    )
+
+    money, _, _ = incremental_engine._context_inputs(CODE, "2026-12-01", True)
+
+    assert money is None
+
+
+def test_context_inputs_missing_data_yields_none(monkeypatch):
+    _patch_context_sources(
+        monkeypatch, money=[], sectors=[], members={}, structures=[]
+    )
+    from WebAPI.predictions import prediction_store
+
+    monkeypatch.setattr(
+        prediction_store, "list_events", lambda **kwargs: {"items": []}
+    )
+
     assert incremental_engine._context_inputs(CODE, "2026-12-01", True) == (
-        None, None, None
+        None,
+        None,
+        None,
     )
     score, ctx = incremental_engine._context_columns(CODE, "2026-12-01", True)
     assert score is None
     assert ctx["missing"] == ["money_flow", "sector", "sentiment"]
+
+
+def test_context_inputs_without_code_is_none():
+    assert incremental_engine._context_inputs(None, "2026-12-01", True) == (
+        None,
+        None,
+        None,
+    )
 
 
 def test_context_columns_swallows_input_errors(monkeypatch):
@@ -329,3 +489,19 @@ def test_legacy_rows_stay_null(pg_conn, monkeypatch):
     # 存量行 = 未评估（NULL），不是 0
     assert item["context_score"] is None
     assert item["context_json"] is None
+
+
+def test_context_write_switch_defaults_on(monkeypatch):
+    monkeypatch.delenv("BSP_CONTEXT_WRITE", raising=False)
+    assert incremental_engine._context_write_enabled() is True
+
+
+def test_context_write_switch_disables_live_column(monkeypatch):
+    monkeypatch.setenv("BSP_CONTEXT_WRITE", "0")
+
+    score, ctx = incremental_engine._context_columns_live(
+        CODE, "2026-12-01", True
+    )
+
+    assert score is None
+    assert ctx == {"disabled": "BSP_CONTEXT_WRITE=0"}
