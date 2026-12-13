@@ -345,6 +345,7 @@ def test_post_chain_continues_after_one_failure(monkeypatch):
         "sentiment_judge",
         "sector_snapshot",
         "money_flow_snapshot",
+        "sector_flow_judge",
         "factor_snapshot",
         "market_review",
     ]
@@ -379,6 +380,7 @@ def test_post_chain_notifies_each_failure(monkeypatch):
         "sentiment_judge",
         "sector_snapshot",
         "money_flow_snapshot",
+        "sector_flow_judge",
         "factor_snapshot",
         "market_review",
     ]

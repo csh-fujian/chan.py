@@ -31,7 +31,7 @@ from pathlib import Path
 from ..alerts import alert_engine
 from ..notify import notifier
 from ..predictions import outcome as prediction_outcome
-from ..predictions import sentiment
+from ..predictions import sector_flow, sentiment
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -91,6 +91,9 @@ POST_STEPS = (
         "money_flow_snapshot",
         lambda today: _run_snapshot_script("snapshot_money_flow.py", today),
     ),
+    # 板块资金方向/持续性（Phase 3 Task 3.4）：读 sector_daily（+ money_flow 已有的
+    # 个股资金流），读取失败不写状态行。
+    ("sector_flow_judge", lambda today: sector_flow.judge_and_persist(today)),
     ("factor_snapshot", lambda today: _run_snapshot_script("snapshot_factor.py", today)),
     # 大盘复盘（模板 + 可选 LLM 摘要 + 推送）；失败只记日志，不中断链路。
     ("market_review", lambda today: review_service.generate(today)),

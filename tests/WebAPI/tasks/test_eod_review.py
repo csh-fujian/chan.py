@@ -15,6 +15,7 @@ _EXPECTED_KINDS = [
     "sentiment_judge",
     "sector_snapshot",
     "money_flow_snapshot",
+    "sector_flow_judge",
     "factor_snapshot",
     "market_review",
 ]
