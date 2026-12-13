@@ -240,10 +240,7 @@ def test_market_close_fallback_uses_helper(monkeypatch, tmp_path):
     """wecom 收盘推送的 DuckDB 回退路径必须按级别取 autype（30m → NONE）。"""
     from WebAPI.wecom.pushers import market_close
     import WebAPI.chan_service as chan_service
-    import duckdb
 
-    seen: list[KL_TYPE] = []
-    monkeypatch.setattr(market_close, "autype_for", _hfq_sentinel(seen))
     # 主路径返回 None，逼出 DuckDB 回退分支
     monkeypatch.setattr(
         chan_service, "kline_last_timestamp", lambda symbol, kl_type: None
@@ -254,24 +251,28 @@ def test_market_close_fallback_uses_helper(monkeypatch, tmp_path):
 
     sqls: list[tuple[str, list]] = []
 
-    class _FakeConn:
-        def execute(self, sql, params=None):
-            sqls.append((sql, list(params or [])))
+    class _FakeStore:
+        """回退路径已收敛到 kl_reader；这里注入只读 store 替身。"""
+
+        def __enter__(self):
             return self
 
-        def fetchone(self):
-            return ("2026-12-01 10:00:00",)
+        def __exit__(self, *exc):
+            return False
 
-        def close(self):
-            pass
+        def execute(self, sql, params=None):
+            sqls.append((sql, list(params or [])))
+            return [("2026-12-01 10:00:00",)]
 
-    monkeypatch.setattr(duckdb, "connect", lambda *a, **k: _FakeConn())
+    from WebAPI.signals import kl_reader
+
+    monkeypatch.setattr(kl_reader, "_store", lambda: _FakeStore())
 
     ts = market_close._kline_last_timestamp("sz.000001", "K_30M")
 
     assert ts is not None
-    assert seen == [KL_TYPE.K_30M]
-    assert sqls[0][1] == ["sz.000001", "K_30M", "HFQ"]
+    # 分钟级必须取 NONE（旧实现错用 HFQ 的回归点）
+    assert sqls[0][1] == ["sz.000001", "K_30M", "NONE"]
 
 
 # ----------------------------------------------------------------------

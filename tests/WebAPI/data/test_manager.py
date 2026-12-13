@@ -188,6 +188,7 @@ def test_get_manager_singleton_uses_default_provider_order(monkeypatch):
 
     assert first is second
     assert [provider.name for provider in first.providers] == [
+        "mairui",
         "tencent",
         "sina",
         "akshare",
