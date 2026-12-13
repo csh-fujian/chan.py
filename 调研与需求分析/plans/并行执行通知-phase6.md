@@ -74,5 +74,7 @@ Phase 2/3/4/5 与 4.1 完成后恢复 Phase 6 剩余四项。四条泳道均在*
 
 **合并结果**：零冲突（共用文件 `llm_prompts.py` 的 6.5/6.4 改动是相邻不相交 hunk；`kinds.py` 的 Phase 3 与 6.1 新增也在不同 hunk）。合并后门禁 **1497 passed / 244 skipped**，`Debug/test_agent_tools.py` / `Debug/test_push_renderer.py` 均 `ALL PASS`；`eod.POST_STEPS` 中 `style_judge` 位于 `mainline_judge` 之后、`ebb_judge` 之前。
 
+**合并后独立审查**：3 Major（6.3 路由选不到 analysis、6.3 结构工具承担因子成本、6.1 单维绕过差距门槛）+ 若干 Minor，已修 `e6edebc`；最终门禁 **1517 passed / 244 skipped**，三个 Debug 冒烟（含 `test_agent_router`）全部 `ALL PASS`。
+
 四条 lane 的 worktree 与分支已在合并后清理，当前只剩 main 工作树。
 
