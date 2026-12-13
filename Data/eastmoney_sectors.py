@@ -25,8 +25,11 @@ import argparse
 import json
 import logging
 import os
+import re
+import unicodedata
 from datetime import datetime
 
+from ChanAnalyse.DataAPI.sector_code import normalize_sector_code
 from WebAPI.data.providers.eastmoney_client import EastmoneyClient, EastmoneyError
 
 log = logging.getLogger("eastmoney_sectors")
@@ -43,6 +46,9 @@ _FS = {
 DEFAULT_PAGE_SIZE = 100
 # 翻页上限，防御接口异常时无限循环（概念板块共约 576 个，6 页足够）。
 DEFAULT_MAX_PAGES = 100
+
+# 对照时去掉的名称后缀（只影响比较，不影响落库名称）。
+_NAME_SUFFIX = "概念"
 
 
 def _diff_rows(payload: dict) -> list[dict]:
@@ -242,6 +248,97 @@ def load_sector_list(path: str, kind: str | None = None) -> list[dict] | None:
         if isinstance(rows, list):
             return rows or None
     return None
+
+
+def normalize_sector_name(name) -> str:
+    """板块名归一（**仅用于对照**，不改写落库名称）。
+
+    规则：NFKC（全角→半角、罗马数字 Ⅱ→II）、去掉所有空白、去掉末尾的
+    「概念」后缀。目的只是让「华为昇腾」与「华为昇腾概念」能对上，不做任何
+    模糊匹配或相似度配对。
+    """
+    text = unicodedata.normalize("NFKC", str(name))
+    text = re.sub(r"\s+", "", text)
+    if text.endswith(_NAME_SUFFIX) and len(text) > len(_NAME_SUFFIX):
+        text = text[: -len(_NAME_SUFFIX)]
+    return text
+
+
+def _index_by_code(rows) -> tuple[dict[str, str], list[str]]:
+    """``[{"code","name"}]`` → ``({裸码: name}, 重复码列表)``（先到先得）。"""
+    index: dict[str, str] = {}
+    duplicates: list[str] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        raw_code = row.get("code")
+        if raw_code is None:
+            continue
+        code = normalize_sector_code(raw_code)
+        if not code:
+            continue
+        if code in index:
+            duplicates.append(code)
+            continue
+        index[code] = str(row.get("name") or "").strip()
+    return index, duplicates
+
+
+def compare_sector_codes(mairui_rows, eastmoney_rows) -> dict:
+    """麦蕊 vs 东财板块码**双向**校验（Task 7.5）。
+
+    :param mairui_rows: ``[{"code": "BK0995", "name": "华为昇腾"}, ...]``
+        （来自 Phase 2 的 ``sector_daily``，同一 ``sector_type`` 内）。
+    :param eastmoney_rows: 东财同类型板块列表（``fetch_sector_list`` 的输出）。
+
+    返回报告字典（**只描述差异，不产出映射**）：
+
+    - ``both`` / ``mairui_only`` / ``eastmoney_only``：交集与两侧差集；
+    - ``name_mismatch``：两码都在、但归一后名称不同（人工确认项）；
+    - ``coverage``：麦蕊板块码被东财覆盖的比例（``len(both)/len(mairui)``）；
+    - ``name_match_rate``：交集内归一名称一致的比例；
+    - ``needs_map``：麦蕊存在东财没有的码 → **必须人工建映射表**。
+
+    ``mairui_only`` 里的每一个码都必须原样出现在 ``unmapped`` 中，绝不静默
+    丢弃，也绝不按名称相似度自动配对（计划明令禁止）。
+    """
+    mairui, mairui_dupes = _index_by_code(mairui_rows)
+    eastmoney, eastmoney_dupes = _index_by_code(eastmoney_rows)
+
+    both = sorted(set(mairui) & set(eastmoney))
+    mairui_only = sorted(set(mairui) - set(eastmoney))
+    eastmoney_only = sorted(set(eastmoney) - set(mairui))
+
+    name_mismatch = [
+        {
+            "code": code,
+            "mairui_name": mairui[code],
+            "eastmoney_name": eastmoney[code],
+        }
+        for code in both
+        if normalize_sector_name(mairui[code])
+        != normalize_sector_name(eastmoney[code])
+    ]
+
+    return {
+        "mairui_count": len(mairui),
+        "eastmoney_count": len(eastmoney),
+        "both_count": len(both),
+        "mairui_only": [{"code": c, "name": mairui[c]} for c in mairui_only],
+        "eastmoney_only": [{"code": c, "name": eastmoney[c]} for c in eastmoney_only],
+        "name_mismatch": name_mismatch,
+        "duplicate_codes": {
+            "mairui": sorted(set(mairui_dupes)),
+            "eastmoney": sorted(set(eastmoney_dupes)),
+        },
+        "coverage": (len(both) / len(mairui)) if mairui else None,
+        "name_match_rate": (
+            (len(both) - len(name_mismatch)) / len(both) if both else None
+        ),
+        # 只有「麦蕊有、东财没有」才需要映射表（拿不到 K 线）；反向差集只需报告。
+        "needs_map": bool(mairui_only),
+        "unmapped": [{"code": c, "name": mairui[c]} for c in mairui_only],
+    }
 
 
 def main(argv=None) -> int:
