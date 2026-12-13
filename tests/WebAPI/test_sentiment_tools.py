@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 from WebAPI.agents import registry, runner
 from WebAPI.agents.tools import sentiment as tool
 
@@ -92,6 +94,15 @@ def test_user_role_absent_from_schema_properties():
 def test_tool_min_role_is_viewer():
     for name in _NEW_TOOLS:
         assert registry.TOOL_MIN_ROLE[name] == "viewer"
+
+
+def test_market_sentiment_schema_exposes_date_param():
+    """工具参数名与函数签名一致（runner 按签名注入，名字不一致会被丢弃）。"""
+    properties = registry.TOOL_SPECS["get_market_sentiment"]["function"]["parameters"][
+        "properties"
+    ]
+    assert set(properties) == {"date"}
+    assert "date" in inspect.signature(tool.get_market_sentiment).parameters
 
 
 def test_tools_listed_in_agent_prompts():

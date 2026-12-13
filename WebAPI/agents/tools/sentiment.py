@@ -145,14 +145,14 @@ def _format_sentiment(event: dict) -> str:
     return "\n".join(lines)
 
 
-def get_market_sentiment(date_text: str = "") -> str:
+def get_market_sentiment(date: str = "") -> str:
     """查询某交易日（默认最新）的市场情绪状态判定。
 
     参数只含业务字段；``user_role`` 由 runner 按签名注入，LLM 无法伪造。
     """
-    value = str(date_text or "").strip()
+    value = str(date or "").strip()
     if value and not _DATE_RE.match(value):
-        return _fit(f"日期格式应为 YYYY-MM-DD，收到 {date_text!r}。")
+        return _fit(f"日期格式应为 YYYY-MM-DD，收到 {date!r}。")
     try:
         event = _sentiment_event(value)
     except Exception:

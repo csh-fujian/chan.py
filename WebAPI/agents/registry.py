@@ -365,7 +365,7 @@ TOOL_SPECS: dict[str, dict] = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "date_text": {
+                    "date": {
                         "type": "string",
                         "description": "交易日 YYYY-MM-DD；空串表示最新一条判定",
                     }

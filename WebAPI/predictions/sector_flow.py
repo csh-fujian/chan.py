@@ -362,13 +362,15 @@ def judge_and_persist(trade_date: str) -> dict:
         return {"persisted": 0, "skipped": len(today_rows), "reason": "无可判定行"}
 
     result = prediction_store.upsert_kind(predictions, KIND)
-    persisted = (
-        len(result.get("added") or []) + int(result.get("updated") or 0)
-        if result.get("persisted")
-        else 0
-    )
+    if not result.get("persisted"):
+        return {"persisted": 0, "skipped": len(predictions), "unchanged": 0}
+    added = len(result.get("added") or [])
+    updated = int(result.get("updated") or 0)
     return {
-        "persisted": persisted,
-        "skipped": 0 if result.get("persisted") else len(predictions),
+        # ``persisted`` 只算真正写入的行；同日重跑内容未变时
+        # ``added=updated=0``，用 ``unchanged`` 区分「跑成功但无需改」。
+        "persisted": added + updated,
+        "skipped": 0,
+        "unchanged": max(0, len(predictions) - added - updated),
         "backfilled": bool(result.get("backfilled")),
     }

@@ -245,6 +245,20 @@ def test_rank_change_from_previous_day(monkeypatch):
     assert axes["BK0001"]["rank_change"] == -1
 
 
+def test_same_day_rerun_reports_unchanged(monkeypatch):
+    """同日重跑内容未变：upsert 成功但 added/updated 为 0，用 unchanged 表示。"""
+    _patch_reader(monkeypatch, [_row()])
+    monkeypatch.setattr(
+        sector_flow.prediction_store,
+        "upsert_kind",
+        lambda predictions, kind: {"added": [], "updated": 0, "persisted": True},
+    )
+
+    out = sector_flow.judge_and_persist("2026-12-11")
+
+    assert out == {"persisted": 0, "skipped": 0, "unchanged": 1, "backfilled": False}
+
+
 def test_no_per_stock_http_calls(monkeypatch):
     """聚合只用已落库数据：一次都不能调用麦蕊客户端。"""
     from ChanAnalyse.DataAPI import mairui_client
