@@ -203,6 +203,14 @@ def test_invalid_code_returns_guidance():
     assert "无法识别股票代码" in text
 
 
+def test_missing_code_returns_guidance_not_type_error():
+    """review m8：LLM 漏传 code 时返回引导文案，不能抛 TypeError。"""
+    text = tool.get_money_flow()
+
+    assert "无法识别股票代码" in text
+    assert "不构成投资建议" in text
+
+
 # ---------------------------------------------------------------------------
 # get_sector_ranking
 # ---------------------------------------------------------------------------
@@ -248,7 +256,9 @@ def test_no_data_returns_text_not_exception(monkeypatch):
         lambda **kwargs: {"items": [], "total": 0},
     )
     monkeypatch.setattr(tool.kl_reader, "money_flow", lambda code, days=60: [])
-    monkeypatch.setattr(tool.kl_reader, "sector_daily", lambda day: [])
+    monkeypatch.setattr(
+        tool.kl_reader, "sector_daily_range", lambda start, end, sector_type=None: []
+    )
 
     assert "暂无情绪判定数据" in tool.get_market_sentiment()
     assert "暂无资金流数据" in tool.get_money_flow("600519")
@@ -270,7 +280,7 @@ def test_reader_exception_returns_text_not_exception(monkeypatch):
         raise RuntimeError("duckdb locked")
 
     monkeypatch.setattr(tool.kl_reader, "money_flow", _boom)
-    monkeypatch.setattr(tool.kl_reader, "sector_daily", _boom)
+    monkeypatch.setattr(tool.kl_reader, "sector_daily_range", _boom)
 
     assert "暂无资金流数据" in tool.get_money_flow("600519")
     assert "暂无板块资金数据" in tool.get_sector_ranking()

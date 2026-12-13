@@ -141,6 +141,8 @@ def test_warming_requires_rising_streak_and_low_broken_rate():
     deltas = out["axes_json"]["deltas"]
     assert deltas["limit_up_count"] == 5
     assert deltas["streak_pct_prev"] < out["axes_json"]["percentiles"]["max_streak"]
+    # score 的环比项用真实幅度分位（不是常数 1.0）
+    assert deltas["limit_up_count_pct"] is not None
     assert out["verdict"] == sentiment.VERDICT_WARM
     assert out["axes_json"]["rule"] == "warming"
 
@@ -155,8 +157,9 @@ def test_conflicting_hits_recorded_but_priority_applied():
 
     out = _compute(rows)
 
-    verdicts = [hit["verdict"] for hit in out["axes_json"]["hits"]]
-    assert verdicts == [sentiment.VERDICT_EBB, sentiment.VERDICT_ICE]
+    # 两条退潮子规则与冰点同时成立：三条都留在 hits 里，判定取优先级最高的退潮。
+    rules = [hit["rule"] for hit in out["axes_json"]["hits"]]
+    assert rules == ["ebb_broken_streak", "ebb_limit_up_drop", "ice_point"]
     assert out["verdict"] == sentiment.VERDICT_EBB
 
 
@@ -175,6 +178,40 @@ def test_missing_indicator_is_skipped_not_zero():
     assert out["verdict"] != sentiment.VERDICT_CLIMAX
     assert out["verdict"] == sentiment.VERDICT_UNCLEAR
     assert "seal_ratio_mean" in out["evidence_json"]["indicators_missing"]
+
+
+def test_single_sample_indicator_percentile_is_none():
+    """🔴 review M2：窗口行数够、但某指标只有 1 个有效值时，分位必须 None。
+
+    否则 ``<=`` 计数口径下分位恒 1.0，高潮会被单个封成比样本触发。
+    """
+    rows = _base(
+        max_streak=[1, 2, 3, 4, 5] * 5,
+        seal_ratio_mean=[None] * 24 + [10.0],
+    )
+
+    out = _compute(rows)
+
+    axes = out["axes_json"]
+    assert axes["indicator_samples"]["seal_ratio_mean"] == 1
+    assert axes["percentiles"]["seal_ratio_mean"] is None
+    assert out["verdict"] != sentiment.VERDICT_CLIMAX
+
+
+def test_flat_streak_is_not_warming():
+    """🔴 review M1：连板高度持平不能判「分位上升」（此前分母不一致导致误判）。"""
+    rows = _base(
+        max_streak=[5] * 25,  # 今日与昨日都是 5
+        broken_rate=[0.5] * 24 + [0.1],
+        limit_up_count=[40] * 24 + [45],
+    )
+
+    out = _compute(rows)
+
+    axes = out["axes_json"]
+    assert axes["deltas"]["limit_up_count"] == 5
+    assert axes["percentiles"]["max_streak"] == axes["deltas"]["streak_pct_prev"]
+    assert out["verdict"] != sentiment.VERDICT_WARM
 
 
 def test_unclear_when_no_rule_matches():
@@ -200,6 +237,10 @@ def test_evidence_json_contains_window_and_raw_row():
     assert evidence["window"]["end"] == rows[-1]["trade_date"]
     assert evidence["window"]["samples"] == 25
     assert evidence["window"]["min_samples"] == sentiment.SENTIMENT_MIN_SAMPLES
+    # 窗口内各日参与列可离线复现分位（review m9）
+    assert len(evidence["window_rows"]) == 25
+    assert evidence["window_rows"][-1]["trade_date"] == rows[-1]["trade_date"]
+    assert evidence["window_rows"][-1]["limit_up_count"] == rows[-1]["limit_up_count"]
     # dedup_key 与 kinds 注释同构
     assert out["dedup_key"] == (
         f"market_sentiment:market:cn:{rows[-1]['trade_date']}"

@@ -195,6 +195,7 @@ def compute_sector_flow(
     streak, capped = streak_days(row, history or [])
     divergence = main_retail_divergence(members)
     score = _score(row, history or [])
+    history_series = _series_of(history)
 
     axes = {
         "scope": SCOPE,
@@ -207,9 +208,13 @@ def compute_sector_flow(
         "streak_days": streak,
         "streak_capped": capped,
         "concentration": concentration_value,
+        # 集中度是**同 sector_type 组内**的指标（概念与行业不是同一池子），
+        # 同组每一行的值相同；标明 scope 防止下游误读为「该板块自身集中度」。
+        "concentration_scope": "sector_type",
         "main_retail_divergence": divergence,
         "rank_today": rank_today,
         "rank_prev": rank_prev,
+        "rank_scope": "sector_type",
         "rank_change": (
             rank_prev - rank_today
             if rank_prev is not None and rank_today is not None
@@ -221,10 +226,10 @@ def compute_sector_flow(
         "trade_date": day,
         "raw": row,
         "history": {
-            "days": len(_series_of(history)),
+            "days": len(history_series),
             "max_days": SECTOR_FLOW_STREAK_DAYS,
-            "start": str(_series_of(history)[0].get("trade_date") or "")[:10]
-            if history
+            "start": str(history_series[0].get("trade_date") or "")[:10]
+            if history_series
             else "",
             "end": day,
         },
@@ -255,20 +260,23 @@ def _shift(day: str, offset: int) -> str:
 
 
 def _load_history(trade_date: str) -> list[list[dict]]:
-    """近 ``SECTOR_FLOW_STREAK_DAYS`` 个有数据的交易日截面（最近的一天在前）。"""
-    days: list[list[dict]] = []
-    cursor = trade_date
-    # 日历日回看留一倍冗余（周末/节假日），最多找 2×N 天。
-    for _ in range(SECTOR_FLOW_STREAK_DAYS * 2 + 1):
-        cursor = _shift(cursor, -1)
-        if not cursor:
-            break
-        rows = kl_reader.sector_daily(cursor)
-        if rows:
-            days.append(rows)
-            if len(days) >= SECTOR_FLOW_STREAK_DAYS:
-                break
-    return days
+    """近 ``SECTOR_FLOW_STREAK_DAYS`` 个有数据的交易日截面（最近的一天在前）。
+
+    一次区间查询后按 ``trade_date`` 分组（review m5）：此前逐日历日调用
+    ``kl_reader.sector_daily`` 会为每天新建一个只读连接（最多 21 次空跑）。
+    """
+    start = _shift(trade_date, -(SECTOR_FLOW_STREAK_DAYS * 2 + 1))
+    if not start:
+        return []
+    rows = kl_reader.sector_daily_range(start, trade_date)
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        day = str(row.get("trade_date") or "")[:10]
+        if not day or day >= trade_date:
+            continue
+        grouped.setdefault(day, []).append(row)
+    ordered = sorted(grouped, reverse=True)[:SECTOR_FLOW_STREAK_DAYS]
+    return [grouped[day] for day in ordered]
 
 
 def _by_code(rows: list[dict]) -> dict[str, dict]:
@@ -337,8 +345,15 @@ def judge_and_persist(trade_date: str) -> dict:
     concentration_by_type = {
         key: concentration(rows) for key, rows in groups.items()
     }
-    rank_today = _rank_map(today_rows)
-    rank_prev = _rank_map(prev_rows)
+    prev_groups: dict[str, list[dict]] = {}
+    for row in prev_rows:
+        prev_groups.setdefault(str(row.get("sector_type") or ""), []).append(row)
+    # 排名与集中度同口径：都在**同 sector_type 组内**排（review m4）。
+    rank_today: dict[str, int] = {}
+    rank_prev: dict[str, int] = {}
+    for key, rows in groups.items():
+        rank_today.update(_rank_map(rows))
+        rank_prev.update(_rank_map(prev_groups.get(key, [])))
 
     predictions: list[dict] = []
     for row in today_rows:

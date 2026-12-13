@@ -47,6 +47,14 @@ SCOPE = "market"
 #: 滚动窗口（交易日）与最小样本门槛；样本不足时判「样本不足」而非硬给结论。
 SENTIMENT_WINDOW_DAYS = int(os.environ.get("SENTIMENT_WINDOW_DAYS", "60"))
 SENTIMENT_MIN_SAMPLES = int(os.environ.get("SENTIMENT_MIN_SAMPLES", "20"))
+#: 单个指标的**有效值**门槛：窗口行数够但某列只有 1~2 个非空值时，``<=`` 计数
+#: 口径下分位恒为 1.0（review M2）。默认取 ``max(5, 窗口门槛 // 4)``。
+SENTIMENT_MIN_INDICATOR_SAMPLES = int(
+    os.environ.get(
+        "SENTIMENT_MIN_INDICATOR_SAMPLES",
+        str(max(5, SENTIMENT_MIN_SAMPLES // 4)),
+    )
+)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -167,6 +175,28 @@ def _inv(value: float | None) -> float | None:
     return None if value is None else 1.0 - value
 
 
+def _delta_percentile(
+    window: list[dict], column: str, delta: float | None
+) -> float | None:
+    """今日环比在「窗口内历史逐日环比」中的分位（score 的幅度项）。
+
+    用真实幅度的分位替代常数 1.0（review m2）：环比跌得越深，分位越低；
+    历史环比样本不足（``SENTIMENT_MIN_INDICATOR_SAMPLES``）→ ``None``，
+    该指标不参与 score，也不影响规则是否命中。
+    """
+    if delta is None:
+        return None
+    values = [_num(row.get(column)) for row in window]
+    deltas = [
+        current - previous
+        for previous, current in zip(values, values[1:])
+        if previous is not None and current is not None
+    ]
+    if len(deltas) < SENTIMENT_MIN_INDICATOR_SAMPLES:
+        return None
+    return sum(1 for value in deltas if value <= delta) / len(deltas)
+
+
 def compute_sentiment(
     trade_date: str, today_row: dict, series: list[dict]
 ) -> dict | None:
@@ -193,6 +223,7 @@ def compute_sentiment(
         column: _num(today_row.get(column)) for column, _label in INDICATORS
     }
     indicator_samples: dict[str, int] = {}
+    indicator_values: dict[str, list[float]] = {}
     percentiles: dict[str, float | None] = {}
     for column, _label in INDICATORS:
         values = [
@@ -201,9 +232,13 @@ def compute_sentiment(
             if value is not None
         ]
         indicator_samples[column] = len(values)
+        indicator_values[column] = values
         percentiles[column] = (
             _percentile(values, current[column])
+            # 窗口行数够 + **该指标有效值够**（review M2）：只有 1 个非空值时
+            # 分位恒 1.0，是噪声不是信号，显式 None。
             if samples >= SENTIMENT_MIN_SAMPLES
+            and len(values) >= SENTIMENT_MIN_INDICATOR_SAMPLES
             else None
         )
 
@@ -215,19 +250,18 @@ def compute_sentiment(
         if current["limit_up_count"] is not None and prev_limit_up is not None
         else None
     )
-    # 连板高度分位「今日 > 昨日」：昨日值在「不含今日」的窗口里的分位。
-    prev_window = window[:-1]
+    # 连板高度分位「今日 > 昨日」：**同一窗口**里比较今日值与昨日值的分位
+    # （review M1）。此前昨日分位用 N-1 行、今日用 N 行，分母不一致，导致
+    # 持平也被判上升：``(c+1)/N > c/(N-1)`` 除 c 为窗口最大值外恒成立。
     prev_streak = _num(prev.get("max_streak")) if prev else None
-    prev_streak_values = [
-        value
-        for value in (_num(row.get("max_streak")) for row in prev_window)
-        if value is not None
-    ]
+    streak_values = indicator_values["max_streak"]
     streak_pct_prev = (
-        _percentile(prev_streak_values, prev_streak)
+        _percentile(streak_values, prev_streak)
         if samples >= SENTIMENT_MIN_SAMPLES
+        and len(streak_values) >= SENTIMENT_MIN_INDICATOR_SAMPLES
         else None
     )
+    limit_up_delta_pct = _delta_percentile(window, "limit_up_count", delta_limit_up)
 
     p_limit_up = percentiles["limit_up_count"]
     p_streak = percentiles["max_streak"]
@@ -241,6 +275,7 @@ def compute_sentiment(
         "indicator_samples": indicator_samples,
         "deltas": {
             "limit_up_count": delta_limit_up,
+            "limit_up_count_pct": limit_up_delta_pct,
             "prev_trade_date": str(prev.get("trade_date") or "")[:10] if prev else "",
             "streak_pct_prev": streak_pct_prev,
         },
@@ -257,7 +292,17 @@ def compute_sentiment(
             "samples": samples,
             "max_days": SENTIMENT_WINDOW_DAYS,
             "min_samples": SENTIMENT_MIN_SAMPLES,
+            "min_indicator_samples": SENTIMENT_MIN_INDICATOR_SAMPLES,
         },
+        # 窗口内各日的参与列一并存下：market_daily 日后被回补/修正时，
+        # 仍能离线复现当时算出的分位（review m9）。
+        "window_rows": [
+            {
+                "trade_date": str(row.get("trade_date") or "")[:10],
+                **{column: _num(row.get(column)) for column, _l in INDICATORS},
+            }
+            for row in window
+        ],
         "indicators_used": [column for column, _l in INDICATORS],
         "indicators_missing": [
             column for column, _l in INDICATORS if current[column] is None
@@ -270,6 +315,8 @@ def compute_sentiment(
         return _row(day, VERDICT_INSUFFICIENT, None, axes, evidence)
 
     # 命中判定：先收集全部命中（不隐藏冲突），再按优先级取一条。
+    # 同一 verdict 的两条子规则用独立 ``if``（review m1）：计划要求 hits
+    # 列出全部命中项，``elif`` 会在两者同时成立时只留第一条。
     hits: list[dict] = []
     if _ge(p_streak, CLIMAX_STREAK_PCT) and _ge(p_seal, CLIMAX_SEAL_PCT):
         hits.append(
@@ -287,12 +334,12 @@ def compute_sentiment(
                 "score": _mean_score([p_broken, _inv(p_streak)]),
             }
         )
-    elif _le(p_limit_up, EBB_LIMIT_PCT) and delta_limit_up is not None and delta_limit_up < 0:
+    if _le(p_limit_up, EBB_LIMIT_PCT) and delta_limit_up is not None and delta_limit_up < 0:
         hits.append(
             {
                 "verdict": VERDICT_EBB,
                 "rule": "ebb_limit_up_drop",
-                "score": _mean_score([_inv(p_limit_up), 1.0]),
+                "score": _mean_score([_inv(p_limit_up), _inv(limit_up_delta_pct)]),
             }
         )
     if _le(p_limit_up, ICE_LIMIT_PCT) and _le(p_streak, ICE_STREAK_PCT):
@@ -315,7 +362,7 @@ def compute_sentiment(
             {
                 "verdict": VERDICT_WARM,
                 "rule": "warming",
-                "score": _mean_score([_inv(p_broken), 1.0]),
+                "score": _mean_score([_inv(p_broken), limit_up_delta_pct]),
             }
         )
 

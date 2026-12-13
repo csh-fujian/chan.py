@@ -164,14 +164,19 @@ def get_market_sentiment(date: str = "") -> str:
 
 
 # ---------------------------------------------------------------- 个股资金流
-def get_money_flow(code: str, days: int = 5) -> str:
+def get_money_flow(code: str = "", days: int = 5) -> str:
     """查询个股近 N 个交易日的主力/散户资金流（``days`` 夹到 1~60）。
 
     参数只含业务字段；``user_role`` 由 runner 按签名注入，LLM 无法伪造。
     """
-    from ChanAnalyse.DataAPI.mairui_fields import normalize_stock_code
+    try:
+        from ChanAnalyse.DataAPI.mairui_fields import normalize_stock_code
 
-    normalized = normalize_stock_code(code)
+        normalized = normalize_stock_code(code)
+    except Exception:
+        # import/归一失败都按「暂无数据」处理：工具契约是永不抛异常。
+        log.exception("get_money_flow 代码归一失败: code=%r", code)
+        return _fit(_NO_MONEY_FLOW_TEXT)
     if normalized is None:
         return _fit(f"无法识别股票代码 {code!r}，请提供 6 位代码或 sh./sz. 前缀代码。")
     try:
@@ -228,13 +233,23 @@ def get_money_flow(code: str, days: int = 5) -> str:
 
 # ---------------------------------------------------------------- 板块排行
 def _latest_sector_rows() -> tuple[str, list[dict]]:
-    """最近一个有数据的交易日板块截面（从今天往回最多找 10 个日历日）。"""
-    for offset in range(10):
-        day = (date.today() - timedelta(days=offset)).isoformat()
-        rows = kl_reader.sector_daily(day)
-        if rows:
-            return day, rows
-    return "", []
+    """最近一个有数据的交易日板块截面（区间查询一次，回看 20 个日历日）。
+
+    回看 20 天而非 10 天：长假（如春节休市 11 天）后首个交易日、当日快照
+    尚未落库时，距上一交易日可能超过 10 天（review m7）。
+    """
+    end = date.today().isoformat()
+    start = (date.today() - timedelta(days=20)).isoformat()
+    rows = kl_reader.sector_daily_range(start, end)
+    if not rows:
+        return "", []
+    latest = max(str(row.get("trade_date") or "")[:10] for row in rows)
+    day_rows = [
+        row
+        for row in rows
+        if str(row.get("trade_date") or "")[:10] == latest
+    ]
+    return latest, day_rows
 
 
 def get_sector_ranking(kind: str = "change", limit: int = 10) -> str:

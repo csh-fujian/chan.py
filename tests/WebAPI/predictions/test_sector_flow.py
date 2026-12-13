@@ -141,6 +141,8 @@ def test_row_keeps_none_divergence():
 
     assert prediction["axes_json"]["main_retail_divergence"] is None
     assert prediction["axes_json"]["concentration"] == 0.4
+    assert prediction["axes_json"]["concentration_scope"] == "sector_type"
+    assert prediction["axes_json"]["rank_scope"] == "sector_type"
     assert prediction["dedup_key"] == "sector_flow:sector:BK0001:2026-12-11"
     assert prediction["target_type"] == "sector"
     assert prediction["evidence_json"]["members_available"] is False
@@ -170,14 +172,25 @@ def test_score_none_with_short_history_and_percentile_later():
 
 
 def _patch_reader(monkeypatch, today_rows: list[dict], history_rows=None):
+    """当日走 ``sector_daily``，历史走**一次** ``sector_daily_range``（review m5）。"""
     history_rows = history_rows or {}
+    calls: list = []
 
     def fake_sector_daily(day, sector_type=None):
         if day == "2026-12-11":
             return today_rows
-        return history_rows.get(day, [])
+        raise AssertionError("历史不应逐日调用 sector_daily（应走区间查询）")
+
+    def fake_range(start, end, sector_type=None):
+        calls.append((start, end))
+        rows: list[dict] = []
+        for items in history_rows.values():
+            rows.extend(items)
+        return rows
 
     monkeypatch.setattr(sector_flow.kl_reader, "sector_daily", fake_sector_daily)
+    monkeypatch.setattr(sector_flow.kl_reader, "sector_daily_range", fake_range)
+    return calls
 
 
 def test_upstream_failure_writes_nothing(monkeypatch):
@@ -243,6 +256,50 @@ def test_rank_change_from_previous_day(monkeypatch):
     assert axes["BK0002"]["rank_prev"] == 2
     assert axes["BK0002"]["rank_change"] == 1
     assert axes["BK0001"]["rank_change"] == -1
+
+
+def test_history_loaded_with_single_range_query(monkeypatch):
+    """历史序列用一次区间查询（review m5），不逐日新建连接。"""
+    calls = _patch_reader(
+        monkeypatch,
+        [_row()],
+        {"2026-12-10": [_row(trade_date="2026-12-10", net_inflow=1.0)]},
+    )
+    monkeypatch.setattr(
+        sector_flow.prediction_store,
+        "upsert_kind",
+        lambda predictions, kind: {"added": [], "updated": 1, "persisted": True},
+    )
+
+    out = sector_flow.judge_and_persist("2026-12-11")
+
+    assert out["persisted"] == 1
+    assert len(calls) == 1
+
+
+def test_rank_is_per_sector_type(monkeypatch):
+    """排名与集中度同口径（review m4）：行业组内第 1 不等于全池第 1。"""
+    captured: list = []
+    today = [
+        _row(net_inflow=10.0),
+        _row(sector_code="BK0002", net_inflow=20.0),
+        _row(sector_code="BK0100", sector_type="csrc_industry", net_inflow=0.5),
+    ]
+    _patch_reader(monkeypatch, today)
+    monkeypatch.setattr(
+        sector_flow.prediction_store,
+        "upsert_kind",
+        lambda predictions, kind: captured.append(predictions)
+        or {"added": [], "updated": len(predictions), "persisted": True},
+    )
+
+    sector_flow.judge_and_persist("2026-12-11")
+
+    axes = {item["target_key"]: item["axes_json"] for item in captured[0]}
+    assert axes["BK0002"]["rank_today"] == 1  # concept 组内
+    assert axes["BK0001"]["rank_today"] == 2
+    # 行业组只有 1 个板块：全池排第 3，但组内第 1
+    assert axes["BK0100"]["rank_today"] == 1
 
 
 def test_same_day_rerun_reports_unchanged(monkeypatch):

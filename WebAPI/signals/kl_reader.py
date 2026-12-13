@@ -350,6 +350,19 @@ def sector_daily_series(sector_code: str, start: str, end: str) -> list[dict]:
     return _query_series("sector_daily", "trade_date", start, end, {"sector_code": sector_code})
 
 
+def sector_daily_range(
+    start: str, end: str, sector_type: str | None = None
+) -> list[dict]:
+    """区间内**全部板块**的快照（升序，一次查询）。
+
+    Phase 3.4 的连续流入天数与排行工具需要「多日截面」：逐日调用
+    ``sector_daily`` 会一天新建一个只读连接（21 天 = 21 次），本函数把整段
+    区间合成 1 次查询，调用方按 ``trade_date`` 自行分组。
+    """
+    where = {"sector_type": sector_type} if sector_type else None
+    return _query_series("sector_daily", "trade_date", start, end, where)
+
+
 def money_flow(code: str, days: int = 60) -> list[dict]:
     """个股资金流日序列（升序，最多 ``days`` 行）。"""
     try:
