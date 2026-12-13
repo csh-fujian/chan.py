@@ -44,25 +44,37 @@ KIND = "market_sentiment"
 MARKET = "cn"
 SCOPE = "market"
 
-#: 滚动窗口（交易日）与最小样本门槛；样本不足时判「样本不足」而非硬给结论。
-SENTIMENT_WINDOW_DAYS = int(os.environ.get("SENTIMENT_WINDOW_DAYS", "60"))
-SENTIMENT_MIN_SAMPLES = int(os.environ.get("SENTIMENT_MIN_SAMPLES", "20"))
-#: 单个指标的**有效值**门槛：窗口行数够但某列只有 1~2 个非空值时，``<=`` 计数
-#: 口径下分位恒为 1.0（review M2）。默认取 ``max(5, 窗口门槛 // 4)``。
-SENTIMENT_MIN_INDICATOR_SAMPLES = int(
-    os.environ.get(
-        "SENTIMENT_MIN_INDICATOR_SAMPLES",
-        str(max(5, SENTIMENT_MIN_SAMPLES // 4)),
-    )
-)
-
-
 def _env_float(name: str, default: float) -> float:
     """分位常数允许环境变量覆盖；非法值回退默认（不因环境写错而崩）。"""
     try:
         return float(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
+
+
+def _env_int(name: str, default: int) -> int:
+    """整数门槛允许环境变量覆盖；非法值回退默认、下限 1（r2 复审）。
+
+    裸 ``int(os.environ.get(...))`` 在环境变量写错（如 ``abc``）时会在 **import
+    阶段**抛 ``ValueError``，整个 WebAPI 起不来；与 ``_env_float`` 的口径统一为
+    「非法回退默认」。下限 1 是因为 ``window[-0:]`` 等价于取整段序列，0/负值会让
+    窗口静默变成错误口径。
+    """
+    try:
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return max(1, value)
+
+
+#: 滚动窗口（交易日）与最小样本门槛；样本不足时判「样本不足」而非硬给结论。
+SENTIMENT_WINDOW_DAYS = _env_int("SENTIMENT_WINDOW_DAYS", 60)
+SENTIMENT_MIN_SAMPLES = _env_int("SENTIMENT_MIN_SAMPLES", 20)
+#: 单个指标的**有效值**门槛：窗口行数够但某列只有 1~2 个非空值时，``<=`` 计数
+#: 口径下分位恒为 1.0（review M2）。默认取 ``max(5, 窗口门槛 // 4)``。
+SENTIMENT_MIN_INDICATOR_SAMPLES = _env_int(
+    "SENTIMENT_MIN_INDICATOR_SAMPLES", max(5, SENTIMENT_MIN_SAMPLES // 4)
+)
 
 
 # 规则里的分位常数（不是绝对阈值）：只与「窗口内分位」比较。
@@ -176,17 +188,22 @@ def _inv(value: float | None) -> float | None:
 
 
 def _delta_percentile(
-    window: list[dict], column: str, delta: float | None
+    history: list[dict], column: str, delta: float | None
 ) -> float | None:
-    """今日环比在「窗口内历史逐日环比」中的分位（score 的幅度项）。
+    """今日环比在「历史逐日环比」中的分位（score 的幅度项）。
 
     用真实幅度的分位替代常数 1.0（review m2）：环比跌得越深，分位越低；
     历史环比样本不足（``SENTIMENT_MIN_INDICATOR_SAMPLES``）→ ``None``，
     该指标不参与 score，也不影响规则是否命中。
+
+    🔴 ``history`` 必须**不含今日行**（调用方传 ``window[:-1]``）：今日环比自身
+    不能进样本。含自身会把分位系统性抬高 ``(n-k)/(n(n+1))``（k = 历史环比里
+    ``<=`` 今日环比的个数，n = 历史环比个数）——今日环比处于窗口底部时偏置最大
+    （约 ``1/(n+1)``），会让退潮的 ``_inv`` 幅度项偏弱（r2 复审）。
     """
     if delta is None:
         return None
-    values = [_num(row.get(column)) for row in window]
+    values = [_num(row.get(column)) for row in history]
     deltas = [
         current - previous
         for previous, current in zip(values, values[1:])
@@ -261,7 +278,11 @@ def compute_sentiment(
         and len(streak_values) >= SENTIMENT_MIN_INDICATOR_SAMPLES
         else None
     )
-    limit_up_delta_pct = _delta_percentile(window, "limit_up_count", delta_limit_up)
+    # 历史环比样本**不含今日行**（r2 复审）：今日环比自身不进样本，避免分位被
+    # 系统性抬高；样本不足时返回 None，不影响规则命中。
+    limit_up_delta_pct = _delta_percentile(
+        window[:-1], "limit_up_count", delta_limit_up
+    )
 
     p_limit_up = percentiles["limit_up_count"]
     p_streak = percentiles["max_streak"]

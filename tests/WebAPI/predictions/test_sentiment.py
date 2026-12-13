@@ -222,6 +222,47 @@ def test_unclear_when_no_rule_matches():
     assert out["axes_json"]["hits"] == []
 
 
+def test_delta_percentile_excludes_today_own_delta():
+    """🔴 r2：今日环比自身不能进历史样本，否则分位被系统性抬高。
+
+    历史环比全为 0、今日环比 -5（低于全部历史环比）：排除自身 → 0.0；
+    含自身会算成 1/24 ≈ 0.0417（偏置 ``(n-k)/(n(n+1))`` 在今日环比处于窗口
+    底部时最大）。
+    """
+    rows = _base(limit_up_count=[40] * 24 + [35])
+
+    out = _compute(rows)
+
+    deltas = out["axes_json"]["deltas"]
+    assert deltas["limit_up_count"] == -5
+    assert deltas["limit_up_count_pct"] == 0.0
+
+
+def test_delta_percentile_needs_enough_history():
+    """历史环比样本不足门槛 → None（该幅度项不参与 score，但不影响规则命中）。"""
+    short = [{"limit_up_count": 10}, {"limit_up_count": 11}]  # 只有 1 个历史环比
+    assert sentiment._delta_percentile(short, "limit_up_count", 1.0) is None
+
+    enough = [{"limit_up_count": 10 + i} for i in range(6)]  # 5 个历史环比
+    assert sentiment._delta_percentile(enough, "limit_up_count", 1.0) == 1.0
+    assert sentiment._delta_percentile(enough, "limit_up_count", None) is None
+
+
+def test_env_int_falls_back_on_invalid_value(monkeypatch):
+    """🔴 r2：整数门槛的 env 写错不能崩 import，回退默认并夹到 ≥1。"""
+    monkeypatch.setenv("SENTIMENT_TEST_INT", "abc")
+    assert sentiment._env_int("SENTIMENT_TEST_INT", 7) == 7
+
+    monkeypatch.setenv("SENTIMENT_TEST_INT", "12")
+    assert sentiment._env_int("SENTIMENT_TEST_INT", 7) == 12
+
+    # 0/负值会让窗口切片静默变成错误口径（``[-0:]`` = 整段序列），夹到 1。
+    monkeypatch.setenv("SENTIMENT_TEST_INT", "0")
+    assert sentiment._env_int("SENTIMENT_TEST_INT", 7) == 1
+    monkeypatch.setenv("SENTIMENT_TEST_INT", "-3")
+    assert sentiment._env_int("SENTIMENT_TEST_INT", 7) == 1
+
+
 def test_evidence_json_contains_window_and_raw_row():
     rows = _base(
         max_streak=[1, 2, 3, 4, 5] * 5,

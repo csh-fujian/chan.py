@@ -358,9 +358,19 @@ def sector_daily_range(
     Phase 3.4 的连续流入天数与排行工具需要「多日截面」：逐日调用
     ``sector_daily`` 会一天新建一个只读连接（21 天 = 21 次），本函数把整段
     区间合成 1 次查询，调用方按 ``trade_date`` 自行分组。
+
+    次级按 ``sector_code`` 排序（r2 复审）：同日多行次序稳定，调用方在
+    ``net_inflow`` 并列时算出的排名才可复现。
     """
     where = {"sector_type": sector_type} if sector_type else None
-    return _query_series("sector_daily", "trade_date", start, end, where)
+    return _query_series(
+        "sector_daily",
+        "trade_date",
+        start,
+        end,
+        where,
+        order_by="trade_date, sector_code",
+    )
 
 
 def limit_pool_daily(trade_date: str, pool: str | None = None) -> list[dict]:
@@ -494,10 +504,11 @@ def _query_table(
     order_by: str | None = None,
     limit: int | None = None,
 ) -> list[dict]:
-    store = _duck_store()
-    if store is None:
-        return []
     try:
+        # 连接构造也在 try 内：失败开放要覆盖「拿不到 store」而不只是「查询失败」。
+        store = _duck_store()
+        if store is None:
+            return []
         with store:
             df = store.query(table, where=where or None, order_by=order_by)
     except Exception as e:
@@ -508,13 +519,23 @@ def _query_table(
 
 
 def _query_series(
-    table: str, date_column: str, start: str, end: str, where: dict | None = None
+    table: str,
+    date_column: str,
+    start: str,
+    end: str,
+    where: dict | None = None,
+    order_by: str | None = None,
 ) -> list[dict]:
-    """按日期列取闭区间序列（升序）；失败开放返回 ``[]``。"""
-    store = _duck_store()
-    if store is None:
-        return []
+    """按日期列取闭区间序列（升序）；失败开放返回 ``[]``。
+
+    ``order_by`` 缺省按日期列升序；需要同日多行次序稳定时传
+    「日期列, 次级列」（``DuckStore._order_clause`` 支持逗号分隔多列）。
+    """
     try:
+        # 连接构造也在 try 内（r2 复审）：构造异常同样按空处理，不抛给调用方。
+        store = _duck_store()
+        if store is None:
+            return []
         with store:
             df = store.query_between(
                 table,
@@ -522,6 +543,7 @@ def _query_series(
                 str(start)[:10],
                 str(end)[:10],
                 where=where or None,
+                order_by=order_by,
             )
     except Exception as e:
         log.warning("读取 %s 序列失败（按空处理）: %s", table, type(e).__name__)
