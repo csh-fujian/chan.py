@@ -940,6 +940,12 @@ CREATE TABLE IF NOT EXISTS sector_structure (
     PRIMARY KEY (sector_code, kl_type, trade_date)
 );
 
+-- 2026-12-13 Phase 7.6 补列：最后一个买卖点的日期与笔确认状态。
+-- 只有 has_bsp/bsp_is_buy 时无法区分「三年前的买点」与「今天的」，
+-- Phase 4 的退潮/分歧判定需要按 bsp_date 窗口 + bsp_is_sure 过滤。
+ALTER TABLE sector_structure ADD COLUMN IF NOT EXISTS bsp_date DATE;
+ALTER TABLE sector_structure ADD COLUMN IF NOT EXISTS bsp_is_sure BOOLEAN;
+
 CREATE INDEX IF NOT EXISTS idx_sector_structure_date
     ON sector_structure (trade_date DESC);
 CREATE INDEX IF NOT EXISTS idx_sector_structure_kl_date

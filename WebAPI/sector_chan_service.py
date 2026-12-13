@@ -248,6 +248,14 @@ def compute_sector_structure(
         "has_bsp": last_bsp is not None,
         "bsp_types": last_bsp.type2str() if last_bsp is not None else None,
         "bsp_is_buy": bool(last_bsp.is_buy) if last_bsp is not None else None,
+        # 新鲜度/确认度：Phase 4 按 bsp_date 窗口 + bsp_is_sure 过滤；
+        # 只有 has_bsp 会连「三年前的买点」也当当前信号（第二轮 review C1）。
+        "bsp_date": (
+            ctime_to_str(last_bsp.bi.get_end_klu().time)[:10]
+            if last_bsp is not None
+            else None
+        ),
+        "bsp_is_sure": bool(last_bsp.bi.is_sure) if last_bsp is not None else None,
         "last_zs_high": float(zs.high) if zs is not None else None,
         "last_zs_low": float(zs.low) if zs is not None else None,
         "price": price,

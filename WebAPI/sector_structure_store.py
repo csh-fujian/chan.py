@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS sector_structure (
     has_bsp        BOOLEAN NOT NULL DEFAULT FALSE,
     bsp_types      VARCHAR,
     bsp_is_buy     BOOLEAN,
+    -- 最后一个买卖点的日期与「笔是否确认」：Phase 4 需要按新鲜度/确认度过滤。
+    -- 只有 has_bsp/bsp_is_buy 时，消费方无法区分「三年前的买点」与「今天的」。
+    bsp_date       DATE,
+    bsp_is_sure    BOOLEAN,
     last_zs_high   DOUBLE PRECISION,
     last_zs_low    DOUBLE PRECISION,
     price          DOUBLE PRECISION,
@@ -94,6 +98,8 @@ _FIELDS = (
     "has_bsp",
     "bsp_types",
     "bsp_is_buy",
+    "bsp_date",
+    "bsp_is_sure",
     "last_zs_high",
     "last_zs_low",
     "price",
@@ -107,6 +113,8 @@ _UPSERT_SQL = f"""
         has_bsp        = EXCLUDED.has_bsp,
         bsp_types      = EXCLUDED.bsp_types,
         bsp_is_buy     = EXCLUDED.bsp_is_buy,
+        bsp_date       = EXCLUDED.bsp_date,
+        bsp_is_sure    = EXCLUDED.bsp_is_sure,
         last_zs_high   = EXCLUDED.last_zs_high,
         last_zs_low    = EXCLUDED.last_zs_low,
         price          = EXCLUDED.price,
@@ -115,14 +123,23 @@ _UPSERT_SQL = f"""
 """
 
 
+#: 存量库补列（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列）。
+_COLUMN_ALTERS = (
+    "ALTER TABLE sector_structure ADD COLUMN IF NOT EXISTS bsp_date DATE",
+    "ALTER TABLE sector_structure ADD COLUMN IF NOT EXISTS bsp_is_sure BOOLEAN",
+)
+
+
 def _ensure_tables() -> None:
-    """惰性建表（CREATE TABLE/INDEX IF NOT EXISTS，幂等）。"""
+    """惰性建表 + 补列（全部 IF NOT EXISTS，幂等）。"""
     conn = _get_pg_conn()
     if conn is None:
         return
     try:
         with conn.cursor() as cur:
             cur.execute(_CREATE_TABLE_SQL)
+            for sql in _COLUMN_ALTERS:
+                cur.execute(sql)
             for sql in _CREATE_INDEX_SQLS:
                 cur.execute(sql)
         conn.commit()
@@ -156,6 +173,8 @@ def _row_params(row: dict) -> tuple:
         bool(row.get("has_bsp", False)),
         row.get("bsp_types"),
         row.get("bsp_is_buy"),
+        row.get("bsp_date"),
+        row.get("bsp_is_sure"),
         row.get("last_zs_high"),
         row.get("last_zs_low"),
         row.get("price"),
