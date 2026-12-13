@@ -73,7 +73,7 @@ def test_daily_cross_section_uses_transaction_for_main_net():
                 NET_RATE_PATH: [
                     {"t": "2026-12-1116:12:02", "dm": "000001", "jlrl": -8.15}
                 ],
-                STREAK_PATH: [{"dm": "000001", "ts": 3}],
+                STREAK_PATH: [{"t": "2026-12-1116:12:02", "dm": "000001", "ts": 3}],
                 TRANSACTION_PATH: [
                     {
                         "t": "2026-12-11",
@@ -398,8 +398,8 @@ def test_dirty_lxlr_ts_over_1000_is_nulled(caplog):
                     {"t": "2026-12-1116:12:02", "dm": "688729", "jlr": 1.0},
                 ],
                 STREAK_PATH: [
-                    {"dm": "688825", "ts": 5562},
-                    {"dm": "688729", "ts": 22},
+                    {"t": "2026-12-1116:12:02", "dm": "688825", "ts": 5562},
+                    {"t": "2026-12-1116:12:02", "dm": "688729", "ts": 22},
                 ],
             }
         )
