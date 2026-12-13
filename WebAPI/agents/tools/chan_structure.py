@@ -9,11 +9,12 @@
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Callable, Optional
 
 from ... import stock_store
 from ...chan_service import get_serialized_chan
+from ...disclaimer import HISTORICAL_DISCLAIMER
 
 log = logging.getLogger("agents.tools.chan_structure")
 
@@ -276,9 +277,430 @@ def _render_money_flow(ctx: dict) -> Optional[str]:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Phase 6 Task 6.3：单股综合分析的可选段（板块归属 / 因子分位 / 历史胜率）
+#
+# 与 Phase 3.5 的两段同一机制：**不进默认 ``SECTIONS``**，只在调用方显式传
+# ``extra_sections`` 或置 ``include_analysis=True`` 时渲染；priority 低于结构段
+# （最低 10），预算紧张时先丢。
+# 数据由 ``build_structure_context`` 预取到 ``ctx["_sector"]`` /
+# ``ctx["_factor"]`` / ``ctx["_outcome_stats"]``，预取失败键缺失 → render
+# 返回 None → 整段跳过（沿用「每段独立失败」语义）。
+# ---------------------------------------------------------------------------
+
+#: ``stock_industry.sector_type`` / ``sector_daily.sector_type`` → 展示标签。
+_SECTOR_TYPE_LABELS = {
+    "sw1": "申万一级",
+    "sw2": "申万二级",
+    "gn": "概念",
+    "csrc": "证监会行业",
+    "region": "地域",
+    "concept": "概念",
+    "csrc_industry": "行业",
+}
+#: 单只股票最多展示的板块归属条数（避免概念板块过多撑爆预算）。
+_MAX_SECTOR_ENTRIES = 6
+#: 单只股票最多展示的因子条数（按因子 id 排序，超出时注明总数）。
+_MAX_FACTOR_ENTRIES = 12
+
+
+def _number_or_none(value) -> Optional[float]:
+    """宽容数值化；缺失/非法/NaN/Inf 一律 None（不把缺失当 0）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _latest_sector_snapshot() -> tuple[str, list[dict]]:
+    """最近一个有数据的交易日板块截面（回看 20 个日历日，覆盖长假）。"""
+    from ...signals import kl_reader
+
+    end = date.today()
+    start = end - timedelta(days=20)
+    rows = kl_reader.sector_daily_range(start.isoformat(), end.isoformat())
+    if not rows:
+        return "", []
+    latest = max(str(row.get("trade_date") or "")[:10] for row in rows)
+    day_rows = [
+        row for row in rows if str(row.get("trade_date") or "")[:10] == latest
+    ]
+    return latest, day_rows
+
+
+def _mainline_verdicts(day: str) -> tuple[dict[str, str], dict[str, str]]:
+    """读取当日 ``sector_mainline`` 台账，返回按板块码/板块名的判定映射。"""
+    if not day:
+        return {}, {}
+    try:
+        from ...predictions import prediction_store
+
+        events = (
+            prediction_store.list_events(
+                kind="sector_mainline", date_from=day, date_to=day, page_size=500
+            ).get("items")
+            or []
+        )
+    except Exception:
+        log.exception("主线台账读取失败（板块段按无主线处理）")
+        return {}, {}
+
+    by_code: dict[str, str] = {}
+    by_name: dict[str, str] = {}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        verdict = str(event.get("verdict") or "").strip()
+        key = str(event.get("target_key") or "").strip()
+        if key and verdict:
+            by_code[key] = verdict
+        evidence = (
+            event.get("evidence_json")
+            if isinstance(event.get("evidence_json"), dict)
+            else {}
+        )
+        sector_row = (
+            evidence.get("sector_row")
+            if isinstance(evidence.get("sector_row"), dict)
+            else {}
+        )
+        name = str(
+            sector_row.get("sector_name") or sector_row.get("name") or ""
+        ).strip()
+        if name and verdict:
+            by_name[name] = verdict
+    return by_code, by_name
+
+
+def _sector_entry(
+    sector_type: str,
+    name: str,
+    row: Optional[dict],
+    mainline_by_code: dict[str, str],
+    mainline_by_name: dict[str, str],
+) -> dict:
+    """一条板块归属：类型/名称 + 当日涨幅/资金 + 主线判定（缺失为 None）。"""
+    safe_row = row if isinstance(row, dict) else {}
+    sector_code = str(safe_row.get("sector_code") or "").strip()
+    verdict = mainline_by_code.get(sector_code) if sector_code else None
+    if verdict is None and name:
+        verdict = mainline_by_name.get(name)
+    return {
+        "sector_type": sector_type,
+        "sector_name": name,
+        "sector_code": sector_code,
+        "change_pct": _number_or_none(safe_row.get("change_pct")),
+        "net_inflow": _number_or_none(safe_row.get("net_inflow")),
+        "mainline": verdict,
+    }
+
+
+def _prefetch_sector(code: str) -> dict | None:
+    """行业/概念归属 + 板块当日涨幅/资金 + 主线判定；全部失败返回 None。"""
+    from ... import stock_store
+
+    memberships: list[dict] = []
+    try:
+        memberships = (
+            stock_store.list_sector_memberships([code], limit=8).get(code) or []
+        )
+    except Exception:
+        log.exception("板块归属预取失败: code=%r", code)
+
+    try:
+        day, rows = _latest_sector_snapshot()
+    except Exception:
+        log.exception("板块行情预取失败: code=%r", code)
+        day, rows = "", []
+
+    by_code: dict[str, dict] = {}
+    by_name: dict[str, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sector_code = str(row.get("sector_code") or "").strip()
+        if sector_code:
+            by_code.setdefault(sector_code, row)
+        name = str(row.get("sector_name") or "").strip()
+        if name:
+            by_name.setdefault(name, row)
+
+    mainline_by_code, mainline_by_name = _mainline_verdicts(day)
+
+    entries: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in memberships:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("sector_name") or "").strip()
+        sector_type = str(item.get("sector_type") or "").strip()
+        sector_code = str(item.get("sector_code") or "").strip()
+        if not name:
+            continue
+        key = (sector_type, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        row = by_code.get(sector_code) or by_name.get(name)
+        entries.append(
+            _sector_entry(sector_type, name, row, mainline_by_code, mainline_by_name)
+        )
+
+    # 没有 sector_map 归属时回退旧行业名（只有名称，没有板块行情）。
+    if not entries:
+        try:
+            from ...bsp_store import get_industries_for_codes
+
+            names = (get_industries_for_codes([code], limit=3) or {}).get(code) or []
+        except Exception:
+            log.exception("行业名回退失败: code=%r", code)
+            names = []
+        for name in names:
+            key = ("industry", str(name))
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append(
+                _sector_entry(
+                    "industry",
+                    str(name),
+                    by_name.get(str(name)),
+                    mainline_by_code,
+                    mainline_by_name,
+                )
+            )
+
+    if not entries:
+        return None
+    return {"trade_date": day, "entries": entries}
+
+
+def _render_sector(ctx: dict) -> Optional[str]:
+    """板块归属段：行业/概念 + 板块涨幅/资金 + 是否主线。"""
+    data = ctx.get("_sector")
+    if not isinstance(data, dict):
+        return None
+    entries = data.get("entries") or []
+    if not entries:
+        return None
+    lines = [
+        "【板块归属】行业/概念归属与板块日频表现（来源：sector_daily / "
+        "sector_mainline，快照不是实时行情）:"
+    ]
+    for entry in entries[:_MAX_SECTOR_ENTRIES]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("sector_name") or "")
+        sector_type = str(entry.get("sector_type") or "")
+        label = _SECTOR_TYPE_LABELS.get(sector_type, sector_type or "板块")
+        parts = [f"{label}：{name}" if name else label]
+        change = _number_or_none(entry.get("change_pct"))
+        if change is not None:
+            parts.append(f"涨幅 {change:+.2f}%")
+        net = _number_or_none(entry.get("net_inflow"))
+        if net is not None:
+            parts.append(f"主力净流入 {_fmt_yi(net)}")
+        verdict = str(entry.get("mainline") or "").strip()
+        parts.append(f"主线：{verdict}" if verdict else "主线：暂无")
+        lines.append("  " + "、".join(parts))
+    if data.get("trade_date"):
+        lines.append(f"  数据截至 {data['trade_date']}")
+    return "\n".join(lines)
+
+
+def _prefetch_factor(code: str) -> dict | None:
+    """个股因子值 + 选股股池内分位；无因子数据返回 None。"""
+    from ...signals import kl_reader
+
+    try:
+        day = kl_reader.factor_latest_date()
+    except Exception:
+        log.exception("因子最新日期读取失败: code=%r", code)
+        return None
+    if not day:
+        return None
+
+    pool: list[str] = []
+    try:
+        pool = (
+            stock_store.list_pool_codes(
+                enabled=True, exclude_st=True, exclude_index=True
+            )
+            or []
+        )
+    except Exception:
+        log.exception("选股股池读取失败（因子分位按股池不可用处理）")
+
+    codes = [code, *[item for item in pool if item != code]]
+    try:
+        from ...screening import factor_ctx
+
+        data = factor_ctx.build_factor_context(codes, day)
+    except Exception:
+        log.exception("因子上下文预取失败: code=%r", code)
+        return None
+    if not isinstance(data, dict):
+        return None
+    factors = (data.get("codes") or {}).get(code)
+    if not isinstance(factors, dict) or not factors:
+        return None
+    return {
+        "trade_date": data.get("trade_date") or day,
+        "scope": data.get("scope") or "pool",
+        "pool_size": len(pool),
+        "factors": factors,
+    }
+
+
+def _fmt_factor_value(value) -> str:
+    """因子值文本：四位小数，去掉无意义的尾零。"""
+    number = _number_or_none(value)
+    if number is None:
+        return "暂无"
+    text = f"{number:.4f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _render_factor(ctx: dict) -> Optional[str]:
+    """因子分位段：因子值 + 股池分位（0% 最低、100% 最高）。"""
+    data = ctx.get("_factor")
+    if not isinstance(data, dict):
+        return None
+    factors = data.get("factors")
+    if not isinstance(factors, dict) or not factors:
+        return None
+    pool_size = int(data.get("pool_size") or 0)
+    scope = str(data.get("scope") or "pool")
+    lines = [
+        f"【因子分位】个股因子值与股池分位（来源：factor_daily，"
+        f"交易日 {data.get('trade_date') or '未知'}）:",
+        f"  分位口径：{scope}（股池 {pool_size} 只，0% 最低、100% 最高）",
+    ]
+    rendered = 0
+    for factor_id in sorted(factors):
+        item = factors.get(factor_id)
+        if not isinstance(item, dict):
+            continue
+        value = _number_or_none(item.get("value"))
+        if value is None:
+            continue
+        text = f"  {factor_id}={_fmt_factor_value(value)}"
+        pct = _number_or_none(item.get("pct"))
+        if pool_size >= 2 and pct is not None:
+            text += f"、分位 {pct * 100:.1f}%"
+        else:
+            text += "、分位暂无（股池不足）"
+        lines.append(text)
+        rendered += 1
+        if rendered >= _MAX_FACTOR_ENTRIES:
+            break
+    if not rendered:
+        return None
+    if len(factors) > rendered:
+        lines.append(f"  （共 {len(factors)} 个因子，仅列前 {rendered} 个）")
+    return "\n".join(lines)
+
+
+def _prefetch_outcome_stats(ctx: dict) -> dict | None:
+    """最近一个买卖点所属类别的 T+5/T+10 历史胜率与平均超额。"""
+    from ...signals import signal_store
+
+    bsp_rows = ctx.get("bsp")
+    latest = (
+        bsp_rows[-1]
+        if isinstance(bsp_rows, list) and bsp_rows and isinstance(bsp_rows[-1], dict)
+        else None
+    )
+    types: Optional[list[str]] = None
+    is_buy: Optional[bool] = None
+    label = "全部买卖点"
+    if isinstance(latest, dict):
+        raw_types = [
+            str(item).strip()
+            for item in (latest.get("types") or [])
+            if str(item or "").strip()
+        ]
+        if raw_types:
+            types = raw_types
+            side = "买点" if latest.get("is_buy") else "卖点"
+            label = f"{side} {'/'.join(raw_types)}"
+        elif isinstance(latest.get("is_buy"), bool):
+            is_buy = latest["is_buy"]
+            label = "买入类" if is_buy else "卖出类"
+
+    horizons: dict[int, dict] = {}
+    for horizon in (5, 10):
+        try:
+            summary = signal_store.outcome_summary(
+                "bsp", horizon, types=types, is_buy=is_buy
+            )
+        except Exception:
+            log.exception("历史胜率预取失败: horizon=T+%s", horizon)
+            continue
+        if isinstance(summary, dict) and summary.get("samples"):
+            horizons[horizon] = summary
+    if not horizons:
+        return None
+    return {"label": label, "horizons": horizons}
+
+
+def _fmt_win_rate(value) -> str:
+    """胜率（0~1 小数）→ 百分比文本。"""
+    number = _number_or_none(value)
+    return "暂无" if number is None else f"{number * 100:.2f}%"
+
+
+def _fmt_excess(value) -> str:
+    """平均超额（本身已是百分数）→ 带符号百分比文本。"""
+    number = _number_or_none(value)
+    return "暂无" if number is None else f"{number:+.2f}%"
+
+
+def _render_outcome_stats(ctx: dict) -> Optional[str]:
+    """历史胜率段：该类信号 T+5/T+10 样本、胜率、平均超额 + 免责声明。"""
+    data = ctx.get("_outcome_stats")
+    if not isinstance(data, dict):
+        return None
+    horizons = data.get("horizons")
+    if not isinstance(horizons, dict) or not horizons:
+        return None
+    label = str(data.get("label") or "该类信号")
+    lines = [
+        f"【历史胜率】{label} 的 T+5/T+10 历史表现（来源：signal_outcome）:"
+    ]
+    for horizon in (5, 10):
+        summary = horizons.get(horizon)
+        if not isinstance(summary, dict):
+            continue
+        lines.append(
+            f"  T+{horizon}：样本 {int(summary.get('samples') or 0)}"
+            f"（有收益 {int(summary.get('with_return') or 0)}），"
+            f"胜率 {_fmt_win_rate(summary.get('win_rate'))}，"
+            f"平均超额 {_fmt_excess(summary.get('avg_excess_pct'))}"
+        )
+    lines.append(f"  {HISTORICAL_DISCLAIMER}")
+    return "\n".join(lines)
+
+
 OPTIONAL_SECTIONS: list[ContextSection] = [
     ContextSection("sentiment", 600, 5, _render_sentiment),
     ContextSection("money_flow", 600, 5, _render_money_flow),
+]
+
+# Phase 6 Task 6.3：单股综合分析的三个追加段。与 ``OPTIONAL_SECTIONS`` 使用
+# 同一 ``ContextSection`` 机制，但单独成表：Phase 3.5 的测试把
+# ``OPTIONAL_SECTIONS`` 钉成恰好两段，这里不改变它的逐字回归。agent 链路通过
+# ``build_structure_context(..., include_analysis=True)`` 同时启用两表。
+# priority 均低于结构段（最低 10），预算紧张时先丢新段。
+ANALYSIS_SECTIONS: list[ContextSection] = [
+    ContextSection("sector", 600, 4, _render_sector),
+    ContextSection("factor", 600, 3, _render_factor),
+    ContextSection("outcome_stats", 500, 2, _render_outcome_stats),
 ]
 
 
@@ -361,14 +783,17 @@ def build_structure_context(
     period: Optional[str] = None,
     *,
     extra_sections: Optional[list[ContextSection]] = None,
+    include_analysis: bool = False,
 ) -> str:
     """
     取 code/period 的缠论结构，按 SECTIONS 注册表分段拼装；取数失败静默返回空串。
     裁剪上限见 CTX_*；is_sure=false 标注「未确认」。
 
     ``extra_sections`` 非空时（Phase 3 Task 3.5）才预取情绪/资金流数据并追加
-    这些段；默认 ``None`` → 输出与 Phase 0 基准逐字一致。预取失败只丢对应键，
-    对应段 render 返回 None 自动跳过，不影响结构段。
+    这些段；``include_analysis=True``（Phase 6 Task 6.3）再追加板块/因子/历史
+    胜率三段。默认 ``extra_sections=None`` 且 ``include_analysis=False`` → 输出
+    与 Phase 0 基准逐字一致。预取失败只丢对应键，对应段 render 返回 None 自动
+    跳过，不影响结构段。
     """
     try:
         # agent 链路需要成交额/换手率（LLM 上下文）；/api/klines 走默认关，
@@ -378,9 +803,12 @@ def build_structure_context(
         return ""
 
     sections = SECTIONS
-    if extra_sections:
+    effective_extra: list[ContextSection] = list(extra_sections or [])
+    if include_analysis:
+        effective_extra.extend(ANALYSIS_SECTIONS)
+    if effective_extra:
         ctx = dict(data) if isinstance(data, dict) else {}
-        names = {section.name for section in extra_sections}
+        names = {section.name for section in effective_extra}
         if "sentiment" in names:
             try:
                 ctx["_sentiment"] = _prefetch_sentiment()
@@ -391,8 +819,23 @@ def build_structure_context(
                 ctx["_money_flow"] = _prefetch_money_flow(code)
             except Exception:
                 log.exception("资金流段预取失败，已跳过该段")
+        if "sector" in names:
+            try:
+                ctx["_sector"] = _prefetch_sector(code)
+            except Exception:
+                log.exception("板块段预取失败，已跳过该段")
+        if "factor" in names:
+            try:
+                ctx["_factor"] = _prefetch_factor(code)
+            except Exception:
+                log.exception("因子段预取失败，已跳过该段")
+        if "outcome_stats" in names:
+            try:
+                ctx["_outcome_stats"] = _prefetch_outcome_stats(ctx)
+            except Exception:
+                log.exception("历史胜率段预取失败，已跳过该段")
         data = ctx
-        sections = [*SECTIONS, *extra_sections]
+        sections = [*SECTIONS, *effective_extra]
 
     blocks = _collect_sections(data, sections)
     if not blocks:
@@ -425,13 +868,17 @@ def search_stock(query: str) -> str:
 def get_chan_structure(code: str, period: str = "1d") -> str:
     """取单只股票的结构上下文；失败或为空时返回中文错误文案。
 
-    企微 agent 链路带 ``OPTIONAL_SECTIONS``（情绪 + 资金流）：多花两次只读查询，
-    但让 LLM 能在结构之外引用市场环境与资金方向。Web QA（``routers/qa.py``）
-    不传，避免单股问答体积暴涨。
+    企微 agent 链路带 ``OPTIONAL_SECTIONS`` + ``include_analysis=True``（情绪 +
+    资金流 + 板块 + 因子 + 历史胜率）：多花几次只读查询，但让 LLM 能在结构之外
+    引用市场环境、板块、因子与历史统计。Web QA（``routers/qa.py``）不传，避免
+    单股问答体积暴涨。
     """
     try:
         context = build_structure_context(
-            code, period, extra_sections=OPTIONAL_SECTIONS
+            code,
+            period,
+            extra_sections=OPTIONAL_SECTIONS,
+            include_analysis=True,
         )
         if not context:
             return f"暂时取不到 {code}（周期 {period or '1d'}）的缠论结构，请稍后再试。"

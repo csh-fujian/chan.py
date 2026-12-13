@@ -6,7 +6,7 @@ agent 注册表与领域工具集冒烟测试（Task 4）。
     PYTHONPATH=. .venv/Scripts/python.exe Debug/test_agent_tools.py
 
 不依赖 PG / DuckDB：所有 store 函数均在测试内 stub，只验证
-- 注册表 5 键与 effective_agents 的 DB 覆盖/禁用语义；
+- 注册表 6 键与 effective_agents 的 DB 覆盖/禁用语义；
 - 工具函数三分支、错误不外抛；
 - 结构上下文与 qa.py 现行为等价（同一函数、同一输出）；
 - add/remove_watchlist 的角色校验与真函数调用；
@@ -22,6 +22,7 @@ from decimal import Decimal
 from WebAPI import bsp_store, monitor_store, pattern_store, stock_store, watchlist_store
 from WebAPI.agents import registry
 from WebAPI.agents.tools import chan_structure, helper, market_scan, monitor
+from WebAPI.disclaimer import FORBIDDEN_WORDS
 from WebAPI.wecom import agent_store
 
 FAILURES: list[str] = []
@@ -121,10 +122,11 @@ def _fake_chan(base_ms: int = 1700000000000) -> dict:
 # ---------------------------------------------------------------------------
 
 def test_registry_agents() -> None:
-    """5 个 agent 键齐全，工具名与角色符合约定。"""
+    """6 个 agent 键齐全，工具名与角色符合约定。"""
     check(
-        set(registry.AGENTS) == {"structure", "market", "monitor", "helper", "fallback"},
-        "AGENTS 键必须恰为 structure/market/monitor/helper/fallback",
+        set(registry.AGENTS)
+        == {"structure", "analysis", "market", "monitor", "helper", "fallback"},
+        "AGENTS 键必须恰为 structure/analysis/market/monitor/helper/fallback",
     )
     for key, spec in registry.AGENTS.items():
         check(spec.key == key, f"AgentSpec.key 与字典键不一致: {key}")
@@ -132,8 +134,8 @@ def test_registry_agents() -> None:
         check(bool(spec.default_prompt), f"{key} 缺少默认提示词")
         check(spec.min_role in ("viewer", "trader"), f"{key} min_role 非法: {spec.min_role}")
         check(len(spec.default_prompt.splitlines()) <= 60, f"{key} 提示词超过 60 行")
-        # 纪律：不写推荐买入/满仓/胜率承诺
-        for banned in ("推荐买入", "满仓", "胜率承诺"):
+        # 纪律：统一禁用词表 + 不承诺胜率
+        for banned in (*FORBIDDEN_WORDS, "胜率承诺"):
             check(banned not in spec.default_prompt, f"{key} 提示词仍含禁用表述: {banned}")
 
     check(registry.AGENTS["fallback"].tools == [], "fallback 不应有工具")
@@ -149,6 +151,27 @@ def test_registry_agents() -> None:
             "get_money_flow",
         ],
         "structure 工具白名单不符",
+    )
+    check(
+        registry.AGENTS["analysis"].tools
+        == [
+            "search_stock",
+            "get_chan_structure",
+            "get_multi_level_structure",
+            "query_signal_outcome",
+            "get_market_sentiment",
+            "get_money_flow",
+            "get_sector_ranking",
+        ],
+        "analysis 工具白名单不符",
+    )
+    check(
+        registry.AGENTS["analysis"].name == "单股综合分析",
+        "analysis 名称不符",
+    )
+    check(
+        registry.AGENTS["analysis"].min_role == "viewer",
+        "analysis min_role 应为 viewer",
     )
     check(
         registry.AGENTS["market"].tools
@@ -235,7 +258,10 @@ def test_effective_agents() -> None:
     with patch(agent_store, "load_agent_overrides", lambda: overrides):
         agents = registry.effective_agents()
 
-    check(set(agents) == {"structure", "market", "monitor", "fallback"}, "effective_agents 键集合不符")
+    check(
+        set(agents) == {"structure", "analysis", "market", "monitor", "fallback"},
+        "effective_agents 键集合不符",
+    )
     check(agents["structure"].default_prompt == "自定义结构提示", "非空 system_prompt 应覆盖默认")
     check(
         agents["structure"].name == registry.AGENTS["structure"].name,
@@ -665,7 +691,7 @@ def test_get_help() -> None:
 # ---------------------------------------------------------------------------
 
 TESTS = [
-    ("注册表 5 键与工具元数据", test_registry_agents),
+    ("注册表 6 键与工具元数据", test_registry_agents),
     ("effective_agents 覆盖/禁用", test_effective_agents),
     ("search_stock 三分支", test_search_stock_branches),
     ("结构上下文与 qa.py 等价", test_structure_context_matches_qa),
