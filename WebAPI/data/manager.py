@@ -23,7 +23,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 import time
 
@@ -41,15 +43,49 @@ DATA_BREAKER_SECONDS = max(0.0, env_float("DATA_BREAKER_SECONDS", 300.0))
 # 单次提供者请求的代码上限：与腾讯/新浪批量接口同口径；超限由管理器分块。
 MAX_QUOTE_CODES = 200
 
-_API_ORDER = {
-    "quotes": ("tencent", "sina", "akshare"),
+#: 各能力的默认回退顺序（麦蕊优先：它同时覆盖行情/板块/涨停池/广度，
+#: 无 licence 时其方法抛 ``unsupported``，门面静默跳到下一个源）。
+_DEFAULT_API_ORDER = {
+    "quotes": ("mairui", "tencent", "sina", "akshare"),
     "quotes:hk": ("akshare",),
     "quotes:us": ("akshare",),
-    "index_quotes": ("akshare", "tencent"),
-    "sector_ranking": ("akshare", "tencent"),
-    "limit_pool": ("akshare", "tencent"),
-    "breadth": ("akshare",),
+    "index_quotes": ("mairui", "akshare", "tencent"),
+    "sector_ranking": ("mairui", "akshare", "tencent"),
+    "limit_pool": ("mairui", "akshare", "tencent"),
+    "breadth": ("mairui", "akshare"),
 }
+
+
+def load_api_order(raw: str | None = None) -> dict:
+    """解析 ``DATA_API_ORDER``（JSON 对象：能力名 → 源名数组）。
+
+    缺失/非法时回退默认值并 warning；未知键与非法值逐项忽略，
+    不让一个笔误把整个行情门面打挂。
+    """
+    order = dict(_DEFAULT_API_ORDER)
+    text = (raw if raw is not None else os.environ.get("DATA_API_ORDER", "")).strip()
+    if not text:
+        return order
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        log.warning("DATA_API_ORDER 不是合法 JSON，使用默认顺序")
+        return order
+    if not isinstance(payload, dict):
+        log.warning("DATA_API_ORDER 不是对象，使用默认顺序")
+        return order
+    for key, value in payload.items():
+        if key not in order:
+            log.warning("DATA_API_ORDER 含未知能力 %r，忽略", key)
+            continue
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            order[key] = tuple(value)
+        else:
+            log.warning("DATA_API_ORDER[%r] 不是字符串数组，忽略", key)
+    return order
+
+
+_API_ORDER = load_api_order()
 
 # key: tuple(sorted(unique codes)) -> (monotonic ts, {code: quote})
 _QUOTE_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict]]] = {}
@@ -127,10 +163,13 @@ class DataSourceManager:
     def __init__(self, providers: list | None = None):
         if providers is None:
             from .providers.akshare_ext import AkshareProvider
+            from .providers.mairui import MairuiProvider
             from .providers.sina import SinaProvider
             from .providers.tencent import TencentProvider
 
+            # 列表顺序无关紧要：实际顺序由 ``_API_ORDER`` 决定。
             providers = [
+                MairuiProvider(),
                 TencentProvider(),
                 SinaProvider(),
                 AkshareProvider(),
