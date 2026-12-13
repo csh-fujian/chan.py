@@ -36,6 +36,7 @@ from __future__ import annotations
 import logging
 
 from . import bsp_store, stock_store
+from .chan_service import PERIOD_CANONICAL, PERIOD_MAP, period_of_db_name
 from .predictions import prediction_store
 from .signals import kl_reader, signal_store
 
@@ -68,15 +69,57 @@ def _int(value) -> int | None:
 
 
 def _entry_day(monitor: dict) -> str:
-    """建仓时点对应的交易日（``monitor_start_time`` 前 10 位）。"""
-    return str((monitor or {}).get("monitor_start_time") or "")[:10]
+    """建仓时点对应的**交易日**。
+
+    ``monitor_start_time`` 取前 10 位后，按交易日历归一到「当日或此前最近的
+    交易日」：周末/节假日建的监控，资金/板块/结构应取相邻交易日，而不是在
+    一个非交易日上精确查询后全部显示「当时无该数据」。日历不可用时按自然日
+    失败开放（与其它日频模块同口径）。
+    """
+    raw = str((monitor or {}).get("monitor_start_time") or "")[:10]
+    if not raw:
+        return ""
+    try:
+        import pandas as pd
+
+        from ChanAnalyse.DataAPI.IngestUtil import get_calendar
+
+        calendar = get_calendar()
+        if calendar is not None:
+            session = calendar.date_to_session(
+                pd.Timestamp(raw), direction="previous"
+            )
+            return pd.Timestamp(session).date().isoformat()
+    except Exception as exc:  # noqa: BLE001 - 日历不可用不阻断归因
+        log.warning("交易日历不可用，建仓日按自然日回退: %s", exc)
+    return raw
+
+
+def _canonical_kl_type(raw: str) -> str:
+    """任意周期写法 → ``bsp_index.kl_type`` 的 canonical 词表（D/W/M/30m…）。
+
+    ``bsp_index`` 由引擎写 canonical（``D``/``30m``），而监控存在用 DuckDB
+    枚举名（``K_DAY``）写入的路径（选股器「加入监控」）。不归一的话，
+    ``WHERE kl_type IN ('K_DAY')`` 永远命中不了 ``D`` 行，结构证据恒为空。
+    """
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    mapped = period_of_db_name(value)  # K_DAY → D
+    if mapped:
+        return mapped
+    kl_type = PERIOD_MAP.get(value)  # D/1d/30m → KL_TYPE
+    if kl_type is not None:
+        return PERIOD_CANONICAL[kl_type]
+    return value
 
 
 def _structure(code: str, kl_type: str, day: str) -> dict | None:
     """建仓日（含）之前最近一条 ``bsp_index`` 买卖点——当时的结构判断。"""
     if not code or not day:
         return None
-    rows = bsp_store.get_bsp_by_code(code, [kl_type] if kl_type else None) or []
+    canonical = _canonical_kl_type(kl_type)
+    rows = bsp_store.get_bsp_by_code(code, [canonical] if canonical else None) or []
     best: dict | None = None
     best_time = ""
     for row in rows:

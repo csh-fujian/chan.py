@@ -586,3 +586,24 @@ def test_each_new_section_failure_is_isolated(env, section_name, kind):
     assert result["llm_used"] is False
     assert result["pushed"] is True
     assert result["markdown"]
+
+
+def test_day_events_fetches_all_pages(monkeypatch):
+    """sector_flow 单日 >1000 行时必须分页取全（否则汇总静默丢尾部板块）。"""
+    total = 1072
+    calls: list[tuple[int, int]] = []
+
+    def fake_list_events(**kwargs):
+        page = int(kwargs.get("page") or 1)
+        size = int(kwargs.get("page_size") or 20)
+        calls.append((page, size))
+        start = (page - 1) * size
+        items = [{"id": i} for i in range(start, min(start + size, total))]
+        return {"items": items, "total": total, "page": page, "page_size": size}
+
+    monkeypatch.setattr(service.prediction_store, "list_events", fake_list_events)
+
+    events = service._day_events("2026-12-11", "sector_flow")
+
+    assert len(events) == total
+    assert calls == [(1, service.EVENT_QUERY_LIMIT), (2, service.EVENT_QUERY_LIMIT)]

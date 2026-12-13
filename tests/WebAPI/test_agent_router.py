@@ -32,3 +32,9 @@ def test_keyword_fallback_keeps_plain_analysis_as_structure():
 def test_keyword_fallback_keeps_generic_look_as_structure():
     result = router._keyword_fallback("看下平安银行", None, None)
     assert result.agent_key == "structure"
+
+
+def test_keyword_fallback_prefers_explicit_analysis_over_today():
+    """「今天 + 综合分析」应走 analysis，不能被「今天」抢成 market。"""
+    result = router._keyword_fallback("今天 600000 综合分析", None, None)
+    assert result.agent_key == "analysis"

@@ -214,13 +214,13 @@ def _structure_text(item: dict) -> str:
     kl_type = str(item.get("kl_type") or "未知级别")
     bsp_type = str(item.get("bsp_type") or "未知类型")
     is_buy = item.get("is_buy")
-    if is_buy is True:
-        direction = "买入"
-    elif is_buy is False:
-        direction = "卖出"
-    else:
+    if is_buy is None:
         # 缺失不能当成卖出（会把方向讲反）；显式标注未知。
         direction = "方向未知"
+    elif bool(is_buy):
+        direction = "买入"
+    else:
+        direction = "卖出"
     text = f"{kl_type} {bsp_type}（{direction}）"
     if item.get("bsp_date"):
         text += f"，买卖点日期 {item['bsp_date']}"

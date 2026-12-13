@@ -300,3 +300,14 @@ def test_module_constants_really_read_env_at_import(monkeypatch):
         monkeypatch.delenv("INSTITUTION_MIN_BASELINE_DAYS", raising=False)
         monkeypatch.delenv("INSTITUTION_SURGE_MULTIPLE", raising=False)
         importlib.reload(institution)
+
+
+def test_verdicts_registry_matches_implementation():
+    """`kinds.VERDICTS` 与实现三态一致（单一注册表，防漂移）。"""
+    from WebAPI.predictions.kinds import VERDICTS
+
+    assert set(VERDICTS[KIND]) == {
+        VERDICT_SURGE,
+        VERDICT_NORMAL,
+        VERDICT_INSUFFICIENT,
+    }

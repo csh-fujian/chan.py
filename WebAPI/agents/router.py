@@ -366,12 +366,12 @@ def _keyword_fallback(
         agent_key = "helper"
     elif re.search(r"监控|自选", text):
         agent_key = "monitor"
+    elif re.search(r"综合分析|全面分析|深度分析|证据链|多维度分析", text):
+        # 显式「综合分析」优先于 market：否则「今天 600000 综合分析」会被
+        # 「今天」抢走成市场扫描。普通「分析/看一下」仍走 structure。
+        agent_key = "analysis"
     elif re.search(r"今天|新.*(买|卖)", text, re.DOTALL):
         agent_key = "market"
-    elif re.search(r"综合分析|全面分析|深度分析|证据链|多维度分析", text):
-        # 只有显式要「综合分析」才走 analysis；普通「分析/看一下」仍走 structure，
-        # 避免改变既有单股问答的默认行为。
-        agent_key = "analysis"
     elif _CODE_TEXT_RE.search(text) or re.search(r"看|分析", text):
         agent_key = "structure"
     else:

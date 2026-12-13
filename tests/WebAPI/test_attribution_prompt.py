@@ -351,3 +351,76 @@ def test_no_forbidden_words_in_prompt(monkeypatch):
 
     assert_no_forbidden(prompt)
     assert_no_forbidden(llm_prompts.ATTRIBUTION_SYSTEM_PROMPT)
+
+
+def test_structure_direction_unknown_is_not_sell():
+    text = llm_prompts._structure_text(
+        {"kl_type": "D", "bsp_type": "1", "is_buy": None, "bsp_date": "2026-12-10"}
+    )
+    assert "方向未知" in text
+    assert "卖出" not in text
+
+
+def test_structure_direction_accepts_non_bool_truthy():
+    assert "买入" in llm_prompts._structure_text({"is_buy": 1, "bsp_date": "2026-12-10"})
+    assert "卖出" in llm_prompts._structure_text({"is_buy": 0, "bsp_date": "2026-12-10"})
+
+
+def test_history_text_marks_as_of_now():
+    text = llm_prompts._history_text(
+        {"kind": "bsp", "horizon": 5, "samples": 10, "win_rate": 0.5}
+    )
+    assert "统计截至当前" in text
+
+
+def test_entry_day_maps_weekend_to_previous_session(monkeypatch):
+    """周末建的监控：建仓日应归一到此前最近交易日，而不是在非交易日上取空。"""
+    import pandas as pd
+
+    from ChanAnalyse.DataAPI import IngestUtil
+
+    class FakeCalendar:
+        def date_to_session(self, value, direction="next"):
+            assert direction == "previous"
+            return pd.Timestamp("2026-12-11")
+
+    monkeypatch.setattr(IngestUtil, "get_calendar", lambda: FakeCalendar())
+    day = attribution_evidence._entry_day(
+        {"monitor_start_time": "2026-12-12 10:00:00"}
+    )
+    assert day == "2026-12-11"
+
+
+def test_structure_normalizes_db_enum_kl_type(monkeypatch):
+    """监控写 K_DAY、bsp_index 存 D：归一后才能命中，结构证据不再恒空。"""
+    seen: dict = {}
+
+    def fake_get(code, kl_types=None):
+        seen["kl_types"] = kl_types
+        return [
+            {
+                "kl_type": "D",
+                "bsp_type": "1",
+                "is_buy": True,
+                "bsp_date": "2026-12-10",
+                "time_key": "2026-12-10 00:00:00",
+                "price": 10.0,
+            }
+        ]
+
+    monkeypatch.setattr(attribution_evidence.bsp_store, "get_bsp_by_code", fake_get)
+    got = attribution_evidence._structure("sh.600000", "K_DAY", "2026-12-11")
+    assert seen["kl_types"] == ["D"]
+    assert got is not None and got["kl_type"] == "D"
+
+
+def test_structure_keeps_canonical_kl_type(monkeypatch):
+    seen: dict = {}
+
+    def fake_get(code, kl_types=None):
+        seen["kl_types"] = kl_types
+        return []
+
+    monkeypatch.setattr(attribution_evidence.bsp_store, "get_bsp_by_code", fake_get)
+    attribution_evidence._structure("sh.600000", "30m", "2026-12-11")
+    assert seen["kl_types"] == ["30m"]

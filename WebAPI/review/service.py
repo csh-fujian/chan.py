@@ -55,9 +55,11 @@ SECTOR_SIDE_SIZE = 5
 NEWS_LIMIT = 10
 PUSH_BODY_LIMIT = 2000
 
-#: 新增四段（Phase 6 Task 6.4）读取 ``prediction_event`` 的单次上限。
-#: ``sector_mainline`` / ``sector_flow`` 每交易日是「每板块一行」，需取全量再聚合。
+#: 新增四段（Phase 6 Task 6.4）读取 ``prediction_event`` 的分页大小与总上限。
+#: ``sector_mainline`` / ``sector_flow`` 每交易日是「每板块一行」（实测 sector_flow
+#: 单日 1072 行 > 1000），**必须分页取全**，否则汇总会静默丢掉尾部板块。
 EVENT_QUERY_LIMIT = 1000
+EVENT_QUERY_MAX_ITEMS = 20000
 #: 板块资金 / 主线在 payload 里只保留前 N 条（LLM 提示保持紧凑）。
 SECTION_TOP_SIZE = 5
 
@@ -274,15 +276,39 @@ def _day_events(day: str, kind: str) -> list[dict]:
 
     读取失败由调用方 ``_safe_section`` 兜底置空，这里不吞异常以外的语义：
     PG 不可用时 ``prediction_store`` 本身返回空结果，四段自然为 ``None``。
+
+    **分页取全**：``sector_flow`` 单日可达 1072 行，单页 1000 会静默丢尾部
+    板块，导致汇总/排名偏小。按 ``total`` 续页，超过安全上限时截断并告警。
     """
-    result = prediction_store.list_events(
-        kind=kind,
-        date_from=day,
-        date_to=day,
-        status="active",
-        page_size=EVENT_QUERY_LIMIT,
-    ) or {}
-    return [item for item in (result.get("items") or []) if isinstance(item, dict)]
+    page_size = max(1, EVENT_QUERY_LIMIT)
+    max_pages = max(1, EVENT_QUERY_MAX_ITEMS // page_size)
+    items: list[dict] = []
+    total = 0
+    for page in range(1, max_pages + 1):
+        result = prediction_store.list_events(
+            kind=kind,
+            date_from=day,
+            date_to=day,
+            status="active",
+            page=page,
+            page_size=page_size,
+        ) or {}
+        batch = [
+            item for item in (result.get("items") or []) if isinstance(item, dict)
+        ]
+        items.extend(batch)
+        total = int(result.get("total") or 0)
+        if not batch or len(items) >= total or len(batch) < page_size:
+            break
+    if total > len(items):
+        log.warning(
+            "复盘段 %s 台账未取全：已取 %d / 总数 %d（上限 %d）",
+            kind,
+            len(items),
+            total,
+            EVENT_QUERY_MAX_ITEMS,
+        )
+    return items
 
 
 def _flow_row(event: dict) -> dict:

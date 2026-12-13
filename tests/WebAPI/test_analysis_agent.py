@@ -153,3 +153,11 @@ def test_only_analysis_tool_enables_analysis_sections(monkeypatch):
 
     chan_structure.get_stock_analysis("sz.000001")
     assert calls["sz.000001"]["include_analysis"] is True
+
+
+def test_analysis_tool_is_wired_in_runner():
+    """runner 必须真的实现 get_stock_analysis（否则 agent 会拿到「工具尚未实现」）。"""
+    from WebAPI.agents.tools import chan_structure
+
+    assert "get_stock_analysis" in runner.TOOL_FUNCS
+    assert runner.TOOL_FUNCS["get_stock_analysis"] is chan_structure.get_stock_analysis
