@@ -122,12 +122,14 @@ def _seal_candidates(
     return result
 
 
-def _fetch_seal_ratio(
+def _fetch_seal_metrics(
     client, bare_code: str, trade_date: str, licence: str
-) -> float | None:
-    """取单股当日的封成比 ``vr``；无当日记录或重试耗尽返回 ``None``。
+) -> dict | None:
+    """取单股当日的封成比 ``vr`` / 封流比 ``fr``；无当日记录返回 ``None``。
 
     与股池 404 不同，``lup/limit`` 的 404 是 upstream 偶发抽风，必须重试。
+    只有 ``dr`` 缺省或为 1（涨停）时才认这两个值：``dr=0/2`` 的行是同日
+    无涨停/跌停的占位（``vr``/``fr`` 常为 0），不能当封成比写库。
     """
     path = f"/hsstock/lup/limit/{bare_code}/{licence}"
     for attempt in range(1, _LUP_MAX_ATTEMPTS + 1):
@@ -147,15 +149,94 @@ def _fetch_seal_ratio(
         for item in data:
             if not isinstance(item, dict):
                 continue
-            if trade_date_of(item.get("t")) == trade_date:
-                return num_or_none(item.get("vr"))
+            if trade_date_of(item.get("t")) != trade_date:
+                continue
+            direction = int_or_none(item.get("dr"))
+            if direction is not None and direction != 1:
+                continue
+            return {
+                "seal_ratio": num_or_none(item.get("vr")),
+                "seal_flow_ratio": num_or_none(item.get("fr")),
+            }
         return None
     return None
+
+
+#: 股池 ``hy`` 及文档重复导致的 ``hy2`` / ``hy_2`` 等变体。
+_HY_KEY_RE = re.compile(r"^hy(?:\d+|_.*)?$", re.IGNORECASE)
+
+
+def _industry_of(row: dict, *, label: str = "") -> str | None:
+    """取股池行的行业（``hy``），**第一个非空值**；多个不同值时记 warning。
+
+    文档把 ``hy`` 重复写了 6 次（``_raw/hsdata.txt``）。标准 JSON 解析会
+    折叠同名键，但为防上游改成 ``hy2``/``hy_3`` 等形态，这里按出现顺序
+    扫一遍所有 ``hy*`` 键，取第一个非空字符串。
+    """
+    values: list[str] = []
+    for key, value in row.items():
+        if not isinstance(key, str) or not _HY_KEY_RE.match(key):
+            continue
+        text = str(value).strip() if value is not None else ""
+        if text:
+            values.append(text)
+    if len(set(values)) > 1:
+        log.warning("%s 出现多个不同的 hy 值 %s，取第一个", label or "股池行", values)
+    return values[0] if values else None
+
 
 
 # ---------------------------------------------------------------------------
 # 采集（纯函数式）
 # ---------------------------------------------------------------------------
+def _pool_detail_rows(
+    trade_date: str,
+    zt_rows: list | None,
+    zb_rows: list | None,
+    seal_metrics: dict[str, dict],
+    collected_at: str,
+) -> list[dict]:
+    """把涨停池/炸板池的逐行明细转成 ``limit_pool_daily`` 行。
+
+    - 代码统一为项目格式（``normalize_stock_code``），无法识别时跳过并告警；
+    - ``(trade_date, code)`` 是主键：同一代码重复出现时保留第一行；
+    - ``seal_ratio`` / ``seal_flow_ratio`` 只对涨停池且在 ``seal_metrics``
+      里的股票有值（炸板股/未请求的股票显式 ``None``）。
+    """
+    rows: dict[str, dict] = {}
+    for pool, pool_rows in (("limit_up", zt_rows), ("broken", zb_rows)):
+        for item in pool_rows or []:
+            if not isinstance(item, dict):
+                continue
+            code = normalize_stock_code(item.get("dm"))
+            if code is None:
+                log.warning("%s 池的代码无法识别，跳过：%r", pool, item.get("dm"))
+                continue
+            if code in rows:
+                log.warning("%s 在 %s 池重复出现，保留第一行", code, pool)
+                continue
+            metrics = seal_metrics.get(code, {}) if pool == "limit_up" else {}
+            rows[code] = {
+                "trade_date": trade_date,
+                "code": code,
+                "name": (str(item.get("mc")).strip() or None)
+                if item.get("mc") is not None
+                else None,
+                "industry": _industry_of(item, label=code),
+                "pool": pool,
+                "change_pct": num_or_none(item.get("zf")),
+                "turnover": num_or_none(item.get("cje")),
+                "streak": int_or_none(item.get("lbc")),
+                "broken_count": int_or_none(item.get("zbc")),
+                "seal_amount": num_or_none(item.get("zj")),
+                "seal_ratio": metrics.get("seal_ratio"),
+                "seal_flow_ratio": metrics.get("seal_flow_ratio"),
+                "source": "mairui",
+                "collected_at": collected_at,
+            }
+    return list(rows.values())
+
+
 def collect_market_daily(
     client,
     trade_date: str,
@@ -164,7 +245,30 @@ def collect_market_daily(
     licence: str | None = None,
     include_live_market: bool = True,
 ) -> dict:
-    """采集 ``trade_date`` 的市场快照，返回一行 dict（键 = ``market_daily`` 全部列）。
+    """只返回 ``market_daily`` 行（``collect_market_snapshot`` 的兼容包装）。"""
+    row, _ = collect_market_snapshot(
+        client,
+        trade_date,
+        codes=codes,
+        licence=licence,
+        include_live_market=include_live_market,
+    )
+    return row
+
+
+def collect_market_snapshot(
+    client,
+    trade_date: str,
+    *,
+    codes: Iterable[str] | None = None,
+    licence: str | None = None,
+    include_live_market: bool = True,
+) -> tuple[dict, list[dict]]:
+    """采集 ``trade_date`` 的市场快照与涨停池明细。
+
+    返回 ``(market_row, detail_rows)``：前者是一行 ``market_daily``，后者是
+    ``limit_pool_daily`` 的逐股明细。两者来自**同一批 HTTP 响应**，不重复
+    请求（Task 4.0 的硬约束）。
 
     :param client: 具备 ``get(path)`` 的麦蕊客户端（测试可注入 fake）。
     :param trade_date: 交易日 ``YYYY-MM-DD``；股池接口路径直接使用。
@@ -224,16 +328,17 @@ def collect_market_daily(
             row["broken_count"] / denominator if denominator else None
         )
 
-    # 封成比：涨停池 ∩ 股池，逐股取当日 vr。
+    # 封成比：涨停池 ∩ 股池，逐股取当日 vr/fr（同一批请求同时供明细表使用）。
     candidates = _seal_candidates(zt_rows or [], codes)
-    vr_values = [
-        vr
-        for vr in (
-            _fetch_seal_ratio(client, bare, trade_date, licence)
-            for _, bare in candidates
-        )
-        if vr is not None
-    ]
+    seal_metrics: dict[str, dict] = {}
+    vr_values = []
+    for code, bare in candidates:
+        metrics = _fetch_seal_metrics(client, bare, trade_date, licence)
+        if metrics is None:
+            continue
+        seal_metrics[code] = metrics
+        if metrics.get("seal_ratio") is not None:
+            vr_values.append(metrics["seal_ratio"])
     if vr_values:
         row["seal_ratio_mean"] = sum(vr_values) / len(vr_values)
 
@@ -298,7 +403,14 @@ def collect_market_daily(
             row["down_count"] = down
             row["flat_count"] = flat
 
-    return row
+    detail_rows = _pool_detail_rows(
+        trade_date,
+        zt_rows,
+        zb_rows,
+        seal_metrics,
+        row["collected_at"],
+    )
+    return row, detail_rows
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +463,14 @@ def upsert_market_daily(db_path: str, row: dict) -> int:
     """把一行快照幂等写入 ``market_daily``（按 ``trade_date`` 覆盖）。"""
     with DuckStore(db_path) as store:
         return store.upsert("market_daily", pd.DataFrame([row]))
+
+
+def upsert_limit_pool_daily(db_path: str, rows: list[dict]) -> int:
+    """把涨停/炸板逐股明细幂等写入 ``limit_pool_daily``（按主键覆盖）。"""
+    if not rows:
+        return 0
+    with DuckStore(db_path) as store:
+        return store.upsert("limit_pool_daily", pd.DataFrame(rows))
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
 
     codes = _load_codes(args.codes_file) if args.codes_file else None
     client = MairuiClient(licence)
-    row = collect_market_daily(
+    row, detail_rows = collect_market_snapshot(
         client, trade_date, codes=codes, licence=licence
     )
 
@@ -422,11 +542,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.dry_run:
-        print(json.dumps(row, ensure_ascii=False, indent=2, default=str))
+        print(
+            json.dumps(
+                {"market_daily": row, "limit_pool_daily": detail_rows},
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+        )
         return 0
 
     written = upsert_market_daily(args.db_path, row)
-    print(f"market_daily {trade_date}: 已写入 {written} 行 → {args.db_path}")
+    detail_written = upsert_limit_pool_daily(args.db_path, detail_rows)
+    print(
+        f"market_daily {trade_date}: 已写入 {written} 行；"
+        f"limit_pool_daily: {detail_written} 行 → {args.db_path}"
+    )
     return 0
 
 

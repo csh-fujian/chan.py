@@ -55,6 +55,28 @@ _TABLES: dict[str, str] = {
         "collected_at VARCHAR, "
         "PRIMARY KEY (trade_date)"
     ),
+    # 涨停池 / 炸板池个股明细（Phase 4 Task 4.0，补 Phase 2 缺口）。
+    # 与 market_daily 是同一批请求的两种粒度：market_daily 存计数，
+    # 本表存逐股明细，供主线识别的「涨停聚集轴」与分歧判定聚合。
+    # industry 取股池 ``hy``（文档重复 6 次，代码取第一个非空值）；
+    # seal_ratio / seal_flow_ratio 只对「涨停池 ∩ 股池」有值，其余为 NULL。
+    "limit_pool_daily": (
+        "trade_date VARCHAR, "
+        "code VARCHAR, "
+        "name VARCHAR, "
+        "industry VARCHAR, "
+        "pool VARCHAR, "
+        "change_pct DOUBLE, "
+        "turnover DOUBLE, "
+        "streak INTEGER, "
+        "broken_count INTEGER, "
+        "seal_amount DOUBLE, "
+        "seal_ratio DOUBLE, "
+        "seal_flow_ratio DOUBLE, "
+        "source VARCHAR, "
+        "collected_at VARCHAR, "
+        "PRIMARY KEY (trade_date, code)"
+    ),
     # 板块每日快照（Task 2.3）：当日 + 3/5/10 日涨跌与净流入。
     # 词表：sector_type ∈ {concept, csrc_industry}，sector_code 为 BK####（与东财同码）。
     # 申万（sw1/sw2）**不在这张表**——它只出现在 PG 的 stock_industry
