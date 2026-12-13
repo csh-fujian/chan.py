@@ -62,8 +62,10 @@ def list_all_codes() -> list[str]:
         from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
         with KLineStore(_duckdb_path(), read_only=True) as store:
+            # 排除板块行（bk.*）：否则板块会被当成个股跑策略。
             rows = store.execute(
-                "SELECT DISTINCT code FROM kline WHERE kl_type = ?",
+                "SELECT DISTINCT code FROM kline "
+                "WHERE kl_type = ? AND code NOT LIKE 'bk.%'",
                 [DEFAULT_KL_TYPE_DB],
             )
         codes = [r[0] for r in rows]

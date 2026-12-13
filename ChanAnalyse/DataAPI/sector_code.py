@@ -53,3 +53,14 @@ def split_sector_code(raw) -> tuple[str, str]:
     """任意形态 → ``(bk.BK0995, BK0995)``。"""
     bare = normalize_sector_code(raw)
     return SECTOR_CODE_PREFIX + bare, bare
+
+
+def exclude_sectors_sql(column: str = "code") -> str:
+    """SQL 谓词：排除板块行（``bk.*``），用于共享 ``kline`` 表的个股枚举。
+
+    板块 K 线落在同一张 ``kline`` 表（``bk.BK0995``），主键不冲突，但**所有
+    不带 code 过滤的枚举**都会把板块当个股：``catch_up`` 的 ``list_stale_keys``
+    会给板块跑个股补算并把买卖点写进 ``bsp_index``（计划明令禁止，会污染
+    Phase 5 胜率统计）。这里是唯一谓词，调用方只拼列名。
+    """
+    return f"{column} NOT LIKE '{SECTOR_CODE_PREFIX}%'"

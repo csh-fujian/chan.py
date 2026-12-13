@@ -40,6 +40,7 @@ from ChanAnalyse.Chan import CChan
 from ChanAnalyse.ChanConfig import CChanConfig
 from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE, autype_for
 from ChanAnalyse.DataAPI.DuckDBAPI import CDuckDB
+from ChanAnalyse.DataAPI import sector_code
 from ChanAnalyse.DataAPI.KLineStore import KLineStore, ctime_to_str
 from ChanAnalyse.DataAPI.RecomputeCursor import RecomputeCursor
 
@@ -631,7 +632,9 @@ def list_stale_keys(
         kl_filter = {resolve_period(p)[2] for p in periods}
 
     params: list[Any] = []
-    where = []
+    # 板块行（bk.*）与个股同表：不排除会让 catch_up 给板块跑个股补算，
+    # 把板块买卖点写进 bsp_index（Phase 7 计划明令禁止）。
+    where = [sector_code.exclude_sectors_sql()]
     if codes:
         ph = ", ".join(["?"] * len(codes))
         where.append(f"code IN ({ph})")

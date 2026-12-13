@@ -318,13 +318,28 @@ def _filter_unfinished_week(rows: list[dict], cal, now):
 
 
 def _filter_unfinished_month(rows: list[dict], cal, now):
+    """剔除未走完的月线；**日历不可用时丢弃而不是保留**。
+
+    与周线不同，月线未走完时东财给的 ``time_key`` 是「当月当前日」（如
+    ``2026-12-11``），走完后才变月末（``2026-12-31``）。若失败开放保留，
+    两次运行会写出同月的两根主键不同的 ``K_MON``（一根不完整），且不完整的
+    那根永远不会被覆盖。宁可缺一根月线，也不写不稳定键。
+    """
     if cal is None:
-        log.warning("交易日历不可用，无法判定月线是否走完，按失败开放保留")
-        return rows
+        log.warning(
+            "交易日历不可用，月线 time_key 不稳定（未走完=当月当前日）；"
+            "为避免同月重复行，本次丢弃月线（%d 行）",
+            len(rows),
+        )
+        return []
     as_of = _completed_session(cal, now)
     if as_of is None:
-        log.warning("无法判定已收盘交易日，月线未走完过滤跳过（失败开放）")
-        return rows
+        log.warning(
+            "无法判定已收盘交易日，月线 time_key 是否稳定未知；"
+            "为避免同月重复行，本次丢弃月线（%d 行）",
+            len(rows),
+        )
+        return []
     return [r for r in rows if not is_unfinished_month(r.get("time_key"), cal, as_of)]
 
 
@@ -338,7 +353,10 @@ def filter_unfinished_period(
 
     东财在周/月未走完时就会返回该 bar：周线标着该周预期的周五、但只含周内已
     有交易日的数据；月线标着当月当前日。落库前必须剔除，否则会写入未来
-    ``time_key`` 或不完整的周期数据。日历不可用时失败开放（保留并 warning）。
+    ``time_key`` 或不完整的周期数据。
+
+    失败策略不同：周线 fail-open **保留**（周键是稳定周五，后续写入能覆盖）；
+    月线 fail-closed **丢弃**（未走完的键是当月当前日，保留会与月末行并存）。
     """
     if klt == 102:
         return _filter_unfinished_week(rows, cal, now)

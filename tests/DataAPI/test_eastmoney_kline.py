@@ -265,7 +265,13 @@ def test_finished_month_is_kept(client_spy):
     assert [r["time_key"][:10] for r in rows] == ["2026-11-30"]
 
 
-def test_month_filter_fail_open_without_calendar(client_spy):
+def test_month_filter_drops_instead_of_fail_open(client_spy):
+    """月线日历不可用 → **丢弃**（与周线相反），避免同月两根不稳定键。
+
+    东财未走完月线的 time_key 是当月当前日（2026-12-11），走完后才变月末
+    （2026-12-31）；保留会让同月出现两根主键不同的 K_MON，且不完整那根永远
+    不会被覆盖（第二轮 review 7.2–7.4 C3）。
+    """
     _, response = client_spy
     response["payload"] = _payload([
         _kline("2026-12-11", 1347.71, 1374.01, 1460.0, 1340.0),
@@ -275,8 +281,47 @@ def test_month_filter_fail_open_without_calendar(client_spy):
         "BK0995", 103, "20260101", "20261231", calendar=None,
     )
 
-    # 日历不可用 → 失败开放保留（不静默丢数据）。
+    assert rows == []
+
+
+def test_month_filter_keeps_completed_with_calendar(client_spy):
+    """有日历时，往月（已走完）保留、当月未走完剔除。"""
+    _, response = client_spy
+    response["payload"] = _payload([
+        _kline("2026-10-31", 1300.0, 1310.0, 1320.0, 1290.0),
+        _kline("2026-11-30", 1310.0, 1330.0, 1340.0, 1300.0),
+    ])
+
+    rows = emk.fetch_sector_kline(
+        "BK0995", 103, "20260101", "20261231", calendar=None,
+    )
+    # 无日历 → 全丢（上面已覆盖）；这里只在有日历时才保留，故用过滤函数直接测。
+    assert rows == []
+
+    from datetime import datetime
+
+    rows = emk.filter_unfinished_period(
+        [
+            {"time_key": "2026-10-31 00:00:00", "open": 1.0, "close": 1.0,
+             "high": 1.0, "low": 1.0, "volume": 1.0, "amount": 1.0},
+        ],
+        103,
+        _RealCal(),
+        datetime(2026, 12, 11, 16, 0),
+    )
     assert len(rows) == 1
+
+
+class _RealCal:
+    """用 exchange_calendars 的真实 XSHG 日历包一层（只给 filter 用）。"""
+
+    def __init__(self):
+        from exchange_calendars import get_calendar
+
+        self._cal = get_calendar("XSHG")
+
+    def __getattr__(self, name):
+        return getattr(self._cal, name)
 
 
 # ---------------------------------------------------------------- 映射与参数

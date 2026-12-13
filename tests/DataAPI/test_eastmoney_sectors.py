@@ -169,3 +169,63 @@ def test_load_missing_or_bad_file_returns_none(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     assert ems.load_sector_list(str(bad)) is None
+
+
+def test_incomplete_fetch_does_not_overwrite_cache(tmp_path):
+    """页失败导致的半截结果不得覆盖已有缓存（钉住 review C2）。"""
+    from Data import eastmoney_sectors as es
+
+    path = str(tmp_path / "sectors.json")
+    good = [{"code": "BK0995", "name": "华为昇腾"}]
+    assert es.save_sector_list(path, "concept", good) is True
+
+    # 半截结果（complete=False）→ 不覆盖
+    assert es.save_sector_list(path, "concept", [], complete=False) is False
+    assert es.save_sector_list(
+        path, "concept", [{"code": "BK0001", "name": "x"}], complete=False
+    ) is False
+    assert es.load_sector_list(path) == good
+
+
+def test_empty_cache_is_treated_as_missing(tmp_path):
+    """``sectors: []`` 的历史污染缓存不得被当成有效缓存。"""
+    import json
+
+    from Data import eastmoney_sectors as es
+
+    path = tmp_path / "sectors.json"
+    path.write_text(
+        json.dumps({"kind": "concept", "sectors": [], "count": 0}),
+        encoding="utf-8",
+    )
+    assert es.load_sector_list(str(path)) is None
+
+
+def test_cache_kind_mismatch_is_ignored(tmp_path):
+    """概念缓存不能被行业请求复用。"""
+    from Data import eastmoney_sectors as es
+
+    path = str(tmp_path / "sectors.json")
+    es.save_sector_list(path, "concept", [{"code": "BK0995", "name": "x"}])
+    assert es.load_sector_list(path, "industry") is None
+    assert es.load_sector_list(path, "concept") is not None
+
+
+def test_fetch_marks_incomplete_on_page_failure(monkeypatch):
+    """页失败时 stats['complete'] 必须为 False。"""
+    from Data import eastmoney_sectors as es
+
+    calls = {"n": 0}
+
+    class FakeClient:
+        def get(self, url, params=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"data": {"total": 500, "diff": [{"f12": "BK0995", "f14": "x"}]}}
+            raise es.EastmoneyError("429")
+
+    stats: dict = {}
+    rows = es.fetch_sector_list("concept", client=FakeClient(), stats=stats)
+    assert len(rows) == 1
+    assert stats["complete"] is False
+    assert stats["total"] == 500

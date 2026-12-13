@@ -51,8 +51,10 @@ def _stocks_status_sync() -> dict:
         from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
         with KLineStore(DUCKDB_PATH, read_only=True) as store:
+            # 排除板块行（bk.*）：统计的是个股。
             rows = store.execute(
-                "SELECT COUNT(DISTINCT code), COUNT(*), MAX(time_key) FROM kline"
+                "SELECT COUNT(DISTINCT code), COUNT(*), MAX(time_key) FROM kline "
+                "WHERE code NOT LIKE 'bk.%'"
             )
         row = rows[0] if rows else None
         return {

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from datetime import datetime
 
 from WebAPI.data.providers.eastmoney_client import EastmoneyClient, EastmoneyError
@@ -73,6 +74,7 @@ def fetch_sector_list(
     client: EastmoneyClient | None = None,
     page_size: int = DEFAULT_PAGE_SIZE,
     max_pages: int = DEFAULT_MAX_PAGES,
+    stats: dict | None = None,
 ) -> list[dict]:
     """拉取板块列表，返回 ``[{"code": "BK0995", "name": "华为昇腾"}, ...]``。
 
@@ -82,6 +84,10 @@ def fetch_sector_list(
 
     某页请求失败（``EastmoneyError``）时记 warning 并停止翻页，返回已取到的
     部分（失败开放），不向上抛。
+
+    :param stats: 可选输出字典，回填 ``complete``（是否取全）与 ``total``
+        （服务端声明的总条数）。**调用方落缓存前必须检查 ``complete``**：
+        否则一次 429 会把半截甚至空列表写进缓存，下次被当成有效缓存永久复用。
     """
     if kind not in _FS:
         raise ValueError(
@@ -93,6 +99,8 @@ def fetch_sector_list(
 
     result: list[dict] = []
     seen: set[str] = set()
+    complete = True
+    declared_total: int | None = None
     pn = 1
     while pn <= max_pages:
         params = {
@@ -113,7 +121,11 @@ def fetch_sector_list(
                 "东财板块列表第 %d 页获取失败，停止翻页（已取 %d 个）：%s",
                 pn, len(result), exc,
             )
+            complete = False
             break
+
+        if declared_total is None:
+            declared_total = _declared_total(payload)
 
         rows = _diff_rows(payload)
         if not rows:
@@ -132,6 +144,7 @@ def fetch_sector_list(
                 "东财板块列表第 %d 页没有新增板块码，停止翻页（已取 %d 个）",
                 pn, len(result),
             )
+            complete = False
             break
         pn += 1
     else:
@@ -139,26 +152,71 @@ def fetch_sector_list(
             "东财板块列表翻页达到上限 %d 页，停止（已取 %d 个）",
             max_pages, len(result),
         )
+        complete = False
 
+    if declared_total is not None and len(result) < declared_total:
+        log.warning(
+            "东财板块列表条数不足：已取 %d / 服务端声明 %d",
+            len(result), declared_total,
+        )
+        complete = False
+    if stats is not None:
+        stats["complete"] = complete and bool(result) and (
+            declared_total is None or len(result) >= declared_total
+        )
+        stats["total"] = declared_total
     return result
 
 
-def save_sector_list(path: str, kind: str, rows: list[dict]) -> None:
-    """把板块列表写入本地 JSON 缓存（含 ``kind`` 与抓取时间）。"""
+def _declared_total(payload) -> int | None:
+    """服务端声明总条数（``data.total``）；缺失/非法返回 ``None``。"""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("total")
+    try:
+        total = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return total if total >= 0 else None
+
+
+def save_sector_list(
+    path: str, kind: str, rows: list[dict], *, complete: bool = True
+) -> bool:
+    """把板块列表写入本地 JSON 缓存；**空或残缺结果不覆盖已有缓存**。
+
+    一次 429/超时会让 ``fetch_sector_list`` 只返回部分数据。若照样覆盖缓存，
+    下次运行会把半截（甚至空）列表当成有效缓存永久复用，再也不会请求接口
+    （第二轮 review 7.2–7.4 C2）。返回是否真的写入。
+    """
+    if not rows or not complete:
+        log.warning(
+            "板块列表为空或不完整（%d 个，complete=%s），不覆盖缓存 %s",
+            len(rows),
+            complete,
+            path,
+        )
+        return False
     payload = {
         "kind": kind,
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "count": len(rows),
         "sectors": rows,
     }
-    with open(path, "w", encoding="utf-8") as fp:
+    # 原子替换：写到临时文件再 rename，避免进程中断留下半截 JSON。
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
         json.dump(payload, fp, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+    return True
 
 
-def load_sector_list(path: str) -> list[dict] | None:
-    """读取本地 JSON 缓存；文件不存在或格式不对时返回 ``None``。
+def load_sector_list(path: str, kind: str | None = None) -> list[dict] | None:
+    """读取本地 JSON 缓存；文件不存在、格式不对、为空或 kind 不符时返回 ``None``。
 
     兼容两种形态：本模块写出的 ``{"kind", "sectors"}`` 包装，以及裸数组。
+    **空列表视为无效缓存**（历史遗留的污染缓存就是这样来的）。
     """
     try:
         with open(path, "r", encoding="utf-8") as fp:
@@ -167,11 +225,20 @@ def load_sector_list(path: str) -> list[dict] | None:
         return None
 
     if isinstance(payload, list):
-        return payload
+        return payload or None
     if isinstance(payload, dict):
+        cached_kind = payload.get("kind")
+        if kind is not None and cached_kind is not None and cached_kind != kind:
+            log.warning(
+                "缓存 %s 的 kind=%s 与请求 %s 不符，忽略缓存",
+                path,
+                cached_kind,
+                kind,
+            )
+            return None
         rows = payload.get("sectors")
         if isinstance(rows, list):
-            return rows
+            return rows or None
     return None
 
 
@@ -196,18 +263,21 @@ def main(argv=None) -> int:
 
     rows = None
     if args.out and not args.refresh:
-        rows = load_sector_list(args.out)
+        rows = load_sector_list(args.out, args.kind)
         if rows is not None:
             log.info("复用本地缓存 %s（%d 个板块）", args.out, len(rows))
 
     if rows is None:
         client = EastmoneyClient(min_interval=args.min_interval)
+        stats: dict = {}
         rows = fetch_sector_list(
-            args.kind, client=client, page_size=args.page_size,
+            args.kind, client=client, page_size=args.page_size, stats=stats,
         )
         if args.out:
-            save_sector_list(args.out, args.kind, rows)
-            log.info("已写入 %s（%d 个板块）", args.out, len(rows))
+            if save_sector_list(
+                args.out, args.kind, rows, complete=bool(stats.get("complete"))
+            ):
+                log.info("已写入 %s（%d 个板块）", args.out, len(rows))
 
     print(f"{args.kind}\t{len(rows)}")
     return 0 if rows else 1

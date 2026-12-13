@@ -126,8 +126,10 @@ def normalize_index_name(code: str, name: str) -> str:
 def list_duckdb_targets(db_path: str) -> dict[str, dict]:
     """返回 {code: {"kl_types": set, "autypes": set}}，取自 DuckDB kline 表。"""
     with KLineStore(db_path, read_only=True) as store:
+        # 排除板块行（bk.*）：板块不是 stock 主数据。
         rows = store.execute(
-            "SELECT DISTINCT code, kl_type, autype FROM kline ORDER BY code, kl_type, autype"
+            "SELECT DISTINCT code, kl_type, autype FROM kline "
+            "WHERE code NOT LIKE 'bk.%' ORDER BY code, kl_type, autype"
         )
     targets: dict[str, dict] = {}
     for code, kl_type, autype in rows:
