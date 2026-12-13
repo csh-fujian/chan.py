@@ -241,10 +241,24 @@ def compute_sector_structure(
         "recent_bsp": [_bsp_summary(b) for b in bsp_list[-_RECENT_BSP:]],
     }
 
+    # 结构是按**全量最新历史**算的（未传 begin/end 给 CChan）。若把结果打成
+    # 另一个日期，Phase 4 按 trade_date 点查就拿到前视数据（第二轮 review 7.6 M1）。
+    # 只有与最后一根 K 线同日才接受。
+    _resolved_date = _resolve_trade_date(trade_date, last_time)
+    if _resolved_date != last_time[:10]:
+        log.warning(
+            "板块 %s 最后一根 K 线是 %s，与请求日期 %s 不符；"
+            "结构按全量历史计算，打上该日期会产生前视，跳过",
+            bare_code,
+            last_time[:10],
+            _resolved_date,
+        )
+        return None
+
     return {
         "sector_code": bare_code,
         "kl_type": lv.name,
-        "trade_date": _resolve_trade_date(trade_date, last_time),
+        "trade_date": _resolved_date,
         "has_bsp": last_bsp is not None,
         "bsp_types": last_bsp.type2str() if last_bsp is not None else None,
         "bsp_is_buy": bool(last_bsp.is_buy) if last_bsp is not None else None,
@@ -276,5 +290,8 @@ def compute_and_persist_sector_structure(
     )
     if row is None:
         return None
-    upsert_sector_structure(row)
+    # 落库失败（PG 不可达）时 row["persisted"] = False，脚本据此区分
+    # 「算出来了」与「写进去了」——早期实现丢弃返回值，PG 半死时会打印
+    # computed=N 却一行没写（第二轮 review 7.6 M2）。
+    row["persisted"] = bool(upsert_sector_structure(row))
     return row

@@ -104,6 +104,8 @@ def main(argv=None) -> int:
     computed = 0
     empty = 0
     failed = 0
+    persisted = 0
+    persist_failed = 0
     started = time.perf_counter()
 
     for code in codes:
@@ -129,8 +131,13 @@ def main(argv=None) -> int:
             continue
 
         computed += 1
+        if not args.dry_run:
+            if row.get("persisted"):
+                persisted += 1
+            else:
+                persist_failed += 1
         log.info(
-            "%s %s 完成：%.0f ms，bar=%s，bi=%s，zs=[%s, %s]，price=%s，"
+            "%s %s 完成：%.0f ms，klines=%s，bi=%s，zs=[%s, %s]，price=%s，"
             "bsp=%s/%s",
             code,
             lv.name,
@@ -146,13 +153,22 @@ def main(argv=None) -> int:
 
     total_s = time.perf_counter() - started
     log.info(
-        "批算结束：computed=%d empty=%d failed=%d 总耗时 %.1fs%s",
+        "批算结束：computed=%d persisted=%d persist_failed=%d empty=%d failed=%d"
+        " 总耗时 %.1fs%s",
         computed,
+        persisted,
+        persist_failed,
         empty,
         failed,
         total_s,
         "（dry-run，未落库）" if args.dry_run else "",
     )
+    # 运维/ cron 需要从退出码感知整批失败：有板块计算异常或全部落库失败都算失败。
+    if failed > 0:
+        return 1
+    if not args.dry_run and computed > 0 and persisted == 0:
+        log.error("所有板块都未能落库（PG 不可达？）")
+        return 1
     return 0
 
 

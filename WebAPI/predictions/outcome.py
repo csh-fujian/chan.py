@@ -88,9 +88,19 @@ def to_outcome_event(pred: dict) -> dict | None:
         nested = evidence.get("payload") if isinstance(evidence, dict) else None
         payload = nested if isinstance(nested, dict) else {}
 
-    direction = str(
-        payload.get("direction") or pred.get("direction") or "buy"
-    ).lower()
+    raw_direction = payload.get("direction") or pred.get("direction")
+    if raw_direction is None:
+        # bsp_boost 天然含买/卖两侧；缺 direction 时按 buy 评估会把卖点当成
+        # 多头，direction_correct / 最大有利不利 / 止损目标全部反向。
+        # 宁可判为「不可评估」，也不静默按 buy 算（第二轮 review 3.2 M3）。
+        if kind == "bsp_boost":
+            log.warning(
+                "bsp_boost 缺少 direction，跳过评估（避免按 buy 反向）: id=%s",
+                pred.get("id"),
+            )
+            return None
+        raw_direction = "buy"
+    direction = str(raw_direction).lower()
 
     return {
         "id": pred["id"],
