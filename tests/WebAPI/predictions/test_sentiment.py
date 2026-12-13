@@ -292,6 +292,8 @@ def test_pg_down_returns_not_persisted(monkeypatch):
 
 def test_upstream_failure_leaves_no_pg_rows(pg_conn, monkeypatch):
     use_pg(monkeypatch, prediction_store, pg_conn)
+    # 先建表：本用例验证的是「失败路径不写行」，不是「表不存在」。
+    prediction_store.ensure_tables()
     monkeypatch.setattr(sentiment.kl_reader, "market_daily", lambda day: None)
 
     out = sentiment.judge_and_persist("2026-12-11")
