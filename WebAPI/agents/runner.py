@@ -9,6 +9,8 @@
   `TOOL_SPECS`，角色需满足 `TOOL_MIN_ROLE`（未列出的按 viewer）；
 - `user_role` 只由本模块按函数签名注入，LLM 传入的同名参数一律丢弃；
 - 连续两次同类工具异常（含参数解析失败）→ 放弃该工具，追加固定文案收尾；
+- 每个工具调用在 ``tool_calls`` 里记录结果摘要与命中的上下文段标题（证据快照，
+  由 pipeline 随 assistant 消息落进 ``qa_message.tool_calls``）；
 - 整体截止时间从开始计时；超时/异常均返回结构化结果，不向调用方抛异常。
 
 线程模型：本模块完全同步，不碰事件循环；`on_delta` 的线程安全由调用方负责。
@@ -18,6 +20,7 @@ import concurrent.futures
 import inspect
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -45,6 +48,12 @@ TOOL_ERROR_TEXT = "数据暂时取不到，请稍后再试"
 
 # 单个工具结果写回 messages 的字符上限，避免异常大输出撑爆上下文
 _TOOL_RESULT_MAX_CHARS = 8000
+
+# 证据快照：每个工具调用记录「工具名 + 结果摘要 + 命中的上下文段标题」。
+# 这些字段随 ``AgentRunResult.tool_calls`` 由 pipeline 落进 qa_message.tool_calls
+# （JSONB），事后可核对「LLM 引用的数字是否来自本次输入」，无需新表。
+_EVIDENCE_SUMMARY_CHARS = 240
+_SECTION_TITLE_RE = re.compile(r"【[^】]{1,30}】")
 
 _PERMISSION_TEXT = "这个操作需要交易员权限，请联系管理员。"
 _TOOL_NOT_ALLOWED_TEXT = "工具「{name}」不在当前能力范围内，已拒绝调用。"
@@ -104,6 +113,19 @@ def _truncate(text: str) -> str:
     if len(text) <= _TOOL_RESULT_MAX_CHARS:
         return text
     return text[:_TOOL_RESULT_MAX_CHARS] + "\n……（工具输出过长已截断）"
+
+
+def _evidence_sections(text: str) -> list[str]:
+    """抽取工具结果里的上下文段标题（【市场情绪】【资金流】等），去重保序。"""
+    return list(dict.fromkeys(_SECTION_TITLE_RE.findall(str(text or ""))))[:12]
+
+
+def _evidence_summary(text: str) -> str:
+    """工具结果摘要：压缩空白后取前 N 字符；异常大输出不落全文。"""
+    compact = " ".join(str(text or "").split())
+    if len(compact) <= _EVIDENCE_SUMMARY_CHARS:
+        return compact
+    return compact[:_EVIDENCE_SUMMARY_CHARS] + "…"
 
 
 def _safe_delta(on_delta: Callable[[str], None], text: str) -> None:
@@ -385,7 +407,17 @@ def run_agent(
                         True,
                     )
                 elapsed_ms = int(round((time.monotonic() - call_started) * 1000))
-                tool_meta.append({"name": name, "ok": bool(ok), "ms": elapsed_ms})
+                tool_meta.append(
+                    {
+                        "name": name,
+                        "ok": bool(ok),
+                        "ms": elapsed_ms,
+                        # 证据快照（与 tool_calls 一起持久化到 qa_message.tool_calls）
+                        "chars": len(result_text),
+                        "summary": _evidence_summary(result_text),
+                        "sections": _evidence_sections(result_text),
+                    }
+                )
                 messages.append(
                     {
                         "role": "tool",
