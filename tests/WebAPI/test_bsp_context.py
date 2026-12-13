@@ -505,3 +505,44 @@ def test_context_write_switch_disables_live_column(monkeypatch):
 
     assert score is None
     assert ctx == {"disabled": "BSP_CONTEXT_WRITE=0"}
+
+
+def test_context_inputs_does_not_use_future_money_row(monkeypatch):
+    _patch_context_sources(
+        monkeypatch,
+        money=[
+            {
+                "trade_date": "2026-12-01",
+                "main_net_inflow": 1_000_000.0,
+                "main_streak_days": 1,
+            },
+            {
+                "trade_date": "2026-12-02",
+                "main_net_inflow": 99_000_000.0,
+                "main_streak_days": 9,
+            },
+        ],
+    )
+
+    money, _, _ = incremental_engine._context_inputs(CODE, "2026-12-01", True)
+
+    assert money["main_net"] == 1_000_000.0
+    assert money["consecutive_days"] == 1
+
+
+def test_context_inputs_does_not_use_future_sector_row(monkeypatch):
+    _patch_context_sources(
+        monkeypatch,
+        sectors=[
+            {
+                "trade_date": "2026-12-02",
+                "sector_code": "BK1",
+                "sector_name": "甲",
+                "net_inflow": 10.0,
+            }
+        ],
+    )
+
+    _, sector, _ = incremental_engine._context_inputs(CODE, "2026-12-01", True)
+
+    assert sector is None
