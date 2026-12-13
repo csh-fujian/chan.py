@@ -55,30 +55,9 @@ def _kline_last_timestamp(symbol: str, kl_type: str = "K_DAY") -> Optional[int]:
         log.warning("kline_last_timestamp(%s) 失败: %s", symbol, e)
 
     try:
-        import os
+        from ...signals import kl_reader
 
-        import duckdb
-
-        from ...config import DUCKDB_PATH
-
-        if not os.path.exists(DUCKDB_PATH):
-            return None
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            row = conn.execute(
-                """SELECT MAX(time_key) FROM kline
-                   WHERE code = ? AND kl_type = ? AND autype = ?""",
-                [symbol, kl_type, autype_for(KL_TYPE[kl_type]).name],
-            ).fetchone()
-        finally:
-            conn.close()
-        if not row or row[0] is None:
-            return None
-        value = row[0]
-        if hasattr(value, "timestamp"):
-            return int(value.timestamp() * 1000)
-        dt = datetime.strptime(str(value)[:19], "%Y-%m-%d %H:%M:%S")
-        return int(dt.timestamp() * 1000)
+        return kl_reader.last_bar_timestamp(symbol, kl_type)
     except Exception as e:
         log.warning("DuckDB 最新 K 线读取失败(%s): %s", symbol, e)
         return None

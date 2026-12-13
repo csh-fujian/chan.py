@@ -27,6 +27,7 @@ Data/kl_store.duckdb.wal
 .~临时记录.docx
 kl_store.duckdb
 *.duckdb
+*.duckdb.bak
 
 # 第三方项目快照（中断的克隆，含嵌套 .git，约 267MB，不参与 git 同步）
 文件夹记录/第三方股票系统/

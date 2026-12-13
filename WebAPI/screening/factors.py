@@ -23,15 +23,19 @@ _CALENDAR_BUFFER = 2
 
 
 def _connect():
-    """只读打开 DuckDB；配置在调用时读取，便于测试 monkeypatch。"""
+    """只读打开 DuckDB；**仅测试与 doctor 使用**。
+
+    生产读取已收敛到 ``signals.kl_reader``（唯一 DuckDB 读入口）；
+    保留本函数只因为既有测试对它 monkeypatch。
+    """
     from ..config import DUCKDB_PATH
 
     if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
         raise FileNotFoundError(DUCKDB_PATH)
 
-    import duckdb
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
-    return duckdb.connect(DUCKDB_PATH, read_only=True)
+    return KLineStore._connect(DUCKDB_PATH, read_only=True)
 
 
 def _clean_codes(codes) -> list[str]:
@@ -48,73 +52,13 @@ def _clean_codes(codes) -> list[str]:
 def load_bars(codes: list[str], days: int = 60) -> dict[str, list[dict]]:
     """批量取日线（升序），返回 ``{code: [bar, ...]}``。
 
-    ``time_key`` 兼容 VARCHAR（生产库）与 TIMESTAMP（部分测试库）：先
-    ``TRY_CAST`` 再比较锚点。bar 键：``date/open/high/low/close/volume/
-    turnover/turnover_rate``。请求但无数据的代码不出现在结果中；任何异常
-    返回 ``{}``。
+    口径（窗口锚点、``TRY_CAST``、日历冗余、截取最近 N 根）唯一实现在
+    ``signals.kl_reader.load_bars``；本函数只是选股侧的稳定入口，保持原有
+    返回值结构（bar 键含 ``turnover`` / ``turnover_rate``）。
     """
-    requested = _clean_codes(codes)
-    if not requested:
-        return {}
-    try:
-        lookback_days = max(1, int(days or 60))
-    except (TypeError, ValueError):
-        lookback_days = 60
+    from ..signals import kl_reader
 
-    placeholders = ", ".join("?" for _ in requested)
-    # 生产库的 time_key 是 VARCHAR（'YYYY-MM-DD HH:MM:SS'），测试库历史上
-    # 用过 TIMESTAMP；统一 TRY_CAST 到 TIMESTAMP 后再比较锚点，两种 schema
-    # 都可用，坏值按 NULL 排除（不会让整次选股失败）。
-    sql = f"""
-        SELECT code, time_key, open, high, low, close, volume, turnover,
-               turnover_rate
-          FROM kline
-         WHERE code IN ({placeholders})
-           AND kl_type = 'K_DAY'
-           AND autype = 'QFQ'
-           AND TRY_CAST(time_key AS TIMESTAMP) >= (
-                 SELECT max(TRY_CAST(time_key AS TIMESTAMP))
-                   FROM kline
-                  WHERE kl_type = 'K_DAY' AND autype = 'QFQ'
-               ) - INTERVAL '1 day' * ?
-         ORDER BY code, TRY_CAST(time_key AS TIMESTAMP)
-    """
-    params = [*requested, lookback_days * _CALENDAR_BUFFER]
-
-    conn = None
-    try:
-        conn = _connect()
-        rows = conn.execute(sql, params).fetchall()
-    except Exception as e:
-        log.warning(
-            "读取选股日线失败（按空处理）: %s: %s", type(e).__name__, e
-        )
-        return {}
-    finally:
-        if conn is not None:
-            conn.close()
-
-    grouped: dict[str, list[dict]] = {}
-    for row in rows:
-        code, time_key, open_, high, low, close, volume, turnover, rate = row
-        if close is None:
-            continue
-        grouped.setdefault(str(code), []).append(
-            {
-                "date": str(time_key)[:10],
-                "open": _float(open_),
-                "high": _float(high),
-                "low": _float(low),
-                "close": _float(close),
-                "volume": _float(volume),
-                "turnover": _float(turnover),
-                "turnover_rate": _float(rate),
-            }
-        )
-    # 只保留最近 days 根（SQL 已按时间升序）。
-    for code in grouped:
-        grouped[code] = grouped[code][-lookback_days:]
-    return grouped
+    return kl_reader.load_bars(codes, days)
 
 
 def compute_ma(closes: list[float], n: int) -> float | None:

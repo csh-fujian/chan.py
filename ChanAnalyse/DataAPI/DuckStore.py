@@ -413,6 +413,47 @@ class DuckStore:
                 return pd.DataFrame(columns=columns)
             return conn.execute(sql, params).fetchdf()
 
+    def query_between(
+        self,
+        table: str,
+        column: str,
+        start,
+        end,
+        *,
+        where: dict | None = None,
+        order_by: str | None = None,
+    ) -> pd.DataFrame:
+        """闭区间查询 ``column BETWEEN start AND end``（参数化，列名白名单校验）。
+
+        ``query`` 只支持等值 where；序列读取（Phase 3.3 滚动窗口、3.4 连续
+        流入天数）需要区间，故单独提供。只读模式库/表缺失时返回空表。
+        """
+        _, columns = self._table_schema(table)
+        if column not in columns:
+            raise ValueError(
+                f"区间列不在表 {table!r} 的 schema 内：{column!r}（可用列：{columns}）"
+            )
+        if self._unavailable:
+            return pd.DataFrame(columns=columns)
+
+        where_sql, params = self._where_clause(table, columns, where)
+        conditions = [f"{_quote_ident(column)} >= ?", f"{_quote_ident(column)} <= ?"]
+        range_params = [start, end]
+        if where_sql:
+            conditions.append(where_sql[len(" WHERE "):])
+            range_params.extend(params)
+        select_sql = ", ".join(_quote_ident(c) for c in columns)
+        sql = (
+            f"SELECT {select_sql} FROM {_quote_ident(table)} WHERE "
+            + " AND ".join(conditions)
+            + self._order_clause(table, columns, order_by or column)
+        )
+        with self._open() as conn:
+            if not self._table_exists(conn, table):
+                log.debug("表 %s 不存在，返回空 DataFrame", table)
+                return pd.DataFrame(columns=columns)
+            return conn.execute(sql, range_params).fetchdf()
+
     def execute(self, sql: str, params=None) -> list:
         """执行任意 SQL 并返回全部行（元组列表），供测试 / 诊断用。"""
         if self._unavailable:

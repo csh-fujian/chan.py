@@ -126,18 +126,23 @@ def test_load_bars_keeps_only_recent_days(tmp_path, monkeypatch):
 def test_load_bars_uses_a_single_parameterized_query(monkeypatch):
     calls: list[tuple[str, list]] = []
 
-    class _FakeConn:
-        def execute(self, sql, params=None):
-            calls.append((sql, list(params or [])))
+    class _FakeStore:
+        """替代只读 kline store：记录 SQL/参数并返回空行。"""
+
+        def __enter__(self):
             return self
 
-        def fetchall(self):
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            calls.append((sql, list(params or [])))
             return []
 
-        def close(self):
-            pass
+    # 读取已收敛到 kl_reader：SQL 形状断言也移到 kl_reader 的 store 注入点。
+    from WebAPI.signals import kl_reader
 
-    monkeypatch.setattr(factors, "_connect", lambda: _FakeConn())
+    monkeypatch.setattr(kl_reader, "_store", lambda: _FakeStore())
 
     assert factors.load_bars(["a", "b", "c"]) == {}
     assert len(calls) == 1
@@ -238,8 +243,11 @@ def test_load_bars_returns_empty_dict_on_duckdb_error(monkeypatch, caplog):
     def _boom():
         raise RuntimeError("db locked")
 
-    monkeypatch.setattr(factors, "_connect", _boom)
-    with caplog.at_level(logging.WARNING, logger=factors.log.name):
+    # 读取已收敛到 kl_reader：错误注入点也随之改为 kl_reader 的 store 工厂。
+    from WebAPI.signals import kl_reader
+
+    monkeypatch.setattr(kl_reader, "_store", _boom)
+    with caplog.at_level(logging.WARNING, logger=kl_reader.log.name):
         assert factors.load_bars(["sz.000001"]) == {}
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]

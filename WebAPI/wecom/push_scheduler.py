@@ -164,26 +164,9 @@ def _stock_last_bar_date(code: str) -> Optional[date]:
 def _duckdb_max_bar_date() -> Optional[date]:
     """DuckDB 全库最新日线日期（无自选时的水位）。"""
     try:
-        import duckdb
+        from ..signals import kl_reader
 
-        from ..config import DUCKDB_PATH
-
-        if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
-            return None
-        conn = duckdb.connect(DUCKDB_PATH, read_only=True)
-        try:
-            row = conn.execute(
-                """SELECT MAX(time_key) FROM kline
-                   WHERE kl_type = 'K_DAY' AND autype = 'QFQ'"""
-            ).fetchone()
-        finally:
-            conn.close()
-        if not row or row[0] is None:
-            return None
-        value = row[0]
-        if hasattr(value, "date"):
-            return value.date()
-        return datetime.strptime(str(value)[:19], "%Y-%m-%d %H:%M:%S").date()
+        return kl_reader.max_bar_date("K_DAY")
     except Exception as e:
         log.warning("读取 DuckDB 日线水位失败: %s", e)
         return None

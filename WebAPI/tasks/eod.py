@@ -127,34 +127,16 @@ def _list_daily_codes() -> list[str] | dict:
     库缺失/不可读/无匹配行时返回 ``{"skipped": ...}``：让 ``task_manager``
     把本次运行记为 skipped，而不是看起来成功的空跑。
     """
+    from ..signals import kl_reader
+
     db_path = _db_path()
     if not db_path or not os.path.exists(db_path):
-        log.warning(
-            "kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path
-        )
+        log.warning("kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path)
         return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
 
-    conn = None
-    try:
-        import duckdb
-
-        conn = duckdb.connect(db_path, read_only=True)
-        rows = conn.execute(
-            "SELECT DISTINCT code FROM kline "
-            "WHERE kl_type = 'K_DAY' AND autype = 'QFQ' ORDER BY code"
-        ).fetchall()
-    except Exception as e:
-        log.warning("读取灌数标的失败（按空处理）: %s", type(e).__name__)
-        rows = []
-    finally:
-        if conn is not None:
-            conn.close()
-
-    codes = [str(row[0]) for row in rows if row and row[0]]
+    codes = kl_reader.list_daily_codes()
     if not codes:
-        log.warning(
-            "kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path
-        )
+        log.warning("kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path)
         return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
     return codes
 
