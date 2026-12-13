@@ -383,6 +383,26 @@ def money_flow_snapshot(
     }
 
 
+def factor_ids(trade_date: str) -> list[str]:
+    """某日 ``factor_daily`` 实际存在的因子 id（升序）；无数据返回 ``[]``。"""
+    rows = _query_table(
+        "factor_daily", {"trade_date": str(trade_date)[:10]}
+    )
+    return sorted(
+        {str(row["factor_id"]) for row in rows if row.get("factor_id")}
+    )
+
+
+def factor_latest_date() -> str | None:
+    """``factor_daily`` 的最新交易日；无数据返回 ``None``（共线脚本用）。"""
+    rows = _query_table(
+        "factor_daily", {}, order_by="trade_date DESC", limit=1
+    )
+    if not rows:
+        return None
+    return str(rows[0].get("trade_date") or "")[:10] or None
+
+
 def factor_snapshot(
     codes: list[str], factor_ids: list[str], trade_date: str
 ) -> dict[str, dict[str, float | None]]:
