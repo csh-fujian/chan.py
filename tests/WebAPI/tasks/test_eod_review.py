@@ -19,6 +19,7 @@ _EXPECTED_KINDS = [
     "mainline_judge",
     "ebb_judge",
     "divergence_judge",
+    "prediction_notify",
     "factor_snapshot",
     "institution_snapshot",
     "institution_judge",

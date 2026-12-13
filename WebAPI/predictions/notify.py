@@ -1,0 +1,189 @@
+"""把 Phase 4 状态判定转成通知（Phase 4 Task 4.5）。
+
+只发**当日新判定**（``status='active'``、``trade_date=当日``、非 backfilled），
+走既有 ``notifier.notify``（永不抛出、单渠道失败隔离），不在本模块直接调用渠道。
+
+🔴 约束：
+
+- 去重：``event_key = f"{event_type}:{sector_code}:{trade_date}"``，发前查
+  ``route_store.has_ok_delivery(event_key, today_only=True)``。
+- **退潮优先**：同一板块同日既有主线又有退潮判定时，只发退潮（避免两条互相
+  矛盾的推送）。
+- 文案红线：只写「状态判定 + 证据强度」，不写「推荐买入」「满仓」「必涨」；
+  每条附 ``DISCLAIMER``，退潮/分歧类明确「这是状态判定，不构成投资建议」。
+- Phase 3 的 ``prediction.market_sentiment`` / ``prediction.sector_flow`` 只登记
+  路由（Task 4.5 的接口契约），**不在本模块自动群发**：sector_flow 每日上千行，
+  自动推送会变成刷屏。需要时由路由/人工触发。
+"""
+
+from __future__ import annotations
+
+import logging
+
+from ..disclaimer import DISCLAIMER
+from ..notify import notifier, route_store
+from . import prediction_store
+from .kinds import PREDICTION_KINDS
+
+log = logging.getLogger("predictions.notify")
+
+#: 自动推送的 kind（Phase 4 的三个板块级判定）；退潮优先于主线。
+NOTIFY_KINDS = ("sector_ebb", "sector_mainline", "sector_divergence")
+
+KIND_EVENT = {
+    "sector_mainline": "prediction.sector_mainline",
+    "sector_ebb": "prediction.sector_ebb",
+    "sector_divergence": "prediction.sector_divergence",
+}
+
+#: 文案前缀，避免把「状态判定」写成买卖建议。
+_KIND_TAG = {
+    "sector_mainline": "主线",
+    "sector_ebb": "退潮",
+    "sector_divergence": "分歧",
+}
+
+
+def _events(trade_date: str) -> list[dict]:
+    """读当日三类判定的 active 事件（失败开放，逐 kind 隔离）。"""
+    events: list[dict] = []
+    for kind in NOTIFY_KINDS:
+        try:
+            page = prediction_store.list_events(
+                kind=kind,
+                status="active",
+                date_from=trade_date,
+                date_to=trade_date,
+                page_size=1000,
+            )
+        except Exception as exc:  # noqa: BLE001 - 某一类读取失败不影响其他类
+            log.warning("读取 %s 判定失败（跳过该类）: %s", kind, type(exc).__name__)
+            continue
+        for item in page.get("items") or []:
+            if item.get("backfilled"):
+                continue
+            if str(item.get("trade_date") or "")[:10] != trade_date:
+                continue
+            events.append(item)
+    return events
+
+
+def _sector_name(item: dict) -> str:
+    evidence = item.get("evidence_json") or {}
+    row = evidence.get("sector_row") or {}
+    return str(row.get("sector_name") or item.get("target_key") or "")
+
+
+def _evidence_line(kind: str, axes: dict) -> str:
+    if kind == "sector_mainline":
+        raw = axes.get("raw") or {}
+        parts = []
+        if raw.get("net_inflow") is not None:
+            parts.append(f"净流入 {raw['net_inflow']}")
+        if raw.get("change_pct") is not None:
+            parts.append(f"当日涨幅 {raw['change_pct']}%")
+        if raw.get("cluster_limit_up") is not None:
+            parts.append(f"板块内涨停 {raw['cluster_limit_up']} 家")
+        if axes.get("structure_missing"):
+            parts.append("结构轴缺失（权重已按剩余轴归一）")
+        return "；".join(parts) or "证据不足"
+    if kind == "sector_ebb":
+        hits = axes.get("hits") or []
+        line = "命中信号：" + ("、".join(hits) if hits else "无")
+        if axes.get("structure_missing"):
+            line += "；结构轴缺失（置信度已封顶）"
+        return line
+    basis = str(axes.get("verdict_basis") or "无明确依据")
+    if axes.get("auction_missing"):
+        basis += "；竞价数据缺失（已降级）"
+    return basis
+
+
+def _body(item: dict) -> str:
+    kind = str(item.get("kind") or "")
+    axes = item.get("axes_json") or {}
+    score = item.get("score")
+    qual = item.get("qual")
+    strength = ""
+    if score is not None:
+        strength = f"（{qual or '证据强度'}，{score}/100）"
+    lines = [
+        f"状态：{item.get('verdict')}{strength}",
+        _evidence_line(kind, axes),
+        "这是状态判定，不构成投资建议。",
+        f"{DISCLAIMER}。",
+    ]
+    return "\n".join(line for line in lines if line)
+
+
+def _title(item: dict) -> str:
+    kind = str(item.get("kind") or "")
+    tag = _KIND_TAG.get(kind, "判定")
+    label = PREDICTION_KINDS.get(kind, {}).get("label") or kind
+    return f"[{tag}] {_sector_name(item)} · {label}"
+
+
+def notify_predictions(trade_date: str) -> dict:
+    """发当日新判定通知；返回 ``{"sent": int, "skipped": int}``（永不抛出）。"""
+    day = str(trade_date or "")[:10]
+    if not day:
+        return {"sent": 0, "skipped": 0}
+    events = _events(day)
+    if not events:
+        return {"sent": 0, "skipped": 0}
+
+    ebb_codes = {
+        str(item.get("target_key"))
+        for item in events
+        if item.get("kind") == "sector_ebb"
+    }
+
+    sent = 0
+    skipped = 0
+    for item in events:
+        kind = str(item.get("kind") or "")
+        code = str(item.get("target_key") or "")
+        event_type = KIND_EVENT.get(kind)
+        if event_type is None or not code:
+            skipped += 1
+            continue
+        # 退潮优先：同板块同日只发退潮，避免两条互相矛盾。
+        if kind == "sector_mainline" and code in ebb_codes:
+            skipped += 1
+            continue
+        event_key = f"{event_type}:{code}:{day}"
+        try:
+            if route_store.has_ok_delivery(event_key, today_only=True):
+                log.info("通知 %s 今日已成功投递，跳过", event_key)
+                skipped += 1
+                continue
+        except Exception as exc:  # noqa: BLE001 - 去重失败继续推送
+            log.warning("通知去重检查失败（继续推送）: %s", type(exc).__name__)
+
+        message = notifier.Message(
+            event_type=event_type,
+            title=_title(item),
+            body=_body(item)[:2000],
+            ref_type="prediction_event",
+            ref_id=item.get("id"),
+            context={
+                "event_key": event_key,
+                "trade_date": day,
+                "kind": kind,
+                "target_key": code,
+                "format": "markdown",
+            },
+        )
+        try:
+            records = notifier.notify(message) or []
+        except Exception as exc:  # noqa: BLE001 - notify 约定不抛，双保险
+            log.warning("通知投递异常（忽略）: %s", type(exc).__name__)
+            records = []
+        if any(
+            isinstance(record, dict) and record.get("status") == "ok"
+            for record in records
+        ):
+            sent += 1
+        else:
+            skipped += 1
+    return {"sent": sent, "skipped": skipped}

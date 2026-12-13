@@ -330,6 +330,12 @@ def test_event_types_are_frozen():
         "task.failed",
         "review.daily",
         "system.data_source_down",
+        # Phase 4 Task 4.5
+        "prediction.market_sentiment",
+        "prediction.sector_flow",
+        "prediction.sector_mainline",
+        "prediction.sector_ebb",
+        "prediction.sector_divergence",
     )
 
 

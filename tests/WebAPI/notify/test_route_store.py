@@ -33,6 +33,16 @@ def test_ensure_tables_seeds_default_routes_idempotently(pg_conn, monkeypatch):
         "in_app",
         "wecom_webhook",
     ]
+    # Phase 4 Task 4.5：3 个本阶段新增 + Phase 3 已登记未接路由的 2 个。
+    for event_type in (
+        "prediction.market_sentiment",
+        "prediction.sector_flow",
+        "prediction.sector_mainline",
+        "prediction.sector_ebb",
+        "prediction.sector_divergence",
+    ):
+        assert routes[event_type]["channels"] == ["in_app", "wecom_webhook"]
+        assert routes[event_type]["min_role"] == "viewer"
     assert all(r["enabled"] for r in routes.values())
     assert isinstance(routes["alert.triggered"]["created_at"], int)
 

@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+"""Phase 4 通知接入（Task 4.5）单元测试。
+
+除 ``test_seed_sql_is_idempotent``（需 ``TEST_PG_DSN``）外都不连 PG：
+``prediction_store`` / ``route_store`` / ``notifier`` 全部 monkeypatch。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from tests.conftest import use_pg
+from WebAPI.disclaimer import DISCLAIMER, assert_no_forbidden
+from WebAPI.notify import route_store
+from WebAPI.predictions import notify as pn
+
+DATE = "2026-12-11"
+TEST_PG_DSN = os.environ.get("TEST_PG_DSN")
+
+NEW_EVENT_TYPES = (
+    "prediction.market_sentiment",
+    "prediction.sector_flow",
+    "prediction.sector_mainline",
+    "prediction.sector_ebb",
+    "prediction.sector_divergence",
+)
+
+
+def _event(
+    kind: str = "sector_mainline",
+    *,
+    code: str = "BK0995",
+    event_id: int = 1,
+    verdict: str | None = None,
+):
+    verdict = verdict or {
+        "sector_mainline": "主线",
+        "sector_ebb": "退潮预警",
+        "sector_divergence": "进入分歧",
+    }[kind]
+    axes = {
+        "sector_mainline": {
+            "raw": {"net_inflow": 1.2e8, "change_pct": 3.2, "cluster_limit_up": 2},
+            "structure_missing": True,
+        },
+        "sector_ebb": {"hits": ["capital_outflow"], "structure_missing": True},
+        "sector_divergence": {
+            "verdict_basis": "炸板率升 + 封成比降",
+            "auction_missing": True,
+        },
+    }[kind]
+    return {
+        "id": event_id,
+        "kind": kind,
+        "target_key": code,
+        "trade_date": DATE,
+        "verdict": verdict,
+        "score": 70,
+        "qual": "较强",
+        "backfilled": False,
+        "axes_json": axes,
+        "evidence_json": {"sector_row": {"sector_name": "华为昇腾"}},
+    }
+
+
+def _list_returns(events):
+    def fake_list(kind="", **kwargs):
+        return {"items": [item for item in events if item["kind"] == kind]}
+
+    return fake_list
+
+
+def test_new_event_types_registered_in_default_routes():
+    for event_type in NEW_EVENT_TYPES:
+        assert event_type in route_store.DEFAULT_ROUTES
+        assert event_type in route_store.EVENT_TYPES
+        channels, min_role = route_store.DEFAULT_ROUTES[event_type]
+        assert channels == ["in_app", "wecom_webhook"]
+        assert min_role == "viewer"
+
+
+def test_unregistered_event_type_returns_422_path(monkeypatch):
+    monkeypatch.setattr(route_store, "_get_pg_conn", lambda: None)
+
+    route = route_store.get_route("prediction.unknown")
+
+    assert route["enabled"] is False
+    assert route["channels"] == []
+
+
+def test_notify_skips_when_already_delivered_today(monkeypatch):
+    monkeypatch.setattr(pn, "_events", lambda day: [_event()])
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: True
+    )
+
+    def boom(msg):
+        raise AssertionError("已投递的事件不得再次发送")
+
+    monkeypatch.setattr(pn.notifier, "notify", boom)
+
+    assert pn.notify_predictions(DATE) == {"sent": 0, "skipped": 1}
+
+
+def test_ebb_takes_priority_over_mainline(monkeypatch):
+    events = [
+        _event("sector_mainline", code="BK0995", event_id=1),
+        _event("sector_ebb", code="BK0995", event_id=2),
+    ]
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day: events)
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+
+    def fake_notify(msg):
+        sent.append(msg)
+        return [{"status": "ok"}]
+
+    monkeypatch.setattr(pn.notifier, "notify", fake_notify)
+
+    result = pn.notify_predictions(DATE)
+
+    assert result == {"sent": 1, "skipped": 1}
+    assert [msg.event_type for msg in sent] == ["prediction.sector_ebb"]
+
+
+def test_message_body_has_disclaimer_and_no_advice_words(monkeypatch):
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day: [_event("sector_ebb")])
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+
+    def fake_notify(msg):
+        sent.append(msg)
+        return [{"status": "ok"}]
+
+    monkeypatch.setattr(pn.notifier, "notify", fake_notify)
+
+    pn.notify_predictions(DATE)
+
+    body = sent[0].body
+    assert DISCLAIMER in body
+    assert "状态判定" in body
+    assert "不构成投资建议" in body
+    assert_no_forbidden(body)
+
+
+def test_channel_failure_does_not_break_others(monkeypatch):
+    monkeypatch.setattr(pn, "_events", lambda day: [_event()])
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+    monkeypatch.setattr(
+        pn.notifier,
+        "notify",
+        lambda msg: [{"status": "failed"}, {"status": "ok"}],
+    )
+
+    assert pn.notify_predictions(DATE) == {"sent": 1, "skipped": 0}
+
+
+def test_notify_never_raises_on_pg_down(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("PG down")
+
+    monkeypatch.setattr(pn.prediction_store, "list_events", boom)
+
+    assert pn.notify_predictions(DATE) == {"sent": 0, "skipped": 0}
+
+
+@pytest.mark.skipif(not TEST_PG_DSN, reason="需要 TEST_PG_DSN")
+def test_seed_sql_is_idempotent(pg_conn, monkeypatch):
+    use_pg(monkeypatch, route_store, pg_conn)
+    route_store.ensure_tables()
+    route_store.ensure_tables()  # 幂等：不重复插入
+
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "SELECT event_type, channels, min_role FROM notify_route "
+            "WHERE event_type = ANY(%s) ORDER BY event_type",
+            (list(NEW_EVENT_TYPES),),
+        )
+        rows = cur.fetchall()
+
+    assert len(rows) == len(NEW_EVENT_TYPES)
+    for _event_type, channels, min_role in rows:
+        if isinstance(channels, str):
+            channels = json.loads(channels)
+        assert sorted(channels) == ["in_app", "wecom_webhook"]
+        assert min_role == "viewer"

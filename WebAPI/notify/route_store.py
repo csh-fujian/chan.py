@@ -33,6 +33,13 @@ DEFAULT_ROUTES: dict[str, tuple[list[str], str]] = {
     "task.failed": (["in_app"], "trader"),
     "review.daily": (["in_app", "wecom_webhook"], "viewer"),
     "system.data_source_down": (["in_app", "wecom_webhook"], "viewer"),
+    # Phase 4 Task 4.5：3 个本阶段新增 + Phase 3 已登记未接路由的 2 个。
+    # 未登记时 get_route 返回 enabled=False、routers/notify.py 返回 422。
+    "prediction.market_sentiment": (["in_app", "wecom_webhook"], "viewer"),
+    "prediction.sector_flow": (["in_app", "wecom_webhook"], "viewer"),
+    "prediction.sector_mainline": (["in_app", "wecom_webhook"], "viewer"),
+    "prediction.sector_ebb": (["in_app", "wecom_webhook"], "viewer"),
+    "prediction.sector_divergence": (["in_app", "wecom_webhook"], "viewer"),
 }
 
 EVENT_TYPES = tuple(DEFAULT_ROUTES)

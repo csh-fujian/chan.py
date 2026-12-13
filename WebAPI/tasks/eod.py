@@ -32,7 +32,8 @@ from ..alerts import alert_engine
 from ..notify import notifier
 from ..predictions import institution as institution_proxy
 from ..predictions import outcome as prediction_outcome
-from ..predictions import divergence, ebb, mainline, sector_flow, sentiment
+from ..predictions import divergence, ebb, mainline, notify as prediction_notify
+from ..predictions import sector_flow, sentiment
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -103,6 +104,8 @@ POST_STEPS = (
     ("ebb_judge", lambda today: ebb.judge_and_persist(today)),
     # 分歧/分歧转一致（Phase 4 Task 4.3）：强制前后两日，缺任一日不写行。
     ("divergence_judge", lambda today: divergence.judge_and_persist(today)),
+    # 当日新判定通知（Phase 4 Task 4.5）：退潮优先、当日去重、只走 notifier.notify。
+    ("prediction_notify", lambda today: prediction_notify.notify_predictions(today)),
     ("factor_snapshot", lambda today: _run_snapshot_script("snapshot_factor.py", today)),
     # 龙虎榜机构席位明细（Phase 6 Task 6.2）：先落库，再按「当日 vs 已累积基线」
     # 产出客观判定；接口无历史回补通道，基线不足时 verdict=样本不足。
