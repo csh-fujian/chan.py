@@ -440,3 +440,45 @@ def test_build_frame_code_autype_source():
     assert list(df["autype"]) == ["NONE"]
     assert list(df["source"]) == ["eastmoney"]
     assert df["turnover_rate"].isna().all()
+
+
+def test_invalid_ohlc_rows_are_dropped_before_upsert(tmp_db_path, caplog):
+    """OHLC 关系非法的行不落库（0 价 / high<close / low>open）。"""
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+
+    rows = [
+        {"time_key": "2026-12-10 00:00:00", "open": 100.0, "high": 110.0,
+         "low": 95.0, "close": 105.0, "volume": 1.0, "amount": 1.0},
+        # high < close
+        {"time_key": "2026-12-11 00:00:00", "open": 100.0, "high": 101.0,
+         "low": 95.0, "close": 105.0, "volume": 1.0, "amount": 1.0},
+        # 0 价
+        {"time_key": "2026-12-12 00:00:00", "open": 0.0, "high": 0.0,
+         "low": 0.0, "close": 0.0, "volume": 0.0, "amount": 0.0},
+    ]
+    with KLineStore(tmp_db_path) as store:
+        with caplog.at_level("WARNING"):
+            written = emk.ingest_sector_kline(rows, "BK0995", 101, store)
+
+    assert written == 1
+    assert any("OHLC 非法" in r.message for r in caplog.records)
+
+
+def test_codes_file_accepts_sectors_wrapper_and_bare_lines(tmp_path):
+    """--codes-file 兼容 7.2 包装、裸数组与每行一个码。"""
+    import json
+
+    wrapper = tmp_path / "sectors.json"
+    wrapper.write_text(
+        json.dumps({"sectors": [{"code": "BK0995"}, {"code": "90.BK0812"}]}),
+        encoding="utf-8",
+    )
+    assert emk._read_codes_file(str(wrapper)) == ["BK0995", "90.BK0812"]
+
+    bare = tmp_path / "codes.txt"
+    bare.write_text("BK0995\nBK0812\n", encoding="utf-8")
+    assert emk._read_codes_file(str(bare)) == ["BK0995", "BK0812"]
+
+    arr = tmp_path / "arr.json"
+    arr.write_text(json.dumps(["BK0995"]), encoding="utf-8")
+    assert emk._read_codes_file(str(arr)) == ["BK0995"]

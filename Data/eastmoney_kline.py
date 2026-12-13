@@ -39,7 +39,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from ChanAnalyse.DataAPI.sector_code import (
     normalize_sector_code as _normalize_sector_code,
@@ -76,6 +77,15 @@ _UNSET = object()
 
 # 收盘集合竞价后的收盘时刻（分钟数）。
 _CLOSE_MINUTES = 15 * 60
+
+
+#: 北京时间偏移（东财/交易所口径；主机可能是 UTC）。
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _beijing_now() -> datetime:
+    """当前北京时间（naive，便于与 ``datetime.now()`` 的调用方兼容）。"""
+    return datetime.now(_BEIJING_TZ).replace(tzinfo=None)
 
 
 # 归一逻辑唯一实现在 ``DataAPI.sector_code``（第二轮 review M3：这里与
@@ -209,7 +219,7 @@ def _completed_session(cal, now: datetime | None = None) -> date | None:
     当日 15:00 前退回上一交易日，非交易日同样取此前最近的交易日。
     """
     if now is None:
-        now = datetime.now()
+        now = _beijing_now()
     all_days = _session_dates(cal)
     if not all_days:
         return None
@@ -532,13 +542,51 @@ def ingest_sector_kline(
         rows = filter_unfinished_period(rows, klt, cal, now)
         if not rows:
             return 0
-    return store.upsert(build_frame(rows, sector_code, klt))
+    valid = _drop_invalid_ohlc(rows, sector_code, klt)
+    if not valid:
+        return 0
+    return store.upsert(build_frame(valid, sector_code, klt))
+
+
+def _drop_invalid_ohlc(rows: list[dict], sector_code: str, klt: int) -> list[dict]:
+    """剔除 OHLC 关系非法的行（与 ``IngestUtil.validate`` 同规则）。
+
+    东财对停牌/异常日会给全 ``-`` 或 0 价：不拦会以 0 价入库并参与缠论计算。
+    """
+    kept: list[dict] = []
+    dropped = 0
+    for row in rows:
+        o, h, l, c = row.get("open"), row.get("high"), row.get("low"), row.get("close")
+        ok = (
+            None not in (o, h, l, c)
+            and min(o, h, l, c) > 0
+            and h >= max(o, c)
+            and l <= min(o, c)
+            and h >= l
+        )
+        if ok:
+            kept.append(row)
+        else:
+            dropped += 1
+    if dropped:
+        log.warning(
+            "东财板块 K 线剔除 OHLC 非法行：%s klt=%s 丢弃 %d / %d",
+            normalize_sector_code(sector_code),
+            klt,
+            dropped,
+            len(rows),
+        )
+    return kept
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="采集东财板块 K 线（可选落 DuckDB）")
-    p.add_argument("--codes", nargs="+", required=True,
-                   help="板块码，如 BK0995（也接受 bk.BK0995）")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--codes", nargs="+",
+                     help="板块码，如 BK0995（也接受 bk.BK0995）")
+    src.add_argument("--codes-file",
+                     help="板块列表文件：兼容 7.2 的 {\"sectors\":[{\"code\":..}]}、"
+                          "裸码数组，或每行一个裸码")
     p.add_argument("--klt", type=int, default=101, choices=sorted(KLT_TO_KL_TYPE),
                    help="周期：5/15/30/60/101(日)/102(周)/103(月)，默认 101")
     p.add_argument("--beg", default="19900101", help="起始日期 YYYYMMDD")
@@ -559,11 +607,16 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    codes = args.codes or _read_codes_file(args.codes_file)
+    if not codes:
+        log.error("未解析出任何板块码：%s", args.codes_file)
+        return 1
+
     client = EastmoneyClient(min_interval=args.min_interval)
     # 月线需要交易日历判定未走完；只解析一次，取数与落库共用同一份。
     calendar = get_calendar() if args.klt in (102, 103) else None
     data = fetch_sector_klines(
-        args.codes, args.klt, args.beg, end,
+        codes, args.klt, args.beg, end,
         max_sectors=args.max_sectors, client=client, calendar=calendar,
     )
 
@@ -591,7 +644,36 @@ def main(argv=None) -> int:
         if store is not None:
             store.close()
 
-    return 0 if data else 1
+    # data 对失败板块也含空列表，不能只看它非空；按「至少一个板块取到行」判定。
+    total_rows = sum(len(rows) for rows in data.values())
+    if total_rows == 0:
+        log.error("所有板块均未取到 K 线（%d 个）", len(data))
+        return 1
+    return 0
+
+
+def _read_codes_file(path: str) -> list[str]:
+    """读板块列表文件：``{"sectors":[{"code":...}]}`` / 裸码数组 / 每行一个裸码。"""
+    import json
+
+    text = Path(path).read_text(encoding="utf-8-sig")
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("sectors"), list):
+        return [
+            str(item.get("code"))
+            for item in payload["sectors"]
+            if isinstance(item, dict) and item.get("code")
+        ]
+    if isinstance(payload, list):
+        return [
+            str(item.get("code") if isinstance(item, dict) else item)
+            for item in payload
+            if (isinstance(item, dict) and item.get("code")) or isinstance(item, str)
+        ]
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 if __name__ == "__main__":

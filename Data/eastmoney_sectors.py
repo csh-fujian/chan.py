@@ -110,7 +110,9 @@ def fetch_sector_list(
             "np": 1,
             "fltt": 2,
             "invt": 2,
-            "fid": "f3",
+            # 按板块代码排序：f3（涨跌幅）盘中持续变化，逐页请求间排序会漂移，
+            # 可能跨页漏项或重复（第二轮 review M6）。
+            "fid": "f12",
             "fs": _FS[kind],
             "fields": "f12,f14",
         }
