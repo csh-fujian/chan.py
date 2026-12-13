@@ -37,8 +37,8 @@
 ``money_flow``::
 
     {
-        "main_net": float,          # 主力净流入额（元），顺向为正
-        "main_net_ratio": float,    # 主力净流入 / 成交额（0~1）
+        "main_net": float,          # 主力净流入额（元），**有符号**：正=流入、负=流出
+        "main_net_ratio": float,    # 主力净流入 / 成交额，**有符号小数**（幅值约 0~1）
         "consecutive_days": int,    # 主力连续净流入天数；净流出为负
         "retail_net": float,        # 散户净流入额（元）
     }
@@ -302,8 +302,10 @@ def compute_context_score(
             "missing": missing_fields,
         }
 
-    evaluated = len(missing) < len(_AXIS_NAMES)
-    total = sum(axes[name]["score"] for name in _AXIS_NAMES) if evaluated else None
+    # 任一轴缺失 → 顶层分数为 None（计划 Task 5.5 验收：缺轴显式说明，
+    # 不能当 0 冒充中性）。只取到部分轴时给「已有轴之和」会让 5.6 的高/低分
+    # 组混入「数据不全」的低分样本（第二轮 review 5.5 M1）。
+    total = None if missing else sum(axes[name]["score"] for name in _AXIS_NAMES)
     ctx: Dict[str, Any] = {
         "code": None if code is None else str(code),
         "bsp_date": str(bsp_date),

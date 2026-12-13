@@ -113,12 +113,16 @@ def test_missing_data_yields_null_not_zero():
     assert all(ctx["axes"][name]["score"] == 0 for name in ctx["missing"])
 
 
-def test_partial_missing_axis_scores_zero_and_is_recorded():
+def test_partial_missing_axis_yields_none():
+    """只取到部分轴时顶层分数必须 None（缺轴不能当 0 冒充中性）。"""
     score, ctx = compute_context_score(
         CODE, "2026-12-01", True,
         money_flow=_ideal_buy_inputs()["money_flow"],
     )
-    assert score == MONEY_AXIS_MAX
+    assert score is None
+    assert ctx["score"] is None
+    # 已取到的轴仍保留明细分数
+    assert ctx["axes"]["money_flow"]["score"] == MONEY_AXIS_MAX
     assert ctx["missing"] == ["sector", "sentiment"]
     assert ctx["axes"]["sector"]["score"] == 0
     assert ctx["axes"]["sentiment"]["score"] == 0
@@ -137,7 +141,9 @@ def test_axis_internal_none_fields_are_recorded():
     ]
     assert ctx["axes"]["sector"]["missing"] == ["rank_pct", "trend_aligned"]
     assert ctx["axes"]["sentiment"]["missing"] == ["broken_ratio", "cycle"]
-    assert 0 <= score <= 30
+    # sentiment 两个值都是 None → 整轴判缺失 → 顶层分数为 None（M1 语义）
+    assert score is None
+    assert "sentiment" in ctx["missing"]
 
 
 def test_context_json_is_stable_and_serializable():
