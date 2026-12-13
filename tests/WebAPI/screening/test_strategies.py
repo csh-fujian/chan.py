@@ -533,3 +533,41 @@ def test_hard_filter_min_amount_zero_accepts_missing_turnover():
             candidates, bars={"sz.999999": [{"close": 10.0}]}, min_amount=0
         )
     ) == ["sz.999999"]
+
+
+# ---------------------------------------------------------------- Phase 5 Task 5.1
+
+
+def test_context_new_fields_default_to_none():
+    ctx = strategies.StrategyContext()
+
+    assert ctx.money_flow is None
+    assert ctx.sectors is None
+    assert ctx.sentiment is None
+    assert ctx.factors is None
+
+
+def test_spec_requires_defaults_empty_for_legacy_specs():
+    # frozen dataclass 的 requires 必须有默认值，否则现有策略构造失败。
+    assert strategies.STRATEGIES["ma_trend"].requires == []
+    assert strategies.STRATEGIES["volume_breakout"].requires == []
+
+
+def test_signal_strategies_declare_requires():
+    assert strategies.STRATEGIES["bsp_fresh"].requires == ["signals:bsp"]
+    assert strategies.STRATEGIES["pattern_pending"].requires == ["signals:pattern"]
+    assert strategies.STRATEGIES["strategy_active"].requires == ["signals:strategy"]
+
+
+def test_all_legacy_strategies_tolerate_all_none_context():
+    """四个新字段全 None 时，现有策略不得抛 KeyError/TypeError。"""
+    ctx = _ctx(codes=["sz.000001"], bars={"sz.000001": _bars(_closes(10, 1, 30))})
+
+    for key in (
+        "bsp_fresh",
+        "pattern_pending",
+        "strategy_active",
+        "ma_trend",
+        "volume_breakout",
+    ):
+        assert isinstance(strategies.STRATEGIES[key].evaluate(ctx, None), list)

@@ -6,6 +6,7 @@ import pytest
 
 from WebAPI import pattern_store, stock_store
 from WebAPI.screening import factors, runner, screener_store
+from WebAPI.screening.strategies import StrategySpec
 from WebAPI.signals import signal_store
 
 
@@ -337,3 +338,262 @@ def test_run_marks_running_before_reading_run(monkeypatch):
     runner.run_run(11)
 
     assert events[:2] == [("running", 11), ("get", 11)]
+
+
+# ---------------------------------------------------------------- Phase 5 Task 5.1
+
+
+def _probe_spec(requires, evaluate=None, key="probe"):
+    return StrategySpec(
+        key=key,
+        name="probe",
+        description="probe",
+        params_schema=[],
+        evaluate=evaluate or (lambda ctx, params=None: []),
+        requires=list(requires),
+    )
+
+
+def _stub_probe_run(monkeypatch, spec):
+    monkeypatch.setitem(runner.STRATEGIES, spec.key, spec)
+    monkeypatch.setattr(
+        stock_store, "list_pool_codes", lambda **kwargs: ["sh.600000"]
+    )
+    monkeypatch.setattr(
+        factors,
+        "load_bars",
+        lambda codes, days=60: {"sh.600000": _bars()},
+    )
+    monkeypatch.setattr(runner, "_load_stock_meta", lambda codes: {})
+    monkeypatch.setattr(runner, "_load_industries", lambda codes: {})
+    return _capture_store(monkeypatch, _run(strategy_key=spec.key))
+
+
+def test_requires_drives_prefetch_into_context(monkeypatch):
+    seen: dict = {}
+
+    def evaluate(ctx, params=None):
+        seen.update(
+            {
+                name: getattr(ctx, name)
+                for name in ("money_flow", "sectors", "sentiment", "factors")
+            }
+        )
+        return []
+
+    spec = _probe_spec(["money_flow"], evaluate)
+    monkeypatch.setattr(
+        runner,
+        "_prefetch_money_flow",
+        lambda codes, as_of: {"sh.600000": {"main_net": 1.0}},
+    )
+    monkeypatch.setattr(
+        runner, "_prefetch_sentiment", lambda as_of: {"cycle": "发酵"}
+    )
+    _stub_probe_run(monkeypatch, spec)
+
+    runner.run_run(11)
+
+    assert seen["money_flow"] == {"sh.600000": {"main_net": 1.0}}
+    # 未声明的轴不预取，保持 None。
+    assert seen["sectors"] is None
+    assert seen["sentiment"] is None
+    assert seen["factors"] is None
+
+
+def test_undeclared_data_is_not_prefetched(monkeypatch):
+    called: list[str] = []
+
+    def boom(name):
+        def _fetcher(*args, **kwargs):
+            called.append(name)
+            raise AssertionError(f"{name} 不应被预取")
+
+        return _fetcher
+
+    for name in ("money_flow", "sectors", "sentiment", "factors"):
+        monkeypatch.setattr(runner, f"_prefetch_{name}", boom(name))
+    _stub_probe_run(monkeypatch, _probe_spec([], key="probe-none"))
+
+    runner.run_run(11)
+
+    assert called == []
+
+
+def test_prefetch_failure_leaves_none_and_run_succeeds(monkeypatch):
+    seen: dict = {}
+
+    def evaluate(ctx, params=None):
+        seen["money_flow"] = ctx.money_flow
+        seen["sectors"] = ctx.sectors
+        return []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("数据库不可用")
+
+    monkeypatch.setattr(runner, "_prefetch_money_flow", fail)
+    monkeypatch.setattr(
+        runner, "_prefetch_sectors", lambda codes, as_of: {"sh.600000": {}}
+    )
+    written, finished = _stub_probe_run(
+        monkeypatch, _probe_spec(["money_flow", "sectors"], evaluate, key="probe-fail")
+    )
+
+    result = runner.run_run(11)
+
+    assert seen["money_flow"] is None
+    assert seen["sectors"] == {"sh.600000": {}}
+    assert finished["status"] == "succeeded"
+    assert result["status"] == "succeeded"
+
+
+def test_load_signals_is_declarative_and_matches_legacy_keys(monkeypatch):
+    monkeypatch.setattr(
+        runner, "_load_bsp_signals", lambda params, as_of, code_set: [{"code": "a"}]
+    )
+    monkeypatch.setattr(
+        runner, "_load_pattern_signals", lambda code_set: [{"code": "b"}]
+    )
+    monkeypatch.setattr(
+        runner,
+        "_load_strategy_signals",
+        lambda params, code_set: [{"code": "c"}],
+    )
+    codes = ["sh.600000"]
+
+    assert runner._load_signals("bsp_fresh", {}, "2026-12-05", codes) == {
+        "bsp": [{"code": "a"}]
+    }
+    assert runner._load_signals("pattern_pending", {}, "2026-12-05", codes) == {
+        "pattern": [{"code": "b"}]
+    }
+    assert runner._load_signals("strategy_active", {}, "2026-12-05", codes) == {
+        "strategy": [{"code": "c"}]
+    }
+    assert runner._load_signals("ma_trend", {}, "2026-12-05", codes) == {}
+
+
+# ---------------------------------------------------------------- Phase 5 Task 5.2
+
+
+def _bars_with_turnover(code_turnover: dict[str, float | None]) -> dict:
+    out = {}
+    for code, turnover in code_turnover.items():
+        bar = {
+            "date": "2026-12-05",
+            "open": 10.0,
+            "high": 11.0,
+            "low": 9.0,
+            "close": 10.5,
+            "volume": 1000.0,
+            "turnover": turnover,
+            "turnover_rate": 1.0,
+        }
+        out[code] = [bar]
+    return out
+
+
+def _patch_universe(monkeypatch, turnovers, mvs=None, codes=None):
+    pool = list(codes or turnovers.keys())
+    monkeypatch.setattr(
+        stock_store, "list_pool_codes", lambda **kwargs: pool
+    )
+    monkeypatch.setattr(
+        factors,
+        "load_bars",
+        lambda codes, days=60: _bars_with_turnover(
+            {code: turnovers[code] for code in codes if code in turnovers}
+        ),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_load_stock_meta",
+        lambda codes: {
+            code: {"total_mv": (mvs or {}).get(code)} for code in codes
+        },
+    )
+
+
+def test_liquidity_order_sorts_by_turnover_desc(monkeypatch):
+    monkeypatch.delenv("SCREENING_UNIVERSE_ORDER", raising=False)
+    _patch_universe(
+        monkeypatch,
+        {"sh.600001": 1e8, "sh.600002": 3e8, "sh.600003": 2e8},
+        {"sh.600001": 100.0, "sh.600002": 50.0, "sh.600003": 80.0},
+    )
+
+    codes, bars, skipped = runner._universe(10)
+
+    assert codes == ["sh.600002", "sh.600003", "sh.600001"]
+    assert skipped == 0
+    assert set(bars) == set(codes)
+
+
+def test_liquidity_order_breaks_ties_by_total_mv_then_code(monkeypatch):
+    monkeypatch.delenv("SCREENING_UNIVERSE_ORDER", raising=False)
+    _patch_universe(
+        monkeypatch,
+        {"sh.600002": 1e8, "sh.600001": 1e8},
+        {"sh.600001": 10.0, "sh.600002": 20.0},
+    )
+
+    codes, _, _ = runner._universe(10)
+
+    assert codes == ["sh.600002", "sh.600001"]
+
+
+def test_code_order_preserves_legacy_behavior(monkeypatch):
+    monkeypatch.setenv("SCREENING_UNIVERSE_ORDER", "code")
+    _patch_universe(
+        monkeypatch,
+        {"sh.600003": 9e8, "sh.600001": 1e8, "sh.600002": 5e8},
+        codes=["sh.600001", "sh.600002", "sh.600003"],
+    )
+
+    codes, _, _ = runner._universe(10)
+
+    assert codes == ["sh.600001", "sh.600002", "sh.600003"]
+
+
+def test_missing_turnover_sorts_last(monkeypatch):
+    monkeypatch.delenv("SCREENING_UNIVERSE_ORDER", raising=False)
+    _patch_universe(
+        monkeypatch,
+        {"sh.600001": None, "sh.600002": 1e8},
+        {"sh.600001": 999.0, "sh.600002": 1.0},
+    )
+
+    codes, _, _ = runner._universe(10)
+
+    # turnover 缺失的票即使市值最大也排最后。
+    assert codes == ["sh.600002", "sh.600001"]
+
+
+def test_pg_down_falls_back_to_turnover_only(monkeypatch):
+    monkeypatch.delenv("SCREENING_UNIVERSE_ORDER", raising=False)
+    _patch_universe(
+        monkeypatch,
+        {"sh.600002": 1e8, "sh.600001": 3e8},
+    )
+    monkeypatch.setattr(runner, "_load_stock_meta", lambda codes: {})
+
+    codes, _, _ = runner._universe(10)
+
+    assert codes == ["sh.600001", "sh.600002"]
+
+
+def test_limit_still_applies_after_sorting(monkeypatch):
+    monkeypatch.delenv("SCREENING_UNIVERSE_ORDER", raising=False)
+    _patch_universe(
+        monkeypatch,
+        {
+            "sh.600001": 1e8,
+            "sh.600002": 3e8,
+            "sh.600003": 2e8,
+        },
+    )
+
+    codes, bars, _ = runner._universe(2)
+
+    assert codes == ["sh.600002", "sh.600003"]
+    assert set(bars) == set(codes)

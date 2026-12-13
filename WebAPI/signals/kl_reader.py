@@ -362,6 +362,27 @@ def money_flow(code: str, days: int = 60) -> list[dict]:
     return list(reversed(rows))
 
 
+def money_flow_snapshot(
+    codes: list[str], trade_date: str
+) -> dict[str, dict]:
+    """某日一批股票的资金流截面：``{code: row}``；失败/无数据返回 ``{}``。
+
+    选股侧资金轴一次查询就够（``main_streak_days`` 已由采集脚本按序列算好），
+    不逐票回看历史，避免 500 次 DuckDB 连接。
+    """
+    code_set = set(_clean_codes(codes))
+    if not code_set:
+        return {}
+    rows = _query_table(
+        "money_flow_daily", {"trade_date": str(trade_date)[:10]}
+    )
+    return {
+        str(row["code"]): row
+        for row in rows
+        if str(row.get("code") or "") in code_set
+    }
+
+
 def factor_snapshot(
     codes: list[str], factor_ids: list[str], trade_date: str
 ) -> dict[str, dict[str, float | None]]:

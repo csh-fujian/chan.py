@@ -116,10 +116,43 @@ def _paged(fetch: Callable[..., dict], **kwargs) -> list[dict]:
 # ------------------------------------------------------------------ 取数
 
 
+def _universe_order() -> str:
+    """股票池排序口径：``liquidity``（默认）或 ``code``（旧行为，可回退）。"""
+    raw = str(os.environ.get("SCREENING_UNIVERSE_ORDER") or "").strip().lower()
+    return "code" if raw == "code" else "liquidity"
+
+
+def _liquidity_key(
+    code: str, bars: dict[str, list[dict]], total_mv: dict[str, float | None]
+) -> tuple:
+    """成交额降序 → 市值降序 → 代码升序；缺失值一律排最后。"""
+    code_bars = bars.get(code) or []
+    turnover = _opt_float(code_bars[-1].get("turnover")) if code_bars else None
+    mv = _opt_float(total_mv.get(code))
+    return (
+        0 if turnover is not None else 1,
+        -(turnover or 0.0),
+        0 if mv is not None else 1,
+        -(mv or 0.0),
+        code,
+    )
+
+
+def _load_total_mv(codes: list[str]) -> dict[str, float | None]:
+    """批量取总市值（亿元）；PG 不可用返回空映射（失败开放）。"""
+    meta = _load_stock_meta(codes)
+    return {code: (item or {}).get("total_mv") for code, item in meta.items()}
+
+
 def _universe(
     limit: int, days: int = BARS_DAYS
 ) -> tuple[list[str], dict[str, list[dict]], int]:
-    """返回 ``(codes, bars, skipped)``；skipped 为无日线被跳过的代码数。"""
+    """返回 ``(codes, bars, skipped)``；skipped 为无日线被跳过的代码数。
+
+    ``SCREENING_UNIVERSE_ORDER=liquidity``（默认）按最近一日成交额降序截断，
+    同值按总市值降序、代码升序；``code`` 恢复旧的「按代码顺序截断」。
+    默认口径会改变同一策略的入选集合，因此必须保留 env 开关可回退。
+    """
     pool = stock_store.list_pool_codes(
         enabled=True, exclude_st=True, exclude_index=True
     )
@@ -132,12 +165,20 @@ def _universe(
     if skipped:
         log.info("选股跳过 %d 只无日线代码（股票池 %d）", skipped, len(pool))
 
-    codes = present[:limit]
+    if _universe_order() == "code":
+        codes = present[:limit]
+    else:
+        total_mv = _load_total_mv(present)
+        codes = sorted(
+            present, key=lambda code: _liquidity_key(code, bars, total_mv)
+        )[:limit]
+
     if len(present) > limit:
         log.info(
-            "选股股票池截断：%d → %d（SCREENING_MAX_UNIVERSE）",
+            "选股股票池截断：%d → %d（SCREENING_MAX_UNIVERSE, order=%s）",
             len(present),
             limit,
+            _universe_order(),
         )
     return codes, {code: bars[code] for code in codes}, skipped
 
@@ -255,16 +296,204 @@ def _load_strategy_signals(
 
 
 def _load_signals(
-    strategy_key: str, params: dict, as_of: str, codes: list[str]
+    spec: Any, params: dict, as_of: str, codes: list[str]
 ) -> dict[str, list[dict]]:
+    """按 ``StrategySpec.requires`` 声明式预取信号。
+
+    ``spec`` 兼容旧的 ``strategy_key`` 字符串调用（从 ``STRATEGIES`` 查表）。
+    只预取声明的项，未声明的键不出现（与改造前 5 个策略的输出逐字一致）。
+    """
+    if isinstance(spec, str):
+        spec = STRATEGIES.get(spec)
+    requires = set(getattr(spec, "requires", ()) or ())
     code_set = set(codes)
-    if strategy_key == "bsp_fresh":
-        return {"bsp": _load_bsp_signals(params, as_of, code_set)}
-    if strategy_key == "pattern_pending":
-        return {"pattern": _load_pattern_signals(code_set)}
-    if strategy_key == "strategy_active":
-        return {"strategy": _load_strategy_signals(params, code_set)}
-    return {}
+    signals: dict[str, list[dict]] = {}
+    if "signals:bsp" in requires:
+        signals["bsp"] = _load_bsp_signals(params, as_of, code_set)
+    if "signals:pattern" in requires:
+        signals["pattern"] = _load_pattern_signals(code_set)
+    if "signals:strategy" in requires:
+        signals["strategy"] = _load_strategy_signals(params, code_set)
+    return signals
+
+
+# ------------------------------------------------------------------ 上下文预取
+
+
+def _opt_int(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _prefetch_money_flow(codes: list[str], as_of: str) -> dict[str, dict] | None:
+    """个股资金轴（``money_flow_daily`` 当日截面）；无数据返回 None。"""
+    from ..signals import kl_reader
+
+    rows = kl_reader.money_flow_snapshot(codes, as_of)
+    if not rows:
+        return None
+    out: dict[str, dict] = {}
+    for code, row in rows.items():
+        rate = _opt_float(row.get("main_net_inflow_rate"))
+        out[str(code)] = {
+            "main_net": _opt_float(row.get("main_net_inflow")),
+            # 表内是百分数（11.55 = 11.55%），契约要符号小数。
+            "main_net_ratio": None if rate is None else rate / 100.0,
+            "consecutive_days": _opt_int(row.get("main_streak_days")),
+            "retail_net": _opt_float(row.get("retail_net_inflow")),
+        }
+    return out or None
+
+
+def _prefetch_sentiment(as_of: str) -> dict | None:
+    """市场情绪轴：读 Phase 3.3 落下的 ``prediction_event`` 台账。
+
+    台账未产出（Phase 3.3 未上线/当日无行）时返回 None —— 不是 0 分，
+    下游按「缺轴」显式说明。
+    """
+    from ..predictions import prediction_store
+
+    result = prediction_store.list_events(
+        kind="market_sentiment", date_from=as_of, date_to=as_of, page_size=1
+    )
+    items = result.get("items") or []
+    if not items:
+        return None
+    event = items[0]
+    axes = event.get("axes_json") if isinstance(event.get("axes_json"), dict) else {}
+    evidence = (
+        event.get("evidence_json")
+        if isinstance(event.get("evidence_json"), dict)
+        else {}
+    )
+    broken = axes.get("broken_ratio")
+    if broken is None:
+        broken = axes.get("broken_rate")
+    if broken is None:
+        broken = evidence.get("broken_rate")
+    return {
+        "cycle": event.get("verdict") or axes.get("cycle"),
+        "broken_ratio": _opt_float(broken),
+    }
+
+
+def _prefetch_sectors(codes: list[str], as_of: str) -> dict[str, dict] | None:
+    """个股所属板块轴：行业归属 + ``sector_daily`` 强度 + 主线台账。
+
+    - ``rank_pct`` 由 ``sector_daily`` 当日净流入（缺失回退涨幅）降序排名得到，
+      口径是「当日全部板块内」而不是全市场；
+    - ``is_mainline`` 读 Phase 4.1 的 ``sector_mainline`` 台账；未产出时 None；
+    - ``trend_aligned`` 需要 Phase 7 板块缠论与个股方向对齐，当前保持 None
+      （Phase 4/7 接线点，不猜）。
+    """
+    from ..bsp_store import get_industries_for_codes
+    from ..signals import kl_reader
+
+    industries = get_industries_for_codes(codes, limit=3)
+    if not industries:
+        return None
+    rows = kl_reader.sector_daily(as_of)
+    if not rows:
+        return None
+
+    by_name: dict[str, dict] = {}
+    for row in rows:
+        name = str(row.get("sector_name") or "")
+        if name:
+            by_name.setdefault(name, row)
+
+    ranked = [
+        row
+        for row in rows
+        if _opt_float(row.get("net_inflow")) is not None
+        or _opt_float(row.get("change_pct")) is not None
+    ]
+
+    def strength(row: dict) -> float:
+        net = _opt_float(row.get("net_inflow"))
+        return net if net is not None else (_opt_float(row.get("change_pct")) or 0.0)
+
+    ranked.sort(key=strength, reverse=True)
+    rank_of: dict[str, float] = {}
+    denominator = len(ranked) - 1
+    for index, row in enumerate(ranked):
+        code = str(row.get("sector_code") or "")
+        if code:
+            rank_of[code] = (index / denominator) if denominator > 0 else 0.0
+
+    mainline: dict[str, bool] = {}
+    try:
+        from ..predictions import prediction_store
+
+        events = prediction_store.list_events(
+            kind="sector_mainline", date_from=as_of, date_to=as_of, page_size=500
+        ).get("items") or []
+        for event in events:
+            key = str(event.get("target_key") or "")
+            if key:
+                mainline[key] = str(event.get("verdict") or "") == "主线"
+    except Exception as e:  # noqa: BLE001 - 主线台账不可用只影响板块轴
+        log.warning("读取主线台账失败（板块轴按缺失处理）: %s", e)
+
+    out: dict[str, dict] = {}
+    for code, names in industries.items():
+        name = str(names[0]) if names else ""
+        row = by_name.get(name)
+        if row is None:
+            continue
+        sector_code = str(row.get("sector_code") or "")
+        out[str(code)] = {
+            "is_mainline": mainline.get(sector_code),
+            "trend_aligned": None,
+            "rank_pct": rank_of.get(sector_code),
+        }
+    return out or None
+
+
+def _prefetch_factors(codes: list[str], as_of: str) -> dict[str, dict] | None:
+    """因子轴：委托 Task 5.3 的 ``factor_ctx``；模块未就绪时保持 None。"""
+    try:
+        from . import factor_ctx
+    except ImportError:
+        log.info("factor_ctx 未就绪（Task 5.3），因子轴保持 None")
+        return None
+    data = factor_ctx.build_factor_context(codes, as_of)
+    if not data:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("codes"), dict):
+        return data["codes"]
+    return data
+
+
+def _prefetch_context(spec: Any, codes: list[str], as_of: str) -> dict[str, Any]:
+    """按 ``spec.requires`` 预取四个上下文字段；失败开放为 None。"""
+    requires = set(getattr(spec, "requires", ()) or ())
+    context: dict[str, Any] = {
+        "money_flow": None,
+        "sectors": None,
+        "sentiment": None,
+        "factors": None,
+    }
+    for name in ("money_flow", "sectors", "sentiment", "factors"):
+        if name not in requires:
+            continue
+        # 运行时查模块属性，便于测试 monkeypatch 单个预取器。
+        fetcher = globals().get(f"_prefetch_{name}")
+        if fetcher is None:
+            continue
+        try:
+            if name == "sentiment":
+                context[name] = fetcher(as_of)
+            else:
+                context[name] = fetcher(codes, as_of)
+        except Exception as e:  # noqa: BLE001 - 预取失败不得中断整次选股
+            log.warning("预取 %s 失败（按 None 处理）: %s", name, e)
+            context[name] = None
+    return context
 
 
 # ------------------------------------------------------------------ 元数据
@@ -395,9 +624,12 @@ def run_run(run_id: int) -> dict:
         codes, bars, skipped = _universe(
             _max_universe(), _bars_days(strategy_key, params)
         )
-        signals = _load_signals(strategy_key, params, as_of, codes)
+        signals = _load_signals(spec, params, as_of, codes)
+        context = _prefetch_context(spec, codes, as_of)
 
-        ctx = StrategyContext(codes=codes, bars=bars, signals=signals)
+        ctx = StrategyContext(
+            codes=codes, bars=bars, signals=signals, **context
+        )
         candidates = spec.evaluate(ctx, params) or []
 
         filters = {

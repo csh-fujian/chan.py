@@ -23,22 +23,41 @@ from . import factors
 
 @dataclass
 class StrategyContext:
-    """策略只读上下文（运行器填充）。"""
+    """策略只读上下文（运行器填充）。
+
+    四个新字段（Phase 5 Task 5.1）**全部默认 ``None``**：运行器只按
+    ``StrategySpec.requires`` 预取，未声明的保持 ``None``（不猜、不用空字典
+    冒充「没有数据」）。预取失败同样是 ``None``，不中断整次选股。
+    """
 
     codes: list[str] = field(default_factory=list)
     bars: dict[str, list[dict]] = field(default_factory=dict)
     signals: dict[str, list[dict]] = field(default_factory=dict)
+    money_flow: dict[str, dict] | None = None
+    sectors: dict[str, dict] | None = None
+    sentiment: dict | None = None
+    factors: dict[str, dict] | None = None
 
 
 @dataclass(frozen=True)
 class StrategySpec:
-    """策略定义：元数据 + 参数模式 + 纯函数 evaluate。"""
+    """策略定义：元数据 + 参数模式 + 纯函数 evaluate。
+
+    ``requires`` 是声明式预取清单（Phase 5 Task 5.1），取值：
+
+        signals:bsp / signals:pattern / signals:strategy
+        money_flow / sectors / sentiment / factors
+
+    必须带默认值：``StrategySpec`` 是 frozen dataclass，现有 5 个策略不写
+    ``requires`` 也要能构造。
+    """
 
     key: str
     name: str
     description: str
     params_schema: list[dict]
     evaluate: Callable[[StrategyContext, dict | None], list[dict]]
+    requires: list[str] = field(default_factory=list)
 
     @property
     def defaults(self) -> dict:
@@ -532,6 +551,7 @@ STRATEGIES: dict[str, StrategySpec] = {
         description="近期出现且仍有效的缠论买卖点，按评级分排序。",
         params_schema=_BSP_FRESH_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_bsp_fresh,
+        requires=["signals:bsp"],
     ),
     "pattern_pending": StrategySpec(
         key="pattern_pending",
@@ -539,6 +559,7 @@ STRATEGIES: dict[str, StrategySpec] = {
         description="已确认形态上仍处于待验证预测状态的标的。",
         params_schema=_PATTERN_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_pattern_pending,
+        requires=["signals:pattern"],
     ),
     "strategy_active": StrategySpec(
         key="strategy_active",
@@ -546,6 +567,7 @@ STRATEGIES: dict[str, StrategySpec] = {
         description="现有策略任务中仍处于在途状态的信号。",
         params_schema=_STRATEGY_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_strategy_active,
+        requires=["signals:strategy"],
     ),
     "ma_trend": StrategySpec(
         key="ma_trend",
