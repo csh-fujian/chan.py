@@ -133,6 +133,26 @@ def test_build_report_both_sides_missing_is_not_consistent():
     assert report["unmapped"] == []
 
 
+def test_build_report_eastmoney_missing_does_not_claim_mapping():
+    """麦蕊有数据、东财一侧缺失：不得把「没取到」算成「麦蕊有东财无」。
+
+    这是 M2 的关键方向：若只测「麦蕊为空」，`mairui_only` 天然为空，
+    清空 needs_map/unmapped 的修复即使被删掉，用例也照样通过。
+    """
+    mairui = {"concept": _rows([("BK0995", "华为昇腾")])}
+    eastmoney = {"concept": [], "industry": []}
+
+    report = check.build_report(mairui, eastmoney)
+
+    assert report["kinds"]["concept"]["available"] is False
+    # 差集保留供排查，但不得升级成「需人工建映射表」的结论。
+    assert [r["code"] for r in report["kinds"]["concept"]["mairui_only"]] == ["BK0995"]
+    assert report["kinds"]["concept"]["needs_map"] is False
+    assert report["kinds"]["concept"]["unmapped"] == []
+    assert report["needs_map"] is False
+    assert report["unmapped"] == []
+
+
 def test_load_mairui_sectors_groups_types(tmp_path):
     duckdb = pytest.importorskip("duckdb")
     db = tmp_path / "kl.duckdb"
