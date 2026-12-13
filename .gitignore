@@ -28,6 +28,8 @@ Data/kl_store.duckdb.wal
 kl_store.duckdb
 *.duckdb
 *.duckdb.bak
+# 回补/一次性脚本用的股池派生清单
+Data/_pool*codes.txt
 
 # 第三方项目快照（中断的克隆，含嵌套 .git，约 267MB，不参与 git 同步）
 文件夹记录/第三方股票系统/
