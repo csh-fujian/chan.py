@@ -542,6 +542,260 @@ def _eval_volume_breakout(
     return _best_by_code([((item["score"],), item) for item in results])
 
 
+# ---------------------------------------------------------------- multi_axis
+
+_MULTI_AXIS_SCHEMA = [
+    {
+        "name": "min_score",
+        "label": "最低总分",
+        "type": "int",
+        "default": 0,
+        "min": 0,
+        "max": 100,
+    },
+]
+
+#: 五轴上限（合计 100）。
+_MULTI_AXIS_MAX = {
+    "structure": 40.0,
+    "money_flow": 20.0,
+    "sectors": 20.0,
+    "factors": 10.0,
+    "sentiment": 10.0,
+}
+
+#: 买卖点类型对结构轴的固定加分（与 grade_score 折算的 28 分合计 40）。
+_BSP_STRUCTURE_BONUS = {
+    "1": 12.0,
+    "2": 11.0,
+    "2s": 10.0,
+    "3a": 9.0,
+    "3b": 9.0,
+    "1p": 7.0,
+}
+
+#: 买点有利的情绪周期（与 bsp_context 的买点档保持一致）。
+_BUY_FRIENDLY_CYCLES = frozenset(
+    {"冰点", "修复", "发酵", "ice", "recovery", "expansion"}
+)
+
+
+def _axis_has_data(data) -> bool:
+    """轴数据是否至少有一个非 None 值（全 None 视为未取到）。"""
+    if not isinstance(data, dict):
+        return False
+    return any(value is not None for value in data.values())
+
+
+def _score_structure_axis(event: dict) -> tuple[float, str]:
+    """结构轴 0~40：评级折算 28 分 + 买卖点类型固定加分 12 分。"""
+    grade = _as_float(event.get("grade_score"))
+    bsp_type = str(event.get("type") or "")
+    bonus = _BSP_STRUCTURE_BONUS.get(bsp_type, 5.0)
+    base = 0.0 if grade is None else _clamp(grade) / 100.0 * 28.0
+    label = _bsp_label(bsp_type, "buy")
+    if grade is None:
+        reason = f"结构：{label}（未评分）"
+    else:
+        reason = f"结构：{label}（评级 {grade:.0f}）"
+    return round(base + bonus, 2), reason
+
+
+def _score_money_axis(flow) -> tuple[float, str] | None:
+    """资金轴 0~20（买点口径）；无数据返回 None。"""
+    if not _axis_has_data(flow):
+        return None
+    score = 0.0
+    notes: list[str] = []
+    main_net = _as_float(flow.get("main_net"))
+    ratio = _as_float(flow.get("main_net_ratio"))
+    days = _as_int(flow.get("consecutive_days"), 0)
+    retail = _as_float(flow.get("retail_net"))
+
+    if main_net is not None and main_net > 0:
+        score += 6
+        notes.append("主力净流入")
+    if ratio is not None:
+        if ratio >= 0.05:
+            score += 6
+            notes.append("净流入占比≥5%")
+        elif ratio >= 0.02:
+            score += 4
+        elif ratio > 0:
+            score += 2
+    if days >= 3:
+        score += 5
+        notes.append("连续流入≥3天")
+    elif days == 2:
+        score += 3
+    elif days == 1:
+        score += 1
+    if (
+        main_net is not None
+        and main_net > 0
+        and retail is not None
+        and retail < 0
+    ):
+        score += 3
+        notes.append("主力散户背离")
+    return min(score, _MULTI_AXIS_MAX["money_flow"]), "、".join(notes) or "资金未见流入"
+
+
+def _score_sector_axis(sector) -> tuple[float, str] | None:
+    """板块轴 0~20；无数据返回 None。"""
+    if not _axis_has_data(sector):
+        return None
+    score = 0.0
+    notes: list[str] = []
+    if sector.get("is_mainline") is True:
+        score += 10
+        notes.append("主线板块")
+    if sector.get("trend_aligned") is True:
+        score += 6
+        notes.append("板块同向")
+    rank_pct = _as_float(sector.get("rank_pct"))
+    if rank_pct is not None:
+        if rank_pct <= 0.10:
+            score += 4
+            notes.append("板块强度前10%")
+        elif rank_pct <= 0.30:
+            score += 2
+            notes.append("板块强度前30%")
+    return min(score, _MULTI_AXIS_MAX["sectors"]), "、".join(notes) or "板块非主线"
+
+
+def _score_factor_axis(factor_values) -> tuple[float, str] | None:
+    """因子轴 0~10：股池内分位均值 × 10；无有效分位返回 None。"""
+    if not isinstance(factor_values, dict) or not factor_values:
+        return None
+    pcts: list[float] = []
+    for item in factor_values.values():
+        if not isinstance(item, dict):
+            continue
+        pct = _as_float(item.get("pct"))
+        if pct is not None:
+            pcts.append(pct)
+    if not pcts:
+        return None
+    average = sum(pcts) / len(pcts)
+    average = max(0.0, min(1.0, average))
+    return round(average * _MULTI_AXIS_MAX["factors"], 2), f"因子分位均值 {average:.0%}"
+
+
+def _score_sentiment_axis(sentiment) -> tuple[float, str] | None:
+    """情绪轴 0~10；无数据返回 None。"""
+    if not _axis_has_data(sentiment):
+        return None
+    score = 0.0
+    notes: list[str] = []
+    cycle = str(sentiment.get("cycle") or "").strip().lower()
+    if cycle:
+        if cycle in _BUY_FRIENDLY_CYCLES:
+            score += 6
+            notes.append("情绪周期有利")
+        else:
+            notes.append("情绪周期不利")
+    broken_ratio = _as_float(sentiment.get("broken_ratio"))
+    if broken_ratio is not None:
+        if broken_ratio <= 0.20:
+            score += 4
+            notes.append("炸板率≤20%")
+        elif broken_ratio <= 0.35:
+            score += 2
+            notes.append("炸板率≤35%")
+    return min(score, _MULTI_AXIS_MAX["sentiment"]), "、".join(notes) or "情绪中性"
+
+
+def _eval_multi_axis(
+    ctx: StrategyContext, params: dict | None = None
+) -> list[dict]:
+    """五轴打分（结构 40 + 资金 20 + 板块 20 + 因子 10 + 情绪 10）。
+
+    **缺轴处理**：任一轴数据为 ``None`` → 该轴计 0，并在 ``reasons`` 里写明
+    「缺 X 轴数据」；**总分不做归一**。理由：选股结果是排序用途，归一会让
+    「五轴齐全的票」与「只有两三轴的票」不可比——缺数据就是缺证据，不能
+    用归一后的高分掩盖。这是有意的显式取舍（Q5 §1）。
+    """
+    resolved = _params(_MULTI_AXIS_SCHEMA, params)
+    min_score = _as_float(resolved.get("min_score"), 0.0) or 0.0
+
+    money_map = ctx.money_flow if isinstance(ctx.money_flow, dict) else {}
+    sector_map = ctx.sectors if isinstance(ctx.sectors, dict) else {}
+    factor_map = ctx.factors if isinstance(ctx.factors, dict) else {}
+
+    ranked: list[tuple[tuple, dict]] = []
+    for event in ctx.signals.get("bsp") or []:
+        code = str(event.get("code") or "")
+        if not code or event.get("status") != "active":
+            continue
+        # 选股只取买点；卖点是持仓管理信号，不属于选股候选。
+        if _bsp_direction(event) != "buy":
+            continue
+
+        structure_score, structure_reason = _score_structure_axis(event)
+        axes = {
+            "structure": structure_score,
+            "money_flow": 0.0,
+            "sectors": 0.0,
+            "factors": 0.0,
+            "sentiment": 0.0,
+        }
+        missing: list[str] = []
+
+        money = _score_money_axis(money_map.get(code))
+        if money is None:
+            missing.append("资金")
+        else:
+            axes["money_flow"] = money[0]
+        sector = _score_sector_axis(sector_map.get(code))
+        if sector is None:
+            missing.append("板块")
+        else:
+            axes["sectors"] = sector[0]
+        factor_axis = _score_factor_axis(factor_map.get(code))
+        if factor_axis is None:
+            missing.append("因子")
+        else:
+            axes["factors"] = factor_axis[0]
+        sentiment_axis = _score_sentiment_axis(ctx.sentiment)
+        if sentiment_axis is None:
+            missing.append("情绪")
+        else:
+            axes["sentiment"] = sentiment_axis[0]
+
+        total = round(sum(axes.values()), 2)
+        if total < min_score:
+            continue
+
+        summary = (
+            f"资金 {axes['money_flow']:.0f}/20、板块 {axes['sectors']:.0f}/20、"
+            f"因子 {axes['factors']:.0f}/10、情绪 {axes['sentiment']:.0f}/10"
+        )
+        reasons = [
+            structure_reason,
+            summary,
+            f"缺 {'/'.join(missing)} 轴数据" if missing else "五轴数据齐备",
+        ]
+
+        event_id = _as_int(event.get("id", event.get("signal_event_id")), 0)
+        payload = (
+            event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        )
+        result = _result(code, total, reasons, event_id or None)
+        result.update(
+            {
+                "stop": _as_float(payload.get("stop")),
+                "target": _as_float(payload.get("target")),
+                "direction": "buy",
+                "time_key": str(event.get("time_key") or ""),
+                "axes": axes,
+            }
+        )
+        rank = (total, str(event.get("time_key") or ""), event_id)
+        ranked.append((rank, result))
+    return _best_by_code(ranked)
+
+
 # ---------------------------------------------------------------- 注册表
 
 STRATEGIES: dict[str, StrategySpec] = {
@@ -582,6 +836,23 @@ STRATEGIES: dict[str, StrategySpec] = {
         description="收盘突破前 N 日最高且成交量显著高于 5 日均量。",
         params_schema=_VOLUME_BREAKOUT_SCHEMA + _HARD_FILTER_SCHEMA,
         evaluate=_eval_volume_breakout,
+    ),
+    "multi_axis": StrategySpec(
+        key="multi_axis",
+        name="多轴共振",
+        description=(
+            "缠论买点结构（40）+ 主力资金（20）+ 板块主线（20）+ "
+            "因子分位（10）+ 市场情绪（10）；缺轴显式说明、不做归一。"
+        ),
+        params_schema=_MULTI_AXIS_SCHEMA + _HARD_FILTER_SCHEMA,
+        evaluate=_eval_multi_axis,
+        requires=[
+            "signals:bsp",
+            "money_flow",
+            "sectors",
+            "sentiment",
+            "factors",
+        ],
     ),
 }
 

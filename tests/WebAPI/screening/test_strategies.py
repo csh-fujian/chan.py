@@ -419,6 +419,7 @@ def test_all_strategies_declare_schema_and_defaults():
         "strategy_active",
         "ma_trend",
         "volume_breakout",
+        "multi_axis",
     }
     for spec in strategies.STRATEGIES.values():
         assert spec.key and spec.name and spec.description

@@ -597,3 +597,41 @@ def test_limit_still_applies_after_sorting(monkeypatch):
 
     assert codes == ["sh.600002", "sh.600003"]
     assert set(bars) == set(codes)
+
+
+# ---------------------------------------------------------------- Phase 5 Task 5.4
+
+
+def test_multi_axis_run_persists_stock_picks(monkeypatch):
+    captured: dict = {}
+
+    def evaluate(ctx, params=None):
+        return [
+            {
+                "code": "sh.600000",
+                "score": 88.0,
+                "reasons": ["结构：二买（评级 88）", "资金 12/20", "五轴数据齐备"],
+                "signal_event_id": 9,
+                "stop": 9.0,
+                "target": 12.0,
+                "time_key": "2026-12-05 15:00",
+                "axes": {"structure": 40.0},
+            }
+        ]
+
+    spec = _probe_spec([], evaluate, key="multi_axis")
+    _stub_probe_run(monkeypatch, spec)
+
+    from WebAPI.predictions import stock_pick
+
+    monkeypatch.setattr(
+        stock_pick,
+        "persist_stock_picks",
+        lambda items, as_of: captured.update(items=items, as_of=as_of) or len(items),
+    )
+
+    runner.run_run(11)
+
+    assert captured["as_of"] == "2026-12-05"
+    assert captured["items"][0]["code"] == "sh.600000"
+    assert captured["items"][0]["stop"] == 9.0

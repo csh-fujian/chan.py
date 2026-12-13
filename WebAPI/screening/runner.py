@@ -663,6 +663,17 @@ def run_run(run_id: int) -> dict:
         top = filtered[: _top_n()]
         top_codes = [str(item.get("code") or "") for item in top]
 
+        # 多轴策略的候选同时进预测台账（Phase 5 Task 5.4），供 T+N 评估；
+        # 台账写入失败不影响选股结果（失败开放）。
+        if strategy_key == "multi_axis" and top:
+            try:
+                from ..predictions import stock_pick as stock_pick_ledger
+
+                persisted = stock_pick_ledger.persist_stock_picks(top, as_of)
+                log.info("选股候选落预测台账: %d 条", persisted)
+            except Exception as e:  # noqa: BLE001 - 台账失败不拖垮选股
+                log.warning("选股候选落预测台账失败（不影响选股结果）: %s", e)
+
         if filters["min_mv"] is None:
             meta = _load_stock_meta(top_codes)
         industries = _load_industries(top_codes)
