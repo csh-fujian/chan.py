@@ -18,6 +18,7 @@ _EXPECTED_KINDS = [
     "sector_flow_judge",
     "mainline_judge",
     "ebb_judge",
+    "divergence_judge",
     "factor_snapshot",
     "institution_snapshot",
     "institution_judge",

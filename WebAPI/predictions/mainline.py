@@ -182,10 +182,13 @@ def pool_aggregates(
         matched = True
         is_limit_up = row.get("pool") == "limit_up"
         seal = _num(row.get("seal_ratio"))
+        zbc = _num(row.get("broken_count"))
         for key in keys:
             bucket = agg.setdefault(
-                key, {"limit_up": 0, "broken": 0, "seals": []}
+                key, {"limit_up": 0, "broken": 0, "seals": [], "zbc": 0}
             )
+            if zbc is not None:
+                bucket["zbc"] += int(zbc)
             if is_limit_up:
                 bucket["limit_up"] += 1
                 if seal is not None:
