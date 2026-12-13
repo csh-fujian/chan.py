@@ -249,18 +249,9 @@ def _ensure_tables():
             # 存量库补列（幂等，DDL 与 init.sql 完全一致）
             for stmt in _STOCK_COLUMN_ALTERS:
                 cur.execute(stmt)
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS stock_industry (
-                    code          VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,
-                    industry_name VARCHAR NOT NULL,
-                    rank          INT NOT NULL DEFAULT 0,
-                    is_primary    BOOLEAN NOT NULL DEFAULT FALSE,
-                    PRIMARY KEY (code, industry_name)
-                )
-                """
-            )
-            # 多类型板块归属（sector_map）：补列 + 主键迁移（幂等，见 _SI_SECTOR_MAP_DDL）
+            # 多类型板块归属（sector_map）：新库直接按新形态建表（_SI_CREATE_DDL），
+            # 存量库补列 + 主键迁移（均幂等，见 _SI_COLUMN_ALTERS / _SI_SECTOR_MAP_DDL）
+            cur.execute(_SI_CREATE_DDL)
             for stmt in _SI_COLUMN_ALTERS:
                 cur.execute(stmt)
             cur.execute(_SI_SECTOR_MAP_DDL)
@@ -422,9 +413,28 @@ _SI_COLUMN_ALTERS = [
 ]
 
 
-# 主键迁移：DROP 旧 PRIMARY KEY (code, industry_name) → 新增
+# 新建库的表形态：直接用「新主键」，不经过「先建旧 PK 再 DROP」——否则每次
+# 首建都要拿一次 ACCESS EXCLUSIVE 锁。约束名必须与 _SI_SECTOR_MAP_DDL 里的
+# 迁移约束同名，否则新建库会被 DO 块再补一条等价的 UNIQUE。
+_SI_CREATE_DDL = """
+CREATE TABLE IF NOT EXISTS stock_industry (
+    code          VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,
+    industry_name VARCHAR NOT NULL,
+    rank          INT NOT NULL DEFAULT 0,
+    is_primary    BOOLEAN NOT NULL DEFAULT FALSE,
+    sector_type   VARCHAR,
+    sector_code   VARCHAR,
+    source        VARCHAR,
+    updated_at    TIMESTAMPTZ,
+    CONSTRAINT uq_stock_industry_code_type_name
+        UNIQUE (code, sector_type, industry_name)
+)
+"""
+
+# 存量库迁移：DROP 旧 PRIMARY KEY (code, industry_name) → 新增
 # UNIQUE (code, sector_type, industry_name)。用 DO 块 + information_schema 判断，
 # 重复执行安全；UNIQUE 允许 NULL，因此旧路径的 sector_type IS NULL 行仍可写入。
+# 新建库（_SI_CREATE_DDL）已带同名约束，DO 块对它两个分支都不动作。
 _SI_SECTOR_MAP_DDL = """
 DO $$
 DECLARE

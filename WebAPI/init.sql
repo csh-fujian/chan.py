@@ -192,10 +192,17 @@ CREATE TABLE IF NOT EXISTS stock_industry (
     industry_name VARCHAR NOT NULL,
     rank          INT NOT NULL DEFAULT 0,
     is_primary    BOOLEAN NOT NULL DEFAULT FALSE,
-    CONSTRAINT pk_stock_industry PRIMARY KEY (code, industry_name)
+    -- 多类型板块归属（Phase 2 sector_map）：旧 akshare 行业行的 sector_type 为 NULL
+    sector_type   VARCHAR,
+    sector_code   VARCHAR,
+    source        VARCHAR,
+    updated_at    TIMESTAMPTZ,
+    CONSTRAINT uq_stock_industry_code_type_name
+        UNIQUE (code, sector_type, industry_name)
 );
 
 CREATE INDEX IF NOT EXISTS idx_si_industry ON stock_industry (industry_name);
+CREATE INDEX IF NOT EXISTS idx_si_type ON stock_industry (sector_type, sector_code);
 
 CREATE TABLE IF NOT EXISTS stock_financial_report (
     code VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,

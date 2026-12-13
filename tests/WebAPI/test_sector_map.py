@@ -149,6 +149,65 @@ def test_ensure_tables_adds_new_columns_idempotently(pg_conn, monkeypatch):
 
 
 @pg_only
+def test_migrates_legacy_primary_key_table(pg_conn, monkeypatch):
+    """存量库（旧 PK ``(code, industry_name)``）→ DROP PK + 新 UNIQUE，旧行保留。
+
+    新建库走 ``_SI_CREATE_DDL``（直接是新形态），因此上一条用例不再覆盖迁移
+    分支；这里手工造一张 Phase 2 之前的旧表，验证 ``_SI_SECTOR_MAP_DDL`` 真正
+    能把它迁过来，且旧 akshare 行（``sector_type IS NULL``）不丢。
+    """
+    from WebAPI import stock_store
+
+    use_pg(monkeypatch, stock_store, pg_conn)
+    stock_store._ensure_tables()  # 先建出 stock 表（外键依赖）
+    _seed_stock(pg_conn, "sz.000001", "平安银行")
+    with pg_conn.cursor() as cur:
+        # 把 stock_industry 回退成 Phase 2 之前的形态（旧 PK）
+        cur.execute("DROP TABLE stock_industry")
+        cur.execute(
+            """
+            CREATE TABLE stock_industry (
+                code          VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,
+                industry_name VARCHAR NOT NULL,
+                rank          INT NOT NULL DEFAULT 0,
+                is_primary    BOOLEAN NOT NULL DEFAULT FALSE,
+                PRIMARY KEY (code, industry_name)
+            )
+            """
+        )
+        cur.execute(
+            "INSERT INTO stock_industry (code, industry_name, rank, is_primary) "
+            "VALUES ('sz.000001', '银行', 1, TRUE)"
+        )
+    pg_conn.commit()
+
+    stock_store._ensure_tables()
+    stock_store._ensure_tables()  # 幂等：第二次不得报「约束已存在」
+
+    assert _industry_constraints(pg_conn, "PRIMARY KEY") == []
+    assert "uq_stock_industry_code_type_name" in _industry_constraints(
+        pg_conn, "UNIQUE"
+    )
+    # 旧行仍在，sector_type/sector_code 为 NULL，rank/is_primary 原样
+    assert _industry_rows(pg_conn, "sz.000001") == [(None, "银行", 1, None)]
+
+    # 迁移后两条写入路径都能用
+    stock_store.upsert_industries("sz.000001", [{"name": "金融", "rank": 2}])
+    stock_store.upsert_sector_map(
+        [
+            {
+                "code": "sz.000001",
+                "sector_type": "gn",
+                "industry_name": "概念X",
+                "sector_code": "gn_x",
+            }
+        ]
+    )
+    names = {(row[0], row[1]) for row in _industry_rows(pg_conn, "sz.000001")}
+    assert names == {(None, "金融"), ("gn", "概念X")}
+
+
+@pg_only
 def test_upsert_sector_map_keeps_multiple_types_for_same_code(pg_conn, monkeypatch):
     use_pg(monkeypatch, stock_store, pg_conn)
     stock_store._ensure_tables()
@@ -457,13 +516,27 @@ def test_sector_map_migration_ddl_contract():
     assert "UNIQUE (code, sector_type, industry_name)" in ddl
     assert "information_schema.table_constraints" in ddl, "必须靠 information_schema 保证幂等"
 
-    # 四个新列都在补列清单里
+    # 新建库直接按新形态建表：不能先建旧主键再让 DO 块 DROP（否则每次首建
+    # 都要拿 ACCESS EXCLUSIVE 锁），且约束名必须与 DO 块一致（否则会多一条
+    # 同名 UNIQUE）。
+    create = stock_store._SI_CREATE_DDL
+    assert "uq_stock_industry_code_type_name" in create
+    assert "UNIQUE (code, sector_type, industry_name)" in create
+    assert "PRIMARY KEY (code, industry_name)" not in create
+    for column in ("sector_type", "sector_code", "source", "updated_at"):
+        assert column in create
+
+    # 四个新列都在补列清单里（存量库）
     alters = "\n".join(stock_store._SI_COLUMN_ALTERS)
     for column in ("sector_type", "sector_code", "source", "updated_at"):
         assert f"ADD COLUMN IF NOT EXISTS {column}" in alters
 
-    # update-win.sql 必须记录同一变更（CLAUDE.md：DDL 变更要留变更记录）
+    # update-win.sql / init.sql 必须记录同一变更（CLAUDE.md：DDL 变更要留记录）
     sql = (ROOT / "WebAPI" / "update-win.sql").read_text(encoding="utf-8")
     assert "uq_stock_industry_code_type_name" in sql
     assert "sector_type" in sql
     assert "idx_si_type" in sql
+
+    init_sql = (ROOT / "WebAPI" / "init.sql").read_text(encoding="utf-8")
+    assert "uq_stock_industry_code_type_name" in init_sql
+    assert "PRIMARY KEY (code, industry_name)" not in init_sql
