@@ -61,6 +61,15 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_int(name: str, default: int) -> int:
+    """整数常数（如归属条数上限）允许环境变量覆盖；非法/非正回退默认。"""
+    try:
+        value = int(str(os.environ.get(name, default)).strip())
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
 #: 主导风格门槛：得分 >= 阈值且与次高分差 >= 差距，才判「明确」。
 STYLE_DOMINANT_THRESHOLD = _env_float("STYLE_DOMINANT_THRESHOLD", 0.6)
 STYLE_DOMINANT_GAP = _env_float("STYLE_DOMINANT_GAP", 0.15)
@@ -102,7 +111,7 @@ DEFENSIVE_KEYWORDS = tuple(
     if word.strip()
 )
 #: 单只股票从 ``sector_map`` 取多少条归属（与主线判定同一口径）。
-MEMBERSHIP_LIMIT = int(os.environ.get("STYLE_MEMBERSHIP_LIMIT", "200"))
+MEMBERSHIP_LIMIT = _env_int("STYLE_MEMBERSHIP_LIMIT", 200)
 
 #: 定性档（与 ``bsp_grade._GRADES`` 同一套措辞，只取词不取建议文案）。
 _QUAL_WORDS = tuple((lower, grade) for lower, grade, _advice in _GRADES)
@@ -499,6 +508,17 @@ def _decide(
             "dominant_dim": None,
             "second_dim": second_dim,
             "lead": lead,
+        }
+    if second_score is None:
+        # 只有单一维度可用：无法验证「与次高分拉开差距」，不能判明确。
+        # 否则「当日只有题材（恒为推断）」会被当成确证风格。
+        return {
+            "verdict": VERDICT_UNCLEAR,
+            "rule": "insufficient_dims",
+            "top_dim": top_dim,
+            "dominant_dim": None,
+            "second_dim": None,
+            "lead": None,
         }
     return {
         "verdict": DIM_VERDICT[top_dim],

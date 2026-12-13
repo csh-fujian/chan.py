@@ -3,7 +3,7 @@
 主 agent 路由器 — 一次 LLM 调用完成 intent 路由 + 实体抽取（design §8.2）。
 
 职责与边界：
-- 把用户最新问题路由到 structure / market / monitor / helper / fallback；
+- 把用户最新问题路由到 structure / analysis / market / monitor / helper / fallback；
 - 顺带抽取股票代码（统一走 `meta_sync.normalize_code`）与周期；
 - 缺 code/period 时继承上一轮 `last_code` / `last_period`；
 - 置信度低于 `router_confidence_min` 或 agent 未知时返回 `clarify` 反问，
@@ -218,6 +218,8 @@ _ROUTE_SYSTEM = """# Role: 企业微信股票问答主路由器
 
 ## 可选 agent
 - structure：单只股票/指数的缠论结构、走势位置、笔/线段/中枢/买卖点分析；
+- analysis：单只股票的**综合分析**（结构 + 多级别 + 资金 + 板块 + 情绪 + 因子 +
+  历史胜率，证据链与分轴结论）；用户要「综合分析/全面分析/深挖/证据链」时选它；
 - market：全市场近期新出现的买卖点或形态信号、今天/最近有哪些信号；
 - monitor：系统共享的自选与监控列表、添加/移除自选；
 - helper：系统怎么用、命令、能力与推送时点；
@@ -233,6 +235,7 @@ _ROUTE_SYSTEM = """# Role: 企业微信股票问答主路由器
 
 ## 判定要点
 - 问某只股票「现在什么结构/处在什么位置/有没有买点」→ structure；
+- 问某只股票「综合分析/全面分析/值不值得/证据链/把资金板块因子都看一遍」→ analysis；
 - 问「今天/最近全市场有哪些新信号」→ market；
 - 问「自选/监控里有什么、加自选」→ monitor；
 - 问「怎么用/有哪些命令/推送时间」→ helper；
@@ -242,7 +245,7 @@ _JSON_INSTRUCTION = """
 
 ## 输出格式
 只输出一个 JSON 对象，不要 markdown 围栏、不要解释：
-{"agent_key": "structure|market|monitor|helper|fallback", "code": "600000", "period": "1d", "confidence": 0.9, "reply_if_unclear": ""}
+{"agent_key": "structure|analysis|market|monitor|helper|fallback", "code": "600000", "period": "1d", "confidence": 0.9, "reply_if_unclear": ""}
 code/period 未提及时省略或给 null。"""
 
 _ROUTE_TOOL = {
@@ -365,6 +368,10 @@ def _keyword_fallback(
         agent_key = "monitor"
     elif re.search(r"今天|新.*(买|卖)", text, re.DOTALL):
         agent_key = "market"
+    elif re.search(r"综合分析|全面分析|深度分析|证据链|多维度分析", text):
+        # 只有显式要「综合分析」才走 analysis；普通「分析/看一下」仍走 structure，
+        # 避免改变既有单股问答的默认行为。
+        agent_key = "analysis"
     elif _CODE_TEXT_RE.search(text) or re.search(r"看|分析", text):
         agent_key = "structure"
     else:

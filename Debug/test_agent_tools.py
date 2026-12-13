@@ -156,7 +156,7 @@ def test_registry_agents() -> None:
         registry.AGENTS["analysis"].tools
         == [
             "search_stock",
-            "get_chan_structure",
+            "get_stock_analysis",
             "get_multi_level_structure",
             "query_signal_outcome",
             "get_market_sentiment",
@@ -203,6 +203,7 @@ def test_registry_agents() -> None:
     expected_tools = {
         "search_stock",
         "get_chan_structure",
+        "get_stock_analysis",
         "get_multi_level_structure",
         "query_recent_bsp",
         "query_recent_patterns",

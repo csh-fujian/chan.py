@@ -143,8 +143,10 @@ def test_missing_historical_data_yields_none_and_text(monkeypatch):
     assert evidence["history"] is None
 
     prompt = llm_prompts.build_attribution_prompt(_monitor(), evidence=evidence)
-    for label in ("结构", "资金流", "板块", "情绪", "历史胜率"):
+    for label in ("结构", "资金流", "情绪", "历史胜率"):
         assert f"- {label}：当时无该数据" in prompt
+    # 板块段显式标注「按当前板块归属匹配」，避免被当成建仓时点分类。
+    assert "- 板块（按当前板块归属匹配，非建仓时点分类）：当时无该数据" in prompt
     assert DISCLAIMER in prompt
 
 

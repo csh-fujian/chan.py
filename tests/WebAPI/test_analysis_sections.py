@@ -50,7 +50,7 @@ def test_new_sections_are_optional_not_default():
 
 
 def test_agent_chain_enables_analysis_sections(monkeypatch):
-    """get_chan_structure 仍传 OPTIONAL_SECTIONS，并显式开启分析段。"""
+    """只有 get_stock_analysis 开启分析段；普通结构工具不承担该成本。"""
     captured: dict = {}
 
     def fake(code, period=None, **kwargs):
@@ -60,6 +60,10 @@ def test_agent_chain_enables_analysis_sections(monkeypatch):
     monkeypatch.setattr(chan_structure, "build_structure_context", fake)
 
     assert chan_structure.get_chan_structure("sz.000001") == "结构内容"
+    assert captured["extra_sections"] is chan_structure.OPTIONAL_SECTIONS
+    assert captured.get("include_analysis") is None
+
+    assert chan_structure.get_stock_analysis("sz.000001") == "结构内容"
     assert captured["extra_sections"] is chan_structure.OPTIONAL_SECTIONS
     assert captured["include_analysis"] is True
 
@@ -141,9 +145,9 @@ def test_sector_section_lists_membership_and_mainline(monkeypatch):
     assert "概念：半导体" in text
     assert "涨幅 +2.50%" in text
     assert "主力净流入 +1.20亿" in text
-    assert "主线：主线" in text
+    assert "主线判定：主线" in text
     assert "申万一级：电子" in text
-    assert "主线：暂无" in text
+    assert "主线判定：暂无" in text
     assert "2026-12-12" in text
 
 

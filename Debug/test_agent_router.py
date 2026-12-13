@@ -78,7 +78,7 @@ def fake_chat(args=None, raw_args=None, tool_calls=None, content="", error=None)
     """替换 llm_client.chat，记录入参；error 非空时抛该异常。"""
     seen = {}
 
-    def _chat(messages, tools=None, timeout=60, config=None, tool_choice=None):
+    def _chat(messages, tools=None, timeout=60, config=None, tool_choice=None, scene=None):
         seen["messages"] = messages
         seen["tools"] = tools
         seen["tool_choice"] = tool_choice
@@ -150,7 +150,7 @@ def t_tool_mode_normal():
     )
     check(
         props["agent_key"]["enum"]
-        == ["structure", "market", "monitor", "helper", "fallback"],
+        == ["structure", "analysis", "market", "monitor", "helper", "fallback"],
         f"enum={props['agent_key'].get('enum')}",
     )
     check(
@@ -298,6 +298,7 @@ def t_llm_error_keyword_fallback():
         ("自选今天怎么样", "monitor", None, None),
         ("今天有哪些新买点", "market", None, None),
         ("最近新出现的卖点", "market", None, None),
+        ("600000 做一次综合分析", "analysis", "sh.600000", "1d"),
         ("600000 现在什么结构", "structure", "sh.600000", "1d"),
         ("600000 30分钟结构", "structure", "sh.600000", "30m"),
         ("600000 周线结构", "structure", "sh.600000", "1w"),

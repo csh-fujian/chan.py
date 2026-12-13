@@ -334,3 +334,49 @@ def test_judge_and_persist_writes_one_row(monkeypatch):
     assert captured["rows"][0]["dedup_key"] == f"market_style:market:cn:{DATE}"
     assert result["persisted"] is True
     assert result["verdict"] in style.VERDICTS
+
+
+def test_single_available_dim_cannot_be_dominant(monkeypatch):
+    """只有单一维度可用时无法验证「与次高分差距」→ 不明确（不得判明确）。"""
+    _stub_scores(
+        monkeypatch,
+        {"sentiment": 0.90, "theme": None, "hedge": None, "earnings": None},
+    )
+
+    row = style.compute_style(DATE)
+
+    assert row["verdict"] == style.VERDICT_UNCLEAR
+    assert row["axes_json"]["rule"] == "insufficient_dims"
+    assert row["axes_json"]["dominant_dim"] is None
+    assert row["score"] is None
+    assert row["qual"] is None
+
+
+def test_membership_limit_env_is_parsed_safely(monkeypatch):
+    """STYLE_MEMBERSHIP_LIMIT 写错不应在 import 期崩溃。"""
+    monkeypatch.setenv("STYLE_MEMBERSHIP_LIMIT", "abc")
+    assert style._env_int("STYLE_MEMBERSHIP_LIMIT", 200) == 200
+    monkeypatch.setenv("STYLE_MEMBERSHIP_LIMIT", "-5")
+    assert style._env_int("STYLE_MEMBERSHIP_LIMIT", 200) == 200
+    monkeypatch.setenv("STYLE_MEMBERSHIP_LIMIT", "50")
+    assert style._env_int("STYLE_MEMBERSHIP_LIMIT", 200) == 50
+
+
+def test_no_sector_rows_skips_persist_entirely(monkeypatch):
+    """上游 sector_daily 当日为空：不写 prediction_event，也不写 sync_state。"""
+    calls: list = []
+    monkeypatch.setattr(style, "_load_inputs", lambda day: None)
+    monkeypatch.setattr(
+        style.prediction_store,
+        "upsert_kind",
+        lambda rows, kind: calls.append((rows, kind)) or {"persisted": True},
+    )
+
+    result = style.judge_and_persist(DATE)
+
+    assert calls == []
+    assert result == {
+        "persisted": False,
+        "verdict": None,
+        "reason": "上游 sector_daily 无数据",
+    }

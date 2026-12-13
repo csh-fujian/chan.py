@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-agent 注册表 — 5 个固定 agent 的骨架定义、工具 Schema 与 DB 覆盖合并。
+agent 注册表 — 固定 agent 的骨架定义、工具 Schema 与 DB 覆盖合并。
 
-- `AGENTS`：structure / market / monitor / helper / fallback 的默认提示词与工具白名单；
+- `AGENTS`：structure / analysis / market / monitor / helper / fallback 的默认提示词与工具白名单；
   提示词以 `llm_prompts.DEFAULT_SYSTEM_PROMPT` 为蓝本按职责裁剪，保留
   「不输出买入/卖出建议、不承诺收益或胜率、不给仓位指令」的纪律。
 - `effective_agents()`：注册表为骨架，叠加 `agent_store.load_agent_overrides()`
@@ -151,7 +151,7 @@ _ANALYSIS_PROMPT = """# Role: 单股综合分析助手
 
 ## 工作步骤（工具循环最多 6 步，一次取尽量完整的信息）
 1. 确认标的：用户给名称或拼音首字母时，先调用 search_stock；出现多个候选时列出候选请用户明确，不要猜。
-2. 一次取结构与可选段：调用 get_chan_structure(code, period)。返回的上下文已含 K线/笔/线段/中枢/买卖点，以及「市场情绪」「资金流」「板块归属」「因子分位」「历史胜率」段。
+2. 一次取结构与可选段：调用 get_stock_analysis(code, period)。返回的上下文已含 K线/笔/线段/中枢/买卖点，以及「市场情绪」「资金流」「板块归属」「因子分位」「历史胜率」段；预算紧张时低优先级段可能被截断，缺失时按「本次未提供」处理。
 3. 用户要求大级别定方向、小级别找位置，或需要确认级别共振时，再调用 get_multi_level_structure(code, periods)，最多 4 个周期，一次取齐。
 4. 需要补充市场环境、资金或板块排行时，分别调用 get_market_sentiment()、get_money_flow(code, days)、get_sector_ranking(kind, limit)；已经取到的数据不要重复调用。
 5. 需要核对某类信号的 T+5/T+10 胜率时，调用 query_signal_outcome(kind, bsp_type, horizon)；上下文中的「历史胜率」段可直接引用。
@@ -189,10 +189,10 @@ AGENTS: dict[str, AgentSpec] = {
         key="analysis",
         name="单股综合分析",
         default_prompt=_ANALYSIS_PROMPT,
-        # 全部只读：结构 + 多级别 + 历史胜率 + 情绪 + 资金 + 板块
+        # 全部只读：结构+分析段（板块/因子/历史胜率） + 多级别 + 资金/情绪/板块排行
         tools=[
             "search_stock",
-            "get_chan_structure",
+            "get_stock_analysis",
             "get_multi_level_structure",
             "query_signal_outcome",
             "get_market_sentiment",
@@ -272,6 +272,30 @@ TOOL_SPECS: dict[str, dict] = {
         "function": {
             "name": "get_chan_structure",
             "description": "获取单只股票指定周期的缠论结构摘要（K线/笔/线段/中枢/买卖点）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "带市场前缀的代码，如 sz.000001",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": "周期：1d/1w/1M/30m/60m/5m/15m，默认 1d",
+                    },
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    "get_stock_analysis": {
+        "type": "function",
+        "function": {
+            "name": "get_stock_analysis",
+            "description": (
+                "获取单只股票的综合分析上下文：缠论结构 + 情绪/资金 + 板块归属 + "
+                "因子分位 + 历史胜率（一次取齐，成本高于 get_chan_structure）。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {

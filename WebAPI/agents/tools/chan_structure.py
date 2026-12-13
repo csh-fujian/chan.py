@@ -506,7 +506,7 @@ def _render_sector(ctx: dict) -> Optional[str]:
         if net is not None:
             parts.append(f"主力净流入 {_fmt_yi(net)}")
         verdict = str(entry.get("mainline") or "").strip()
-        parts.append(f"主线：{verdict}" if verdict else "主线：暂无")
+        parts.append(f"主线判定：{verdict}" if verdict else "主线判定：暂无")
         lines.append("  " + "、".join(parts))
     if data.get("trade_date"):
         lines.append(f"  数据截至 {data['trade_date']}")
@@ -868,10 +868,31 @@ def search_stock(query: str) -> str:
 def get_chan_structure(code: str, period: str = "1d") -> str:
     """取单只股票的结构上下文；失败或为空时返回中文错误文案。
 
-    企微 agent 链路带 ``OPTIONAL_SECTIONS`` + ``include_analysis=True``（情绪 +
-    资金流 + 板块 + 因子 + 历史胜率）：多花几次只读查询，但让 LLM 能在结构之外
-    引用市场环境、板块、因子与历史统计。Web QA（``routers/qa.py``）不传，避免
-    单股问答体积暴涨。
+    企微 agent 链路只带 ``OPTIONAL_SECTIONS``（情绪 + 资金流）：结构 agent 与
+    Web QA 共用本工具，**不开启分析段**（板块/因子/历史胜率需要额外读全股池
+    与整日因子表，属于 ``get_stock_analysis`` 的成本，不该让普通结构问答承担）。
+    """
+    try:
+        context = build_structure_context(
+            code,
+            period,
+            extra_sections=OPTIONAL_SECTIONS,
+        )
+        if not context:
+            return f"暂时取不到 {code}（周期 {period or '1d'}）的缠论结构，请稍后再试。"
+        return context
+    except Exception:
+        log.exception("get_chan_structure 失败: code=%r period=%r", code, period)
+        return _ERROR_TEXT
+
+
+def get_stock_analysis(code: str, period: str = "1d") -> str:
+    """单股综合分析入口：结构 + 情绪/资金 + 板块/因子/历史胜率（只读）。
+
+    与 ``get_chan_structure`` 返回同一套结构上下文，但额外开启
+    ``include_analysis=True`` 的三段（``ANALYSIS_SECTIONS``）。只给 ``analysis``
+    agent 使用——因子段要读整日 ``factor_daily`` 并对股池算分位，成本明显高于
+    普通结构问答。
     """
     try:
         context = build_structure_context(
@@ -884,5 +905,5 @@ def get_chan_structure(code: str, period: str = "1d") -> str:
             return f"暂时取不到 {code}（周期 {period or '1d'}）的缠论结构，请稍后再试。"
         return context
     except Exception:
-        log.exception("get_chan_structure 失败: code=%r period=%r", code, period)
+        log.exception("get_stock_analysis 失败: code=%r period=%r", code, period)
         return _ERROR_TEXT

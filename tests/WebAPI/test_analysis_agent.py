@@ -12,7 +12,7 @@ from WebAPI.disclaimer import DISCLAIMER, FORBIDDEN_WORDS, HISTORICAL_DISCLAIMER
 
 _ANALYSIS_TOOLS = [
     "search_stock",
-    "get_chan_structure",
+    "get_stock_analysis",
     "get_multi_level_structure",
     "query_signal_outcome",
     "get_market_sentiment",
@@ -45,7 +45,7 @@ def test_prompt_requires_evidence_citation():
     prompt = registry.AGENTS["analysis"].default_prompt
     assert "证据链" in prompt
     assert "来源" in prompt
-    assert "get_chan_structure" in prompt
+    assert "get_stock_analysis" in prompt
     assert "T+5" in prompt and "T+10" in prompt
     assert "最多 6 步" in prompt
     assert "一次取尽量完整" in prompt
@@ -134,3 +134,22 @@ def test_debug_smoke_script_synced():
     )
     assert "单股综合分析" in source
     assert "analysis 工具白名单不符" in source
+
+
+def test_only_analysis_tool_enables_analysis_sections(monkeypatch):
+    """分析段只由 get_stock_analysis 开启；普通结构工具不承担全股池因子成本。"""
+    from WebAPI.agents.tools import chan_structure
+
+    calls: dict[str, dict] = {}
+
+    def fake_build(code, period, **kwargs):
+        calls[code] = kwargs
+        return "上下文"
+
+    monkeypatch.setattr(chan_structure, "build_structure_context", fake_build)
+
+    chan_structure.get_chan_structure("sz.000001")
+    assert calls["sz.000001"].get("include_analysis") is None
+
+    chan_structure.get_stock_analysis("sz.000001")
+    assert calls["sz.000001"]["include_analysis"] is True

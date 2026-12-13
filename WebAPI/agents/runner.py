@@ -65,6 +65,7 @@ _ROLE_RANK = {"viewer": 0, "trader": 1, "admin": 2}
 TOOL_FUNCS: dict[str, Callable[..., Any]] = {
     "search_stock": chan_structure.search_stock,
     "get_chan_structure": chan_structure.get_chan_structure,
+    "get_stock_analysis": chan_structure.get_stock_analysis,
     "get_multi_level_structure": multi_level.get_multi_level_structure,
     "query_recent_bsp": market_scan.query_recent_bsp,
     "query_recent_patterns": market_scan.query_recent_patterns,

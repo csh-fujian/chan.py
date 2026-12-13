@@ -213,7 +213,14 @@ def _structure_text(item: dict) -> str:
     """结构证据：建仓日前最近一条买卖点。"""
     kl_type = str(item.get("kl_type") or "未知级别")
     bsp_type = str(item.get("bsp_type") or "未知类型")
-    direction = "买入" if item.get("is_buy") else "卖出"
+    is_buy = item.get("is_buy")
+    if is_buy is True:
+        direction = "买入"
+    elif is_buy is False:
+        direction = "卖出"
+    else:
+        # 缺失不能当成卖出（会把方向讲反）；显式标注未知。
+        direction = "方向未知"
     text = f"{kl_type} {bsp_type}（{direction}）"
     if item.get("bsp_date"):
         text += f"，买卖点日期 {item['bsp_date']}"
@@ -293,6 +300,7 @@ def _history_text(item: dict) -> str:
         f"胜率 {_fmt_ratio(item.get('win_rate'))}",
         f"平均收益 {_fmt_pct(item.get('avg_return_pct'), signed=True)}",
         f"平均超额 {_fmt_pct(item.get('avg_excess_pct'), signed=True)}",
+        "统计截至当前（含建仓日之后样本，仅作背景，不作为当时即可知的证据）",
     ]
     return "，".join(parts)
 
@@ -320,7 +328,11 @@ def _evidence_lines(evidence: dict) -> list[str]:
 
     sector = evidence.get("sector")
     sector_text = _sector_text(sector) if sector else ""
-    lines.append("- 板块：" + (sector_text or _EVIDENCE_MISSING_TEXT))
+    # 板块归属来自当前 sector_map（无历史归属表）：显式标注，避免被当成建仓时点分类。
+    lines.append(
+        "- 板块（按当前板块归属匹配，非建仓时点分类）："
+        + (sector_text or _EVIDENCE_MISSING_TEXT)
+    )
 
     sentiment = evidence.get("sentiment")
     sentiment_text = _sentiment_text(sentiment) if sentiment else ""

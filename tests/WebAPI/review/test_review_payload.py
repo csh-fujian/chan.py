@@ -560,3 +560,29 @@ def test_new_sections_carry_inference_label(env):
     assert_no_forbidden(json.dumps(payload, ensure_ascii=False))
     assert_no_forbidden(system)
     assert_no_forbidden(prompt)
+
+
+@pytest.mark.parametrize(
+    "section_name,kind",
+    [
+        ("sentiment", "market_sentiment"),
+        ("sector_flow", "sector_flow"),
+        ("mainline", "sector_mainline"),
+        ("style", "market_style"),
+    ],
+)
+def test_each_new_section_failure_is_isolated(env, section_name, kind):
+    """四段各自独立失败：仅该段置空，其余段与复盘生成不受影响。"""
+    env.store.events = _all_events()
+    env.store.fail_kinds.add(kind)
+
+    result = service.generate(TODAY, use_llm=False)
+
+    payload = env.stored["payload"]
+    assert payload[section_name] is None
+    for other in ("sentiment", "sector_flow", "mainline", "style"):
+        if other != section_name:
+            assert payload[other] is not None
+    assert result["llm_used"] is False
+    assert result["pushed"] is True
+    assert result["markdown"]
