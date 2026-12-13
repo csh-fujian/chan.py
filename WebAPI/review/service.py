@@ -3,8 +3,10 @@
 流程（``generate``）：
 
 1. 采集数据：指数（名称包含匹配五大指数）、市场广度、涨停池（封单资金前
-   10）、板块排行（涨幅前 5 / 后 5）、全局新闻前 10；
-2. 组装 ``payload``，先渲染纯文本模板 ``markdown``（不含 HTML）；
+   10）、板块排行（涨幅前 5 / 后 5）、全局新闻前 10；再追加 Phase 3/4/6
+   的状态判定四段（情绪周期位置、板块资金轮动、主线判定、市场风格）；
+2. 组装 ``payload``（可注册段，每段独立失败），先渲染纯文本模板
+   ``markdown``（不含 HTML）；
 3. ``REVIEW_LLM_ENABLED`` 且 ``use_llm is not False`` 时调用 LLM 追加摘要；
    LLM 未配置/失败/预算不足一律保留模板并 ``llm_used=False``；
 4. ``upsert_review_with_sentiment`` 在**同一事务**写复盘与广度快照；
@@ -18,14 +20,17 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from datetime import date, datetime
 
 from .. import llm_client
 from ..data import get_manager
+from ..disclaimer import DISCLAIMER
 from ..llm_prompts import build_review_prompt
 from ..news import news_store
 from ..news.context import format_day
 from ..notify import notifier, route_store
+from ..predictions import prediction_store
 from . import review_store
 
 log = logging.getLogger("review.service")
@@ -49,6 +54,16 @@ SECTOR_LIMIT = 20
 SECTOR_SIDE_SIZE = 5
 NEWS_LIMIT = 10
 PUSH_BODY_LIMIT = 2000
+
+#: 新增四段（Phase 6 Task 6.4）读取 ``prediction_event`` 的单次上限。
+#: ``sector_mainline`` / ``sector_flow`` 每交易日是「每板块一行」，需取全量再聚合。
+EVENT_QUERY_LIMIT = 1000
+#: 板块资金 / 主线在 payload 里只保留前 N 条（LLM 提示保持紧凑）。
+SECTION_TOP_SIZE = 5
+
+#: 状态判定标注（新增段必须显式声明，风格与题材为推断而非确证）。
+NATURE_STATE = "状态判定"
+NATURE_INFERRED = "状态判定（推断，非确证）"
 
 
 # ---------------------------------------------------------------- 采集
@@ -226,6 +241,276 @@ def _pick_news(rows) -> list[dict]:
             }
         )
     return picked
+
+
+# ---------------------------------------------------------------- 可注册段
+
+
+def _int(value) -> int | None:
+    """数值化后取整；缺失/非法返回 ``None``（不把缺失写成 0）。"""
+    number = _num(value)
+    return None if number is None else int(number)
+
+
+def _label(value) -> str | None:
+    """外部标签归一为单行文本；空值返回 ``None``。"""
+    text = _text(value)
+    return text or None
+
+
+def _section(day: str, *, inferred: bool, fields: dict) -> dict:
+    """新增段统一外壳：标注「状态判定/推断」并附免责声明。"""
+    return {
+        "trade_date": day,
+        "nature": NATURE_INFERRED if inferred else NATURE_STATE,
+        "inferred": bool(inferred),
+        **fields,
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def _day_events(day: str, kind: str) -> list[dict]:
+    """读当日 ``prediction_event``（``trade_date=今日`` 且 ``status='active'``）。
+
+    读取失败由调用方 ``_safe_section`` 兜底置空，这里不吞异常以外的语义：
+    PG 不可用时 ``prediction_store`` 本身返回空结果，四段自然为 ``None``。
+    """
+    result = prediction_store.list_events(
+        kind=kind,
+        date_from=day,
+        date_to=day,
+        status="active",
+        page_size=EVENT_QUERY_LIMIT,
+    ) or {}
+    return [item for item in (result.get("items") or []) if isinstance(item, dict)]
+
+
+def _flow_row(event: dict) -> dict:
+    """``sector_flow`` 行 → 复盘用的紧凑板块资金条目。"""
+    axes = event.get("axes_json") or {}
+    return {
+        "name": _label(axes.get("sector_name")) or _label(event.get("target_key")),
+        "type": _label(axes.get("sector_type")),
+        "verdict": _label(event.get("verdict")),
+        "net_inflow": _num(axes.get("net_inflow")),
+        "change_pct": _num(axes.get("change_pct")),
+        "streak_days": _int(axes.get("streak_days")),
+    }
+
+
+def _mainline_row(event: dict) -> dict:
+    """``sector_mainline`` 行 → 复盘用的紧凑主线条目（板块名来自证据快照）。"""
+    axes = event.get("axes_json") or {}
+    raw = axes.get("raw") or {}
+    evidence = event.get("evidence_json") or {}
+    sector_row = evidence.get("sector_row") or {}
+    return {
+        "name": _label(sector_row.get("sector_name"))
+        or _label(event.get("target_key")),
+        "score": _int(event.get("score")),
+        "qual": _label(event.get("qual")),
+        "net_inflow": _num(raw.get("net_inflow")),
+        "change_pct": _num(raw.get("change_pct")),
+        "cluster_limit_up": _int(raw.get("cluster_limit_up")),
+    }
+
+
+def _score_map(value) -> dict | None:
+    """风格四维得分归一为 ``{维度: float|None}``；非字典返回 ``None``。"""
+    if not isinstance(value, dict):
+        return None
+    return {str(key): _num(item) for key, item in value.items()}
+
+
+def _bool_map(value) -> dict | None:
+    """``inferred_dims`` 归一为 ``{维度: bool}``；非字典返回 ``None``。"""
+    if not isinstance(value, dict):
+        return None
+    return {str(key): bool(item) for key, item in value.items()}
+
+
+def _sentiment_section(day: str) -> dict | None:
+    """情绪周期位置：当日 ``market_sentiment`` 判定（状态判定，非涨跌预测）。"""
+    events = _day_events(day, "market_sentiment")
+    if not events:
+        return None
+    event = events[0]
+    axes = event.get("axes_json") or {}
+    return _section(
+        day,
+        inferred=False,
+        fields={
+            "verdict": _label(event.get("verdict")),
+            "score": _int(event.get("score")),
+            "qual": _label(event.get("qual")),
+            "cycle": _label(axes.get("cycle")),
+            "broken_rate": _num(axes.get("broken_rate")),
+            "limit_up_count": _int(axes.get("limit_up_count")),
+            "max_streak": _int(axes.get("max_streak")),
+        },
+    )
+
+
+def _sector_flow_section(day: str) -> dict | None:
+    """板块资金轮动：当日 ``sector_flow`` 按净流入取前 / 后各 5。"""
+    events = _day_events(day, "sector_flow")
+    if not events:
+        return None
+    rows = [_flow_row(event) for event in events]
+    inflow = [row for row in rows if (row["net_inflow"] or 0) > 0]
+    outflow = [row for row in rows if (row["net_inflow"] or 0) < 0]
+    inflow.sort(key=lambda row: row["net_inflow"] or 0.0, reverse=True)
+    outflow.sort(key=lambda row: row["net_inflow"] or 0.0)
+    # 概念与行业不是同一池子：按 sector_type 分别汇总，避免跨类型相加误导。
+    totals: dict[str, float] = {}
+    for row in rows:
+        if row["net_inflow"] is None:
+            continue
+        key = row["type"] or "unknown"
+        totals[key] = totals.get(key, 0.0) + row["net_inflow"]
+    return _section(
+        day,
+        inferred=False,
+        fields={
+            "sector_count": len(rows),
+            "net_inflow_by_type": totals or None,
+            "inflow_top": inflow[:SECTION_TOP_SIZE],
+            "outflow_top": outflow[:SECTION_TOP_SIZE],
+        },
+    )
+
+
+def _mainline_section(day: str) -> dict | None:
+    """主线判定：当日 ``sector_mainline`` 的 verdict 计数与「主线」明细。"""
+    events = _day_events(day, "sector_mainline")
+    if not events:
+        return None
+    counts: dict[str, int] = {}
+    mainlines: list[dict] = []
+    for event in events:
+        verdict = _label(event.get("verdict")) or "未知"
+        counts[verdict] = counts.get(verdict, 0) + 1
+        if verdict == "主线":
+            mainlines.append(_mainline_row(event))
+    mainlines.sort(
+        key=lambda row: (row["score"] is None, -(row["score"] or 0))
+    )
+    return _section(
+        day,
+        inferred=False,
+        fields={
+            "candidate_count": len(events),
+            "verdict_counts": counts,
+            "mainlines": mainlines[:SECTION_TOP_SIZE],
+        },
+    )
+
+
+def _style_section(day: str) -> dict | None:
+    """市场风格：当日 ``market_style`` 判定（四维中题材/避险恒为推断）。"""
+    events = _day_events(day, "market_style")
+    if not events:
+        return None
+    event = events[0]
+    axes = event.get("axes_json") or {}
+    return _section(
+        day,
+        inferred=True,
+        fields={
+            "verdict": _label(event.get("verdict")),
+            "score": _int(event.get("score")),
+            "qual": _label(event.get("qual")),
+            "scores": _score_map(axes.get("scores")),
+            "top_dim": _label(axes.get("top_dim")),
+            "lead": _num(axes.get("lead")),
+            "inferred_dims": _bool_map(axes.get("inferred_dims")),
+            "rule": _label(axes.get("rule")),
+        },
+    )
+
+
+def _safe_section(name: str, fn, day: str) -> dict | None:
+    """新增段独立兜底：失败只置空该段，不影响复盘整体。"""
+    try:
+        return fn(day)
+    except Exception as e:  # noqa: BLE001 - 单段失败不能阻断复盘
+        log.warning("复盘段 %s 生成失败（置空）: %s", name, e)
+        return None
+
+
+# ---------------------------------------------------------------- 段注册表
+
+
+def _collect_indices(ctx: dict):
+    manager = ctx["manager"]
+    return _pick_indices(_safe(manager.get_index_quotes, [], "指数行情"))
+
+
+def _collect_breadth(ctx: dict):
+    manager = ctx["manager"]
+    return _clean_breadth(_safe(manager.get_breadth, {}, "市场广度"))
+
+
+def _collect_limit_pool(ctx: dict):
+    manager = ctx["manager"]
+    day = ctx["day"]
+    return _pick_limit_pool(
+        _safe(lambda: manager.get_limit_pool(day), [], "涨停池")
+    )
+
+
+def _collect_sectors(ctx: dict):
+    manager = ctx["manager"]
+    return _pick_sectors(
+        _safe(
+            lambda: manager.get_sector_ranking(limit=SECTOR_LIMIT),
+            [],
+            "板块排行",
+        )
+    )
+
+
+def _collect_news(ctx: dict):
+    return _pick_news(_safe(lambda: news_store.list_news(limit=NEWS_LIMIT), [], "新闻"))
+
+
+def _collect_sentiment(ctx: dict):
+    return _safe_section("sentiment", _sentiment_section, ctx["day"])
+
+
+def _collect_sector_flow(ctx: dict):
+    return _safe_section("sector_flow", _sector_flow_section, ctx["day"])
+
+
+def _collect_mainline(ctx: dict):
+    return _safe_section("mainline", _mainline_section, ctx["day"])
+
+
+def _collect_style(ctx: dict):
+    return _safe_section("style", _style_section, ctx["day"])
+
+
+#: payload 可注册段（顺序即 payload 键顺序）。既有 7 段键名与内容保持原样，
+#: 新增 4 段只追加；每段独立取数，失败只影响本段。
+PAYLOAD_SECTIONS: tuple[tuple[str, Callable[[dict], object]], ...] = (
+    ("trade_date", lambda ctx: ctx["day"]),
+    ("market", lambda ctx: ctx["market"]),
+    ("indices", _collect_indices),
+    ("breadth", _collect_breadth),
+    ("limit_pool", _collect_limit_pool),
+    ("sectors", _collect_sectors),
+    ("news", _collect_news),
+    ("sentiment", _collect_sentiment),
+    ("sector_flow", _collect_sector_flow),
+    ("mainline", _collect_mainline),
+    ("style", _collect_style),
+)
+
+
+def build_payload(day: str, market: str, manager) -> dict:
+    """按注册表组装 payload；各段自带兜底，本函数不因单段失败而中断。"""
+    ctx = {"day": day, "market": market, "manager": manager}
+    return {name: collect(ctx) for name, collect in PAYLOAD_SECTIONS}
 
 
 # ---------------------------------------------------------------- 渲染
@@ -466,31 +751,9 @@ def generate(trade_date=None, market: str = "cn", use_llm=None) -> dict:
     market = str(market or "cn").strip() or "cn"
     manager = get_manager()
 
-    indices = _pick_indices(_safe(manager.get_index_quotes, [], "指数行情"))
-    breadth = _clean_breadth(_safe(manager.get_breadth, {}, "市场广度"))
-    limit_pool = _pick_limit_pool(
-        _safe(lambda: manager.get_limit_pool(day), [], "涨停池")
-    )
-    sectors = _pick_sectors(
-        _safe(
-            lambda: manager.get_sector_ranking(limit=SECTOR_LIMIT),
-            [],
-            "板块排行",
-        )
-    )
-    news = _pick_news(
-        _safe(lambda: news_store.list_news(limit=NEWS_LIMIT), [], "新闻")
-    )
-
-    payload = {
-        "trade_date": day,
-        "market": market,
-        "indices": indices,
-        "breadth": breadth,
-        "limit_pool": limit_pool,
-        "sectors": sectors,
-        "news": news,
-    }
+    payload = build_payload(day, market, manager)
+    # 广度快照沿用同一份 payload（键与数值口径不变）。
+    breadth = payload["breadth"]
     markdown = render_markdown(payload)
 
     llm_used = False
@@ -522,7 +785,9 @@ def generate(trade_date=None, market: str = "cn", use_llm=None) -> dict:
 
 __all__ = [
     "INDEX_KEYWORDS",
+    "PAYLOAD_SECTIONS",
     "REVIEW_LLM_ENABLED",
+    "build_payload",
     "generate",
     "render_markdown",
 ]
