@@ -31,6 +31,17 @@
 **未提交**（并行会话正在改）：`notify.py`、`kinds.py`、`sector_flow.py`、`kl_reader.py`、
 `stock_store.py`、`agents/tools/sentiment.py` 及对应测试。
 
+## 第三轮（证书到位后，只动数据与文档，无代码改动）
+
+- **回补已实跑**：2026-06-18 ~ 2026-12-10 共 **119 天、0 失败**，写入 `market_daily` 119 行
+  + `limit_pool_daily` **11769 行**。库内累计 11841 行 / 120 天；`market_daily` 的
+  `seal_ratio_mean` 从 1/120 补齐到 **120/120**；2026-12-11 的 `up/down/flat_count`
+  （2945/2495/182）与 72 行明细**未被覆盖**（区间显式排除该日）。
+- **M1 的麦蕊替代路径已实测排除**：`/hszg/list/` 1464 节点（路径式命名）、`/hszg/gg/{leaf}/`
+  成分接口可用但码空间是 `sw_*/gn_*/hangye_*` 而非 `BK####`；按名称对齐只能覆盖
+  概念 33% / 行业 4.6%，且会制造 cluster 轴不一致。**M1 只能等东财成分**。
+- 文档：Phase 4 计划（本通知未改台账——台账有并行会话的未提交追加，避免卷入）。
+
 ## 验证结果（第二轮）
 
 - compileall 全绿；`ruff --select E4,E7,E9,F`（门禁口径）全绿；
@@ -42,7 +53,8 @@
 ## 阻塞项
 
 - **M1 按码对齐**：东财板块成分接口 TLS 握手正常但请求被 `RemoteDisconnected` 断开
-  （限流/封禁）；麦蕊证书未配置。解除后的接线已在 Phase 4 计划写明。
-- **回补实跑**：`MAIRUI_LICENCE` 未配置。
+  （限流/封禁）；麦蕊替代路径已实测排除。解除后的接线已在 Phase 4 计划写明。
+- **4.3 分歧判定**：回补没有解开它——`_previous_trading_day` 读的是 `sector_daily` 的日期
+  （只有 1 天且不可回补），要等下一个交易日的日终采集。
 - `ci_gate` 的 `test_no_kernel_modification` 红因是并行会话改了 `ChanAnalyse/DataAPI/DuckStore.py`。
 
