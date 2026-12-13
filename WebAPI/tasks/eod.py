@@ -31,6 +31,7 @@ from pathlib import Path
 from ..alerts import alert_engine
 from ..notify import notifier
 from ..predictions import outcome as prediction_outcome
+from ..predictions import sentiment
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -83,6 +84,8 @@ POST_STEPS = (
     # Phase 2 日频底座快照（各自独立子进程；单步失败不中断后续）。
     # 顺序：市场 → 板块 → 资金 → 因子；复盘要读这些表，故在 market_review 之前。
     ("market_snapshot", lambda today: _run_snapshot_script("snapshot_market.py", today)),
+    # 市场情绪判定（Phase 3 Task 3.3）：只读 market_daily，读取失败不写状态行。
+    ("sentiment_judge", lambda today: sentiment.judge_and_persist(today)),
     ("sector_snapshot", lambda today: _run_snapshot_script("snapshot_sector.py", today)),
     (
         "money_flow_snapshot",

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from WebAPI.tasks import eod
 
-# Phase 2 起，复盘之前还有 4 个日频底座快照步骤（复盘读这些表）。
+# Phase 2 起，复盘之前还有 4 个日频底座快照步骤；Phase 3 起快照之后各挂一个
+# 状态判定步骤（sentiment_judge / sector_flow_judge），复盘读这些表。
 _EXPECTED_KINDS = [
     "signal_sync",
     "outcome_eval",
     "prediction_eval",
     "alert_eod",
     "market_snapshot",
+    "sentiment_judge",
     "sector_snapshot",
     "money_flow_snapshot",
     "factor_snapshot",
@@ -45,7 +47,7 @@ def _fake_record(kinds: list, **hooks):
         hook = hooks.get(kind)
         if hook is not None:
             return hook(fn)
-        if kind.endswith("_snapshot"):
+        if kind.endswith("_snapshot") or kind.endswith("_judge"):
             return {}
         return fn(0)
 
