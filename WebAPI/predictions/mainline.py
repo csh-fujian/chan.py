@@ -599,6 +599,10 @@ def _compute(
             "structure_missing": axes["structure"] is None,
             "cluster_missing": axes["cluster"] is None,
             "sentiment_missing": axes["sentiment"] is None,
+            # 轴覆盖度显式暴露：正常应是 5；概念侧成分缺失时常见 2（资金+涨幅），
+            # 消费方应据此降档解读，而不是把「两轴打分」当成与五轴等价。
+            "axes_available_count": len(effective),
+            "axes_total": len(WEIGHTS),
             "same_direction": inflow and gain_up,
             "hits": hits,
             # 预筛规则与本行的通过依据（被筛掉的板块不写台账，规则与数量在日志/

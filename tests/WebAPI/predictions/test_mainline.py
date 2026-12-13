@@ -431,3 +431,28 @@ def test_turnover_missing_does_not_filter():
     assert "BK2" in kept
     assert kept["BK2"]["axes_json"]["prefilter"]["turnover_missing"] is True
     assert kept["BK2"]["axes_json"]["raw"]["turnover"] is None
+
+
+def test_axes_available_count_reflects_missing_axes():
+    """轴覆盖度显式暴露（review M1 的低成本缓解）：缺三轴时 count=2。"""
+    out, _ = _compute([_sector("BK1", "主线", net=10, change=5)])
+    axes_json = out[0]["axes_json"]
+
+    assert axes_json["axes_available_count"] == 2
+    assert axes_json["axes_total"] == 5
+
+
+def test_zero_net_or_change_boundaries():
+    """net/change 恰为 0 的边界：同向门槛按「不满足」处理，但状态仍落库。"""
+    rows = [
+        _sector("BK1", "资金进涨幅平", net=10, change=0),
+        _sector("BK2", "资金平涨幅涨", net=0, change=5),
+        _sector("BK3", "双零", net=0, change=0),
+    ]
+
+    out, _ = _compute(rows)
+
+    verdicts = {row["target_key"]: row["verdict"] for row in out}
+    assert verdicts["BK1"] == ml.VERDICT_LATENT  # 资金进 + 涨幅不涨
+    assert verdicts["BK2"] == ml.VERDICT_DISTRIBUTION  # 涨幅涨 + 资金不出（0）
+    assert verdicts["BK3"] == ml.VERDICT_NONE
