@@ -37,6 +37,7 @@ from .. import stock_store
 from . import prediction_store
 from .kinds import VERDICTS as _KIND_VERDICTS
 from .mainline import MEMBERSHIP_LIMIT, pool_aggregates
+from .sector_structure import is_break, load_structure_rows
 
 log = logging.getLogger("predictions.ebb")
 
@@ -174,21 +175,11 @@ def divergence_widening(
 
 
 def structure_break(structure_row: dict | None) -> bool | None:
-    """出现卖点或跌破中枢 → True；结构存在且健康 → False；缺失 → None。"""
-    if not structure_row:
-        return None
-    has_bsp = bool(structure_row.get("has_bsp"))
-    bsp_is_buy = structure_row.get("bsp_is_buy")
-    price = _num(structure_row.get("price"))
-    zs_low = _num(structure_row.get("last_zs_low"))
+    """出现卖点或跌破中枢 → True；结构存在且健康 → False；缺失 → None。
 
-    if has_bsp and bsp_is_buy is False:
-        return True
-    if price is not None and zs_low is not None and price < zs_low:
-        return True
-    if has_bsp or (price is not None and zs_low is not None):
-        return False
-    return None
+    判据统一在 ``sector_structure.is_break``（4.4 的只读消费模块）。
+    """
+    return is_break(structure_row)
 
 
 # ---------------------------------------------------------------- 纯函数
@@ -365,6 +356,8 @@ def compute_ebb(
         rows_by_day = loaded["rows_by_day"]
         pool_by_day = loaded["pool_by_day"]
         memberships = loaded["memberships"]
+        if structure_rows is None:
+            structure_rows = loaded.get("structure_rows")
     return _compute(
         day,
         mainline_events,
@@ -432,11 +425,14 @@ def _load_inputs(trade_date: str) -> dict | None:
         if codes
         else {}
     )
+    sector_codes = [str(item.get("target_key") or "") for item in events]
     return {
         "mainline_events": events,
         "rows_by_day": rows_by_day,
         "pool_by_day": pool_by_day,
         "memberships": memberships,
+        # Phase 7.6 的结构行（只读消费；缺失时 4.2 置信度封顶）。
+        "structure_rows": load_structure_rows(day, sector_codes),
     }
 
 
@@ -452,6 +448,7 @@ def judge_and_persist(trade_date: str) -> dict:
         loaded["rows_by_day"],
         loaded["pool_by_day"],
         memberships=loaded["memberships"],
+        structure_rows=loaded.get("structure_rows"),
     )
     if not rows:
         return {"persisted": 0, "skipped": 0, "reason": "无可判定板块"}

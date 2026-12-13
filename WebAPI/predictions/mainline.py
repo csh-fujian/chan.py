@@ -43,7 +43,7 @@ import os
 from .. import stock_store
 from ..bsp_grade import _GRADES
 from ..signals import kl_reader
-from . import prediction_store
+from . import prediction_store, sector_structure
 from .kinds import VERDICTS as _KIND_VERDICTS
 
 log = logging.getLogger("predictions.mainline")
@@ -554,6 +554,8 @@ def compute_mainline(
         memberships = loaded["memberships"]
         market_row = loaded["market_row"]
         context = loaded["context"]
+        if structure_scores is None:
+            structure_scores = loaded.get("structure_scores")
     rows, _stats = _compute(
         trade_date,
         sector_rows,
@@ -590,12 +592,15 @@ def _load_inputs(trade_date: str) -> dict | None:
         if codes
         else {}
     )
+    sector_codes = [str(row.get("sector_code")) for row in sector_rows if row.get("sector_code")]
     return {
         "sector_rows": sector_rows,
         "pool_rows": pool_rows,
         "memberships": memberships,
         "market_row": market_row,
         "context": _phase3_context(day),
+        # Phase 7.6 的结构轴（只读消费；表缺失时为空字典 → 4.1 按缺轴归一）。
+        "structure_scores": sector_structure.structure_scores(day, sector_codes),
     }
 
 
@@ -614,6 +619,7 @@ def judge_and_persist(trade_date: str) -> dict:
         loaded["sector_rows"],
         loaded["pool_rows"],
         memberships=loaded["memberships"],
+        structure_scores=loaded.get("structure_scores"),
         market_row=loaded["market_row"],
         context=loaded["context"],
     )
