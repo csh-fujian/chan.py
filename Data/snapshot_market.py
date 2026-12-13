@@ -11,6 +11,8 @@
   取当日 ``vr``（**百分数原值，不除 100**）的算术均值。
   🔴 **口径是「股池内涨停股封成比均值」，不是全市场**；单次采集逐股调用
   上限 200 次/日。该端点会偶发 upstream 404，单股失败重试 3 次；
+- 同一批请求的逐股明细（涨停池/炸板池 + ``vr``/``fr``）落 ``limit_pool_daily``
+  （Phase 4 Task 4.0）：**不新增 HTTP 调用**，只是把已拿到的行写进明细表；
 - 全市场 ``/hsrl/ssjy/all/{licence}``：涨跌家数用 ``p`` vs ``yc`` 自算，
   并剔除 ``dm`` 首位属于 ``{5, 1}`` 的 ETF/LOF/可转债；成交额只对
   ``dm`` 首位属于 ``{0, 3, 6, 9}`` 的股票口径求和。
@@ -160,6 +162,7 @@ def collect_market_daily(
     *,
     codes: Iterable[str] | None = None,
     licence: str | None = None,
+    include_live_market: bool = True,
 ) -> dict:
     """采集 ``trade_date`` 的市场快照，返回一行 dict（键 = ``market_daily`` 全部列）。
 
@@ -237,7 +240,30 @@ def collect_market_daily(
     # 全市场：股票口径自算涨跌家数与成交额。
     # 关键：只有真的取到有效值才写数值；「接口成功但字段全缺 / 股票被过滤光」
     # 时保持 None（0 会被 Phase 3 当成「全市场 0 家上涨」）。
-    all_rows = _list_or_none(client, f"/hsrl/ssjy/all/{licence}", "全市场快照")
+    # 回补历史时传 include_live_market=False：该接口既无日期参数（只用当日），
+    # 又有 1 次/分钟限流（回补 120 天会卡 2 小时）。
+    all_rows = (
+        _list_or_none(client, f"/hsrl/ssjy/all/{licence}", "全市场快照")
+        if include_live_market
+        else None
+    )
+    if all_rows is not None:
+        # 全市场快照**没有日期参数**，永远返回服务端最新交易日截面。
+        # 回补历史时必须丢弃，否则会把「今天」的涨跌家数/成交额盖到每一天
+        # （实测：回补 12-10 与 12-11 得到完全相同的 2945/2495/182）。
+        snapshot_days = {
+            trade_date_of(item.get("t"))
+            for item in all_rows
+            if isinstance(item, dict)
+        }
+        snapshot_days.discard(None)
+        if snapshot_days and trade_date not in snapshot_days:
+            log.warning(
+                "全市场快照日期 %s 与目标日 %s 不符，跳过全市场字段（历史不可回补）",
+                sorted(snapshot_days)[:3],
+                trade_date,
+            )
+            all_rows = None
     if all_rows is not None:
         stock_rows = [
             item

@@ -233,3 +233,73 @@ def test_all_market_rows_filtered_out_leaves_none(tmp_db_path):
     )
     assert row["turnover_total"] is None
     assert row["up_count"] is None
+
+
+def test_live_market_dropped_when_data_date_differs(caplog):
+    """回补历史时全市场快照必须丢弃（它无日期参数，只有当日）。
+
+    实测陷阱：回补 12-10 与 12-11 会得到完全相同的涨跌家数（2945/2495/182），
+    若照写会把「今天」的数据盖到历史每一天。
+    """
+
+    def fake_get(path, params=None):
+        if "ssjy/all" in path:
+            return [
+                {"dm": "000001", "p": 11.0, "yc": 10.0, "cje": 100.0,
+                 "t": "2026-12-11 15:00:00"},
+            ]
+        if "ztgc" in path:
+            return [{"dm": "000721", "lbc": 3}]
+        return []
+
+    class FakeClient:
+        def get(self, path, params=None):
+            return fake_get(path, params)
+
+    with caplog.at_level("WARNING"):
+        row = sm.collect_market_daily(
+            FakeClient(), "2026-12-10", codes=[], licence="TESTLIC"
+        )
+
+    assert row["limit_up_count"] == 1          # 股池按日期取，保留
+    assert row["up_count"] is None             # 全市场是当日快照，丢弃
+    assert row["turnover_total"] is None
+    assert any("全市场快照日期" in r.message for r in caplog.records)
+
+
+def test_live_market_kept_when_data_date_matches():
+    """当日采集（日期一致）保留全市场字段。"""
+
+    class FakeClient:
+        def get(self, path, params=None):
+            if "ssjy/all" in path:
+                return [
+                    {"dm": "000001", "p": 11.0, "yc": 10.0, "cje": 100.0,
+                     "t": "2026-12-11 15:00:00"},
+                    {"dm": "600000", "p": 9.0, "yc": 10.0, "cje": 200.0,
+                     "t": "2026-12-11 15:00:00"},
+                ]
+            return []
+
+    row = sm.collect_market_daily(
+        FakeClient(), "2026-12-11", codes=[], licence="TESTLIC"
+    )
+    assert row["up_count"] == 1
+    assert row["down_count"] == 1
+    assert row["turnover_total"] == pytest.approx(300.0)
+
+
+def test_include_live_market_false_skips_request():
+    """include_live_market=False 时根本不发 ssjy/all 请求（省 1 次/分钟限流）。"""
+    calls = []
+
+    class FakeClient:
+        def get(self, path, params=None):
+            calls.append(path)
+            return []
+
+    sm.collect_market_daily(
+        FakeClient(), "2026-12-10", codes=[], licence="TESTLIC",
+        include_live_market=False,
+    )
+    assert not any("ssjy/all" in path for path in calls)
