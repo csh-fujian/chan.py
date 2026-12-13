@@ -24,6 +24,9 @@ _EXPECTED_COLUMNS = [
     "has_bsp",
     "bsp_types",
     "bsp_is_buy",
+    # 2026-12-13 review C1 补列：买卖点日期与笔确认状态（Phase 4 按新鲜度过滤）。
+    "bsp_date",
+    "bsp_is_sure",
     "last_zs_high",
     "last_zs_low",
     "price",
