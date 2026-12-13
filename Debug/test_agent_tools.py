@@ -145,6 +145,8 @@ def test_registry_agents() -> None:
             "get_chan_structure",
             "get_multi_level_structure",
             "query_signal_outcome",
+            "get_market_sentiment",
+            "get_money_flow",
         ],
         "structure 工具白名单不符",
     )
@@ -155,6 +157,9 @@ def test_registry_agents() -> None:
             "query_recent_patterns",
             "query_signal_outcome",
             "get_multi_level_structure",
+            "get_market_sentiment",
+            "get_money_flow",
+            "get_sector_ranking",
         ],
         "market 工具白名单不符",
     )
@@ -184,6 +189,9 @@ def test_registry_agents() -> None:
         "add_watchlist",
         "remove_watchlist",
         "get_help",
+        "get_market_sentiment",
+        "get_money_flow",
+        "get_sector_ranking",
     }
     check(set(registry.TOOL_SPECS) == expected_tools, "TOOL_SPECS 工具名集合不符")
     for name, spec in registry.TOOL_SPECS.items():
@@ -198,6 +206,9 @@ def test_registry_agents() -> None:
             "monitor.remove_watchlist": "trader",
             "query_signal_outcome": "viewer",
             "get_multi_level_structure": "viewer",
+            "get_market_sentiment": "viewer",
+            "get_money_flow": "viewer",
+            "get_sector_ranking": "viewer",
         },
         "TOOL_MIN_ROLE 不符",
     )

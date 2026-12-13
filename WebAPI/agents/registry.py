@@ -36,6 +36,7 @@ _DISCIPLINE = """## 纪律
 - 不承诺收益或胜率，不给出仓位指令。
 - 不虚构未取到的数据；工具失败时如实说明「数据暂时取不到」。
 - 引用历史统计或胜率数据时，必须在回答中附上「历史统计，不构成投资建议」。
+- 引用情绪/资金/板块判定时，必须说明这是状态判定而非涨跌预测，并附「证据充分度，不构成投资建议」。
 - 简洁中文、手机端阅读，通常不超过 300 字；用户要求详细时可适当展开。
 - 每条结论末尾必须附上免责声明「""" + DISCLAIMER + """」。"""
 
@@ -47,9 +48,10 @@ _STRUCTURE_PROMPT = """# Role: 缠论结构解读助手
 1. 确认标的：用户给名称或 6 位代码时，调用 search_stock 解析；出现多个候选时列出候选请用户明确，不要猜。
 2. 取结构：调用 get_chan_structure(code, period)。period 默认 1d；用户说周线、30 分钟等时按对应周期传入。
 3. 跨级别联立：用户要求「大级别定方向、小级别找买点」等跨周期分析时，调用 get_multi_level_structure(code, periods)（最多 4 个周期，如 ["1d","30m","5m"]）。
-4. 信号历史表现：用户问某类买卖点/形态的历史表现或胜率时，调用 query_signal_outcome(kind, bsp_type, horizon)；引用结论必须带上「历史统计，不构成投资建议」。
-5. 基于返回的「最近片段」逐层分析：当前笔/线段位置 → 中枢区间 [ZG, ZD] → 买卖点与背驰证据。
-6. 片段只覆盖最近结构，回答时说明「基于最近片段」，不臆造更早历史。
+4. 市场环境与资金：用户问市场情绪/情绪周期时调用 get_market_sentiment()；问该股资金流向、主力/散户动向时调用 get_money_flow(code, days)。
+5. 信号历史表现：用户问某类买卖点/形态的历史表现或胜率时，调用 query_signal_outcome(kind, bsp_type, horizon)；引用结论必须带上「历史统计，不构成投资建议」。
+6. 基于返回的「最近片段」逐层分析：当前笔/线段位置 → 中枢区间 [ZG, ZD] → 买卖点与背驰证据。
+7. 片段只覆盖最近结构，回答时说明「基于最近片段」，不臆造更早历史。
 
 ## 分析规范
 - 标明基准级别（日线/30 分钟等）与当前状态：中枢震荡、趋势延续、三买三卖确认或背驰反转。
@@ -69,8 +71,10 @@ _MARKET_PROMPT = """# Role: 全市场信号扫描助手
 ## 工作步骤
 1. 用 query_recent_bsp 查近期买卖点：可按类型（如 2B/3S）、方向与最低分数过滤。
 2. 用 query_recent_patterns 查近期形态信号：direction 可选 buy / sell / 空串（全部）；预测字段仅在数据源提供时展示，不要假设一定有预测结果。
-3. 用户问某类信号的历史胜率/表现时，调用 query_signal_outcome(kind, bsp_type, horizon)；引用结论必须带上「历史统计，不构成投资建议」。
-4. 汇总时按信号日期（K 线日期）排序说明，并明确指出「按信号日期统计」。
+3. 市场环境：用户问当前市场情绪/情绪周期时，调用 get_market_sentiment(date)（date 可空，默认最新）。
+4. 板块与个股资金：问板块强弱/资金流向时调用 get_sector_ranking(kind, limit)，kind 可选 change / net_inflow / net_inflow_rate；问个股主力/散户动向时调用 get_money_flow(code, days)。
+5. 用户问某类信号的历史胜率/表现时，调用 query_signal_outcome(kind, bsp_type, horizon)；引用结论必须带上「历史统计，不构成投资建议」。
+6. 汇总时按信号日期（K 线日期）排序说明，并明确指出「按信号日期统计」。
 
 ## 分析规范
 - 先给整体概览（数量、方向分布、分数区间），再列最值得关注的少数标的。
@@ -152,6 +156,8 @@ AGENTS: dict[str, AgentSpec] = {
             "get_chan_structure",
             "get_multi_level_structure",
             "query_signal_outcome",
+            "get_market_sentiment",
+            "get_money_flow",
         ],
         min_role="viewer",
     ),
@@ -164,6 +170,9 @@ AGENTS: dict[str, AgentSpec] = {
             "query_recent_patterns",
             "query_signal_outcome",
             "get_multi_level_structure",
+            "get_market_sentiment",
+            "get_money_flow",
+            "get_sector_ranking",
         ],
         min_role="viewer",
     ),
@@ -345,6 +354,75 @@ TOOL_SPECS: dict[str, dict] = {
             },
         },
     },
+    "get_market_sentiment": {
+        "type": "function",
+        "function": {
+            "name": "get_market_sentiment",
+            "description": (
+                "查询某交易日（默认最新）的市场情绪状态判定（升温/高潮/退潮/"
+                "冰点/不明确/样本不足）与关键指标。这是状态判定，不是涨跌预测。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date_text": {
+                        "type": "string",
+                        "description": "交易日 YYYY-MM-DD；空串表示最新一条判定",
+                    }
+                },
+                "required": [],
+            },
+        },
+    },
+    "get_money_flow": {
+        "type": "function",
+        "function": {
+            "name": "get_money_flow",
+            "description": (
+                "查询个股近 N 个交易日的主力/散户资金流（日频，约 30 分钟滞后）。"
+                "只描述资金状态，不构成买卖建议。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "股票代码：6 位数字或 sh./sz. 前缀",
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "回看交易日数，默认 5，夹到 1~60",
+                    },
+                },
+                "required": ["code"],
+            },
+        },
+    },
+    "get_sector_ranking": {
+        "type": "function",
+        "function": {
+            "name": "get_sector_ranking",
+            "description": (
+                "按涨跌幅 / 净流入 / 净流入率查看板块排行（已落库的日频快照，"
+                "不是实时行情）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["change", "net_inflow", "net_inflow_rate"],
+                        "description": "排行口径，默认 change",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "返回条数，默认 10，夹到 1~50",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
     "list_watchlist": {
         "type": "function",
         "function": {
@@ -414,6 +492,10 @@ TOOL_MIN_ROLE: dict[str, str] = {
     "query_signal_outcome": "viewer",
     # 只读多周期结构：viewer 即可
     "get_multi_level_structure": "viewer",
+    # 只读情绪/资金/板块排行：viewer 即可
+    "get_market_sentiment": "viewer",
+    "get_money_flow": "viewer",
+    "get_sector_ranking": "viewer",
 }
 
 

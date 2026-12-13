@@ -30,6 +30,7 @@ from .tools import (
     market_scan,
     monitor,
     multi_level,
+    sentiment,
     signal_outcome,
 )
 
@@ -59,6 +60,9 @@ TOOL_FUNCS: dict[str, Callable[..., Any]] = {
     "query_recent_bsp": market_scan.query_recent_bsp,
     "query_recent_patterns": market_scan.query_recent_patterns,
     "query_signal_outcome": signal_outcome.query_signal_outcome,
+    "get_market_sentiment": sentiment.get_market_sentiment,
+    "get_money_flow": sentiment.get_money_flow,
+    "get_sector_ranking": sentiment.get_sector_ranking,
     "list_watchlist": monitor.list_watchlist,
     "list_monitoring": monitor.list_monitoring,
     "add_watchlist": monitor.add_watchlist,
