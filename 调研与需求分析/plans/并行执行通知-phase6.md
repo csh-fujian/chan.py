@@ -57,3 +57,19 @@ money_flow/factor/institution` **5 个快照步骤全部 AttributeError**。已�
 | 6.5 归因升级 | Phase 3.3/3.4 台账 ✅、Phase 2 四表 ✅ | 依赖基本就绪，同样等整轮完成 |
 
 按用户 2026-12-13 指示：依赖 Phase 3–5 的任务等其完成后再继续。
+
+---
+
+## 恢复执行（2026-12-13，Phase 2/3/4/5 已完成，4.1 已合入）
+
+三条泳道并行开工，均在**独立 worktree**，不改主树、不 `git add -A`：
+
+| 泳道 | 任务 | 触碰文件 | 与主树并行会话的交集 |
+|---|---|---|---|
+| `lane-p6-style` | 6.1 市场风格 | `WebAPI/predictions/style.py`（新）、`predictions/kinds.py`、`tasks/eod.py`、`tasks/task_manager.py`、`tests/WebAPI/predictions/test_style.py`（新） | `predictions/` 目录不同文件；`eod.py` 追加 `style_judge`（与 6.2 已合入的 `institution_*`、并行会话的快照/判定步骤按并集排） |
+| `lane-p6-analysis` | 6.3 单股综合分析 | `agents/registry.py`、`agents/tools/chan_structure.py`、`agents/runner.py`（最小）、`Debug/test_agent_tools.py`、`tests/WebAPI/test_analysis_*.py`（新） | 无（主树并行会话在 `signals/kl_reader.py`、`screening/runner.py`） |
+| `lane-p6-attribution` | 6.5 归因升级 | `WebAPI/attribution_evidence.py`（新）、`llm_prompts.py`、`routers/monitor.py`、`tests/WebAPI/test_attribution_prompt.py`（新） | 无 |
+
+6.4 复盘升级在 6.1 落地后单独做（与 6.5 共享 `llm_prompts.py`，串行避免冲突）。
+
+> 当前主树有另一会话的未提交改动（`Data/snapshot_*.py`、`predictions/sentiment.py`、`screening/runner.py`、`signals/kl_reader.py` 及测试），本泳道**不碰这些文件**。
