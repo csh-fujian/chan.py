@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
-"""回补 ``market_daily`` 历史（Task 2.2 的采集函数逐日重放）。
+"""回补 ``market_daily`` + ``limit_pool_daily`` 历史（Task 2.2 / 4.0 的采集函数逐日重放）。
 
 为什么需要：``market_daily`` 的字段（涨跌家数、连板高度、封成比均值）在
 Phase 3.3 的滚动分位里要用历史窗口，而日常采集只写当日。股池接口实测可
 回溯 ≥1500 自然日（``_raw/实测记录-phase2接口.md`` §2.3），因此可以回补。
+
+``limit_pool_daily``（Task 4.0 的逐股明细）**必须一起回补**：4.1 的「涨停聚集
+轴」「情绪轴」与 4.3 的分歧判定都读它，只补 ``market_daily`` 会让历史日的这两轴
+恒为 ``None``。两者来自**同一批 HTTP 响应**（``collect_market_snapshot``），不额外
+增加请求。
 
 成本：每个交易日 3 个股池 + 1 次全市场 + 「涨停池 ∩ 股池」逐股 ``lup/limit``
 （约 57 次/日）。120 个交易日 ≈ 7000 次请求，串行约 25 分钟。
@@ -37,6 +42,7 @@ log = logging.getLogger("backfill_market_daily")
 
 LICENCE_ENV = "MAIRUI_LICENCE"
 TABLE = "market_daily"
+DETAIL_TABLE = "limit_pool_daily"
 
 
 def trading_days(start: date, end: date) -> list[str]:
@@ -58,15 +64,16 @@ def backfill(
     days_list: list[str], *, db_path: str, client, codes=None,
     include_live_market: bool = False,
 ) -> dict:
-    """逐交易日采集并批量落库；返回统计。"""
-    from Data.snapshot_market import collect_market_daily
+    """逐交易日采集并批量落库（``market_daily`` + ``limit_pool_daily``）；返回统计。"""
+    from Data.snapshot_market import collect_market_snapshot
 
     licence = getattr(client, "_licence", "") or os.environ.get(LICENCE_ENV, "")
     rows: list[dict] = []
+    detail_rows: list[dict] = []
     failed: list[str] = []
     for index, day in enumerate(days_list, 1):
         try:
-            row = collect_market_daily(
+            row, details = collect_market_snapshot(
                 client, day, codes=codes, licence=licence,
                 include_live_market=include_live_market,
             )
@@ -75,8 +82,9 @@ def backfill(
             failed.append(day)
             continue
         rows.append(row)
+        detail_rows.extend(details or [])
         log.info(
-            "[%d/%d] %s 涨停=%s 跌停=%s 炸板=%s 连板高度=%s 涨/跌/平=%s/%s/%s",
+            "[%d/%d] %s 涨停=%s 跌停=%s 炸板=%s 连板高度=%s 涨/跌/平=%s/%s/%s 明细=%d",
             index,
             len(days_list),
             day,
@@ -87,14 +95,25 @@ def backfill(
             row.get("up_count"),
             row.get("down_count"),
             row.get("flat_count"),
+            len(details or []),
         )
 
     written = 0
+    detail_written = 0
     if rows:
         with DuckStore(db_path) as store:
             store.ensure_tables()
             written = store.upsert(TABLE, pd.DataFrame(rows))
-    return {"days": len(days_list), "rows": len(rows), "written": written, "failed": failed}
+            if detail_rows:
+                detail_written = store.upsert(DETAIL_TABLE, pd.DataFrame(detail_rows))
+    return {
+        "days": len(days_list),
+        "rows": len(rows),
+        "written": written,
+        "detail_rows": len(detail_rows),
+        "detail_written": detail_written,
+        "failed": failed,
+    }
 
 
 def main(argv=None) -> int:
@@ -159,10 +178,11 @@ def main(argv=None) -> int:
         include_live_market=args.include_live_market,
     )
     log.info(
-        "完成：%d 天，成功 %d，写入 %d 行，失败 %d 天%s",
+        "完成：%d 天，成功 %d，写入 market_daily %d 行 / limit_pool_daily %d 行，失败 %d 天%s",
         stats["days"],
         stats["rows"],
         stats["written"],
+        stats["detail_written"],
         len(stats["failed"]),
         f"（{stats['failed']}）" if stats["failed"] else "",
     )

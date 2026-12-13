@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 import WebAPI.predictions.mainline as ml
 
 DATE = "2026-12-11"
@@ -21,6 +23,7 @@ def _sector(
     sector_type: str = "concept",
     net: float | None = 1.0,
     change: float | None = 1.0,
+    rate: float | None = None,
     ac3: float | None = None,
     ac5: float | None = None,
     ac10: float | None = None,
@@ -31,6 +34,7 @@ def _sector(
         "sector_code": code,
         "sector_name": name,
         "net_inflow": net,
+        "net_inflow_rate": rate,
         "change_pct": change,
         "ac3": ac3,
         "ac5": ac5,
@@ -296,3 +300,134 @@ def test_no_per_stock_http_calls(monkeypatch):
     out = ml.compute_mainline(DATE)
 
     assert len(out) == 1
+
+
+# ---------------------------------------------------------------- 层级别名折叠
+def _alias_rows():
+    """综合Ⅱ / 综合Ⅲ / 综合：三列数值逐字相同（实测 2026-12-11 的真实形态）。"""
+    # 净额 5 亿 / 净流入率 2.5% → 反推成交额 200 亿（过 20 亿门槛）
+    return [
+        _sector("BK1217", "综合", sector_type="csrc_industry", net=5e8, change=1, rate=2.5),
+        _sector("BK0539", "综合Ⅱ", sector_type="csrc_industry", net=5e8, change=1, rate=2.5),
+        _sector("BK1627", "综合Ⅲ", sector_type="csrc_industry", net=5e8, change=1, rate=2.5),
+    ]
+
+
+def test_level_aliases_are_collapsed_to_one_candidate():
+    out, stats = _compute(_alias_rows())
+
+    assert [row["target_key"] for row in out] == ["BK0539"]  # 码最小者为代表
+    assert stats["deduped"] == 2
+    assert stats["kept"] == 1
+
+
+def test_alias_pool_hits_merge_into_keeper():
+    """命中别名（综合Ⅲ）的池内个股要归并到代表码，不能因为折叠而丢涨停聚集轴。"""
+    out, _ = _compute(_alias_rows(), [_pool("sh.600000", industry="综合Ⅲ", seal_ratio=60.0)])
+
+    raw = out[0]["axes_json"]["raw"]
+    assert raw["cluster_limit_up"] == 1
+    assert raw["seal_ratio_mean"] == 60.0
+    assert out[0]["axes_json"]["cluster_missing"] is False
+
+
+def test_alias_pool_hit_counted_once():
+    """一只股同时归属代表码与别名时只计一次（_keys_of 返回 set）。"""
+    memberships = {
+        "sz.000001": [
+            {"sector_type": "csrc", "sector_code": "x", "sector_name": "综合Ⅱ"},
+            {"sector_type": "csrc", "sector_code": "y", "sector_name": "综合Ⅲ"},
+        ]
+    }
+
+    out, _ = _compute(
+        _alias_rows(),
+        [_pool("sz.000001", seal_ratio=60.0)],
+        memberships=memberships,
+    )
+
+    assert out[0]["axes_json"]["raw"]["cluster_limit_up"] == 1
+
+
+def test_zero_value_sectors_with_different_names_are_not_merged():
+    """数值同为 0 的伪概念不能因为「数值相同」被折叠（名称不同）。"""
+    rows = [
+        _sector("BK1768", "昨日龙虎榜", net=0.0, change=0.0, rate=0.0),
+        _sector("BK1691", "近期复牌", net=0.0, change=0.0, rate=0.0),
+    ]
+
+    _out, stats = _compute(rows)
+
+    assert stats["deduped"] == 0
+
+
+def test_alias_folding_requires_identical_values():
+    """名称同族但数值不同 → 不折叠（可能是真不同的层级）。"""
+    rows = [
+        _sector("BK1", "证券Ⅱ", sector_type="csrc_industry", net=5e8, change=1, rate=2.5),
+        _sector("BK2", "证券Ⅲ", sector_type="csrc_industry", net=9e8, change=2, rate=4.0),
+    ]
+
+    out, stats = _compute(rows)
+
+    assert stats["deduped"] == 0
+    assert len(out) == 2
+
+
+# ---------------------------------------------------------------- 成交额门槛
+def test_turnover_is_derived_from_inflow_and_rate():
+    # 净额 5 亿 / 净流入率 2.5% → 成交额 200 亿
+    assert ml._turnover_of({"net_inflow": 5e8, "net_inflow_rate": 2.5}) == pytest.approx(2e10)
+    # 净额为负、率也为负时取绝对值
+    assert ml._turnover_of({"net_inflow": -5e8, "net_inflow_rate": -2.5}) == pytest.approx(2e10)
+    # 率缺失或为 0 → 无法反推（装修建材这类真实板块率也可能是 0）
+    assert ml._turnover_of({"net_inflow": 5e8, "net_inflow_rate": None}) is None
+    assert ml._turnover_of({"net_inflow": 5e8, "net_inflow_rate": 0.0}) is None
+    assert ml._turnover_of({"net_inflow": None, "net_inflow_rate": 2.5}) is None
+
+
+def test_turnover_gate_filters_small_sector_without_limit_ups():
+    """净流入分位达标但反推成交额 < 20 亿 → 筛掉，理由可区分。"""
+    rows = [
+        _sector("BK1", "大", net=9e8, change=1, rate=1.0),   # 900 亿
+        _sector("BK2", "中", net=5e8, change=1, rate=2.5),   # 200 亿
+        _sector("BK3", "小", net=1e8, change=1, rate=5.0),   # 20 亿（边界，>= 门槛）
+        _sector("BK4", "极小", net=5e7, change=1, rate=5.0),  # 10 亿 < 门槛
+    ]
+
+    out, stats = _compute(rows)
+
+    kept = {row["target_key"] for row in out}
+    assert kept == {"BK1", "BK2", "BK3"}
+    reasons = {code: reason for _t, code, reason in stats["filtered_sectors"]}
+    assert "成交额" in reasons["BK4"]
+
+
+def test_turnover_gate_does_not_filter_sector_with_limit_ups():
+    """计划 4.1 的预筛是「规模够 或 有涨停」：有涨停的板块不受成交额门槛约束。"""
+    rows = [
+        _sector("BK1", "大", sector_type="csrc_industry", net=9e8, change=1, rate=1.0),
+        _sector("BK2", "小但有涨停", sector_type="csrc_industry", net=5e7, change=1, rate=5.0),
+    ]
+    pool_rows = [_pool("sh.600000", industry="小但有涨停", seal_ratio=60.0)]
+
+    out, _stats = _compute(rows, pool_rows)
+
+    kept = {row["target_key"]: row for row in out}
+    assert "BK2" in kept
+    assert kept["BK2"]["axes_json"]["prefilter"]["kept_by"] == "cluster"
+
+
+def test_turnover_missing_does_not_filter():
+    """净流入率缺失 → 无法反推成交额，不得因此筛掉（记 turnover_missing）。"""
+    rows = [
+        _sector("BK1", "有率", net=9e8, change=1, rate=1.0),
+        _sector("BK2", "无率", net=5e8, change=1, rate=None),
+    ]
+
+    out, _stats = _compute(rows)
+
+    kept = {row["target_key"]: row for row in out}
+    assert "BK2" in kept
+    assert kept["BK2"]["axes_json"]["prefilter"]["turnover_missing"] is True
+    assert kept["BK2"]["axes_json"]["raw"]["turnover"] is None

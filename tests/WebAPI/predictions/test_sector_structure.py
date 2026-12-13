@@ -105,20 +105,64 @@ def test_structure_json_passed_through_for_evidence(monkeypatch):
 
 
 def test_structure_scores_batch_skips_missing(monkeypatch):
-    rows = {
-        "BK1": _row(sector_code="BK1", price=1080.0),
-        "BK3": _row(sector_code="BK3", has_bsp=True, bsp_is_buy=True, bsp_date=DATE),
-    }
+    rows = [
+        _row(sector_code="BK1", price=1080.0),
+        _row(sector_code="BK3", has_bsp=True, bsp_is_buy=True, bsp_date=DATE),
+    ]
     monkeypatch.setattr(
-        ss.store,
-        "get_sector_structure",
-        lambda code, kl_type, day: rows.get(code),
+        ss.store, "list_structures", lambda codes, start, end: rows
     )
 
     scores = ss.structure_scores(DATE, ["BK1", "BK2", "BK3"])
 
     assert set(scores) == {"BK1", "BK3"}
     assert scores["BK3"] == ss.SCORE_BUY_SURE
+
+
+def test_batch_read_uses_one_query(monkeypatch):
+    """批量读只调一次 list_structures（逐码循环会开 4288 个 PG 连接）。"""
+    calls: list[tuple] = []
+
+    def fake_list(codes, start, end):
+        calls.append((tuple(codes), start, end))
+        return []
+
+    monkeypatch.setattr(ss.store, "list_structures", fake_list)
+
+    assert ss.load_structure_rows(DATE, [f"BK{i:04d}" for i in range(1, 51)]) == {}
+    assert len(calls) == 1
+    assert len(calls[0][0]) == 50
+
+
+def test_batch_read_prefers_k_day_over_k_60m(monkeypatch):
+    rows = [
+        _row(sector_code="BK1", kl_type="K_60M", price=900.0),
+        _row(sector_code="BK1", kl_type="K_DAY", price=1080.0),
+    ]
+    monkeypatch.setattr(ss.store, "list_structures", lambda *args: rows)
+
+    loaded = ss.load_structure_rows(DATE, ["BK1"])
+
+    assert loaded["BK1"]["kl_type"] == "K_DAY"
+    assert loaded["BK1"]["price"] == 1080.0
+
+
+def test_batch_read_falls_back_to_k_60m(monkeypatch):
+    rows = [_row(sector_code="BK1", kl_type="K_60M", price=900.0)]
+    monkeypatch.setattr(ss.store, "list_structures", lambda *args: rows)
+
+    loaded = ss.load_structure_rows(DATE, ["BK1"])
+
+    assert loaded["BK1"]["kl_type"] == "K_60M"
+
+
+def test_batch_read_failure_is_open(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("PG down")
+
+    monkeypatch.setattr(ss.store, "list_structures", boom)
+
+    assert ss.load_structure_rows(DATE, ["BK1"]) == {}
 
 
 def test_no_chan_computation_in_module():

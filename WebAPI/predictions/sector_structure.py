@@ -102,13 +102,42 @@ def load_sector_structure(
 def load_structure_rows(
     trade_date, sector_codes: list[str]
 ) -> dict[str, dict]:
-    """批量读结构行（``code -> row``）；任何缺失都跳过，不抛异常。"""
-    out: dict[str, dict] = {}
-    for code in sector_codes or []:
-        row = load_sector_structure(code, trade_date)
-        if row is not None:
-            out[str(code)] = row
-    return out
+    """批量读结构行（``code -> row``）；任何缺失都跳过，不抛异常。
+
+    **一次** ``store.list_structures`` 取全部板块，再按 ``DEFAULT_KL_TYPES``
+    优先级（``K_DAY`` → ``K_60M``）每个板块挑一条——与 ``load_sector_structure``
+    的回退顺序一致。
+
+    为什么不用逐码循环：``get_sector_structure`` 每次调用都会先跑一次
+    ``_ensure_tables()``（独立连接 + ``CREATE TABLE``/``ALTER``/``CREATE INDEX``
+    + commit）再开一个连接查询，按 ``DEFAULT_KL_TYPES`` 还会试两次。实测 50 个
+    板块 37.75 秒，1072 个板块外推约 809 秒、4288 次连接。
+    """
+    codes = [str(code) for code in (sector_codes or []) if code]
+    day = _date(trade_date)
+    if not codes or day is None:
+        return {}
+    try:
+        rows = store.list_structures(codes, day, day)
+    except Exception as exc:  # noqa: BLE001 - 只读消费失败开放
+        log.warning(
+            "批量读取 sector_structure 失败（按缺失处理）: %s", type(exc).__name__
+        )
+        return {}
+
+    order = {kl_type: index for index, kl_type in enumerate(DEFAULT_KL_TYPES)}
+    best: dict[str, tuple[int, dict]] = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("sector_code") or "")
+        if not code:
+            continue
+        rank = order.get(str(row.get("kl_type") or ""), len(order))
+        current = best.get(code)
+        if current is None or rank < current[0]:
+            best[code] = (rank, dict(row))
+    return {code: item for code, (_rank, item) in best.items()}
 
 
 def structure_score(row: dict | None, trade_date=None) -> float | None:

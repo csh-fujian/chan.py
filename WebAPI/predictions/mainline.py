@@ -30,6 +30,11 @@ sentiment     10    板块内封成比（正向）/ 炸板率（反向）的分�
 🔴 候选池预筛（防止「主线是 GNetc」）：``|net_inflow|`` 分位进入前 80%，
 或板块内涨停家数 ≥ 1。被筛掉的板块**不写台账**，规则与被筛数量写日志。
 
+🔴 行业层级别名折叠：``sector_daily`` 里 ``综合Ⅱ`` / ``综合Ⅲ`` / ``综合`` 这类
+二/三级码的 ``net_inflow`` / ``net_inflow_rate`` / ``change_pct`` **逐字相同**
+（实测 38 组、77 行）。不折叠会让同一板块在分位里算多次、并因 ``hy`` 兜底只命中
+其中一个码而**分数不一致**。见 ``_alias_groups``。
+
 读取失败（当日无板块行）既不写 ``prediction_event`` 也不写
 ``prediction_sync_state``——沿用 ``signals/sync.py`` 的教训。板块级聚合全部
 在已落库数据上完成，**不逐股发请求**。
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 from .. import stock_store
 from ..bsp_grade import _GRADES
@@ -80,6 +86,10 @@ _MEMBERSHIP_TYPES = {
 #: 定性档（与 ``bsp_grade._GRADES`` 同一套措辞，只取词不取建议文案）。
 _QUAL_WORDS = tuple((lower, grade) for lower, grade, _advice in _GRADES)
 
+#: 东财行业层级后缀。``综合Ⅱ`` / ``综合Ⅲ`` / ``综合`` 是同一板块的二/三级码，
+#: 实测 ``net_inflow`` / ``net_inflow_rate`` / ``change_pct`` **逐字相同**。
+_ALIAS_SUFFIX_RE = re.compile(r"[ⅠⅡⅢⅣⅤⅥ]+$")
+
 
 def _env_float(name: str, default: float) -> float:
     try:
@@ -91,6 +101,11 @@ def _env_float(name: str, default: float) -> float:
 #: 预筛：``|net_inflow|`` 分位下限（0.2 = 进入前 80%）或板块内涨停家数下限。
 FILTER_MIN_ABS_PCT = _env_float("MAINLINE_FILTER_MIN_ABS_PCT", 0.2)
 FILTER_MIN_CLUSTER = int(os.environ.get("MAINLINE_FILTER_MIN_CLUSTER", "1"))
+#: 预筛：靠「净流入分位」进来的板块还要求反推成交额 ≥ 该值（元，默认 20 亿）。
+#: ``sector_daily`` 没有成交额列，用 ``net_inflow / (net_inflow_rate/100)`` 反推
+#: （实测 1060/1072 可算，中位数 105 亿）。**有涨停的板块不受此门槛约束**
+#: （计划 4.1 的预筛是「规模够 或 有涨停」的或关系）。
+FILTER_MIN_TURNOVER = _env_float("MAINLINE_FILTER_MIN_TURNOVER", 2.0e9)
 #: 单只股票从 sector_map 取多少条归属（概念板块可能很多）。
 MEMBERSHIP_LIMIT = int(os.environ.get("MAINLINE_MEMBERSHIP_LIMIT", "200"))
 
@@ -114,6 +129,23 @@ def _name(value) -> str:
     return str(value or "").replace("\u3000", " ").strip()
 
 
+def _turnover_of(row: dict) -> float | None:
+    """由 ``net_inflow`` 与 ``net_inflow_rate`` 反推板块成交额（元）。
+
+    ``net_inflow_rate``（``jlrl``）是净流入率（%），故 ``成交额 ≈ 净额 / (率/100)``。
+    实测 2026-12-11：1060/1072 可算，量级合理（电子 4207 亿、银行 443 亿）。
+
+    ``rate`` 缺失或为 0 时**无法反推**（实测 12 个，多为净流入率四舍五入到 0，
+    如 ``装修建材`` 净额 2.7 万、率 0.0——它的成交额其实很大）→ 返回 ``None``，
+    调用方**不得**因此把它筛掉。
+    """
+    net = _num(row.get("net_inflow"))
+    rate = _num(row.get("net_inflow_rate"))
+    if net is None or rate is None or rate == 0:
+        return None
+    return abs(net) / abs(rate / 100.0)
+
+
 def _percentile(values: list[float], current: float | None) -> float | None:
     """``current`` 在 ``values`` 中的分位（``<=`` 计数口径）；无样本返回 None。"""
     if current is None or not values:
@@ -130,11 +162,58 @@ def _quality(score: int | None) -> str | None:
     return _QUAL_WORDS[-1][1]
 
 
+def _alias_groups(
+    sector_rows: list[dict],
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """把「同名（去行业层级后缀）且资金/涨幅完全相同」的板块折叠到一个代表码。
+
+    实测 2026-12-11：``sector_daily`` 有 38 组、77 行（多出 39 行）这样的重复，
+    例如 ``综合Ⅱ`` / ``综合Ⅲ`` / ``综合``、``电机Ⅱ`` / ``电机Ⅲ``——三列数值逐字
+    相同。不折叠的后果：
+
+    - 同一板块在预筛分位与各轴分位里被当成多个独立样本；
+    - ``hy`` 兜底按**板块名**精确匹配，只会命中其中一个码，其余码拿不到
+      cluster 轴 → 权重重归一 → **同一板块不同码分数不同**（实测 ``综合Ⅱ`` 71
+      分、``综合`` 73 分）。
+
+    折叠键同时要求「名称去后缀后相同」**与**「三列数值相同」，因此不会误并
+    那些只是数值碰巧相同（如同为 0）的伪概念。
+
+    代表码取**码最小**的一个（确定性、与数据源无关）；被折叠码的池聚合会通过
+    ``alias_of`` 归并到代表码，不丢涨停/炸板信息。
+    """
+    groups: dict[tuple, list[tuple[str, str]]] = {}
+    for row in sector_rows:
+        sector_type = row.get("sector_type")
+        code = str(row.get("sector_code") or "")
+        name = _name(row.get("sector_name"))
+        net = _num(row.get("net_inflow"))
+        rate = _num(row.get("net_inflow_rate"))
+        change = _num(row.get("change_pct"))
+        if sector_type not in SECTOR_TYPES or not code or not name:
+            continue
+        if net is None or rate is None or change is None:
+            continue
+        key = (sector_type, _ALIAS_SUFFIX_RE.sub("", name), net, rate, change)
+        groups.setdefault(key, []).append((sector_type, code))
+
+    alias_of: dict[tuple[str, str], tuple[str, str]] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        keeper = min(members, key=lambda item: item[1])
+        for member in members:
+            if member != keeper:
+                alias_of[member] = keeper
+    return alias_of
+
+
 # ---------------------------------------------------------------- 聚合
 def pool_aggregates(
     pool_rows: list[dict],
     sector_rows: list[dict],
     memberships: dict[str, list[dict]],
+    alias_of: dict[tuple[str, str], tuple[str, str]] | None = None,
 ) -> tuple[dict[tuple[str, str], dict], bool]:
     """把逐股涨停/炸板明细聚合到板块。
 
@@ -147,7 +226,11 @@ def pool_aggregates(
     对齐方式：``sector_map`` 的 ``gn`` ↔ ``concept``、``csrc`` ↔
     ``csrc_industry``，按板块名匹配；另有股池 ``industry``（``hy``）与
     ``csrc_industry`` 名称的兜底（不依赖 PG）。
+
+    ``alias_of`` 把行业层级别名（``综合Ⅱ`` → ``综合``）归并到代表码；``_keys_of``
+    返回的是 **set**，所以一只股同时命中代表码与别名时只计一次，不会重复计数。
     """
+    alias_of = alias_of or {}
     name_index: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for row in sector_rows:
         sector_type = row.get("sector_type")
@@ -170,7 +253,7 @@ def pool_aggregates(
                     keys.update(name_index.get((daily_type, name), []))
         if industry:
             keys.update(name_index.get(("csrc_industry", industry), []))
-        return keys
+        return {alias_of.get(key, key) for key in keys}
 
     for row in pool_rows:
         code = str(row.get("code") or "")
@@ -264,7 +347,13 @@ def _compute(
         for row in (sector_rows or [])
         if row.get("sector_type") in SECTOR_TYPES and row.get("sector_code")
     ]
-    stats = {"filtered": 0, "kept": 0, "filtered_sectors": []}
+    stats = {
+        "filtered": 0,
+        "kept": 0,
+        "filtered_sectors": [],
+        "deduped": 0,
+        "deduped_sectors": [],
+    }
     if not day or not rows_in:
         return [], stats
 
@@ -277,14 +366,27 @@ def _compute(
     if market_limit_up is not None:
         market_limit_up = int(market_limit_up)
 
+    # 行业层级别名折叠（综合Ⅱ/综合Ⅲ/综合 …）；别名不参与候选与分位。
+    alias_of = _alias_groups(rows_in)
+    if alias_of:
+        log.info(
+            "主线判定：折叠 %d 个行业层级别名（如 综合Ⅱ/综合Ⅲ → 代表码）",
+            len(alias_of),
+        )
+
     agg, cluster_known = pool_aggregates(
-        pool_rows, rows_in, memberships or {}
+        pool_rows, rows_in, memberships or {}, alias_of=alias_of
     )
 
-    # 预筛用的 |net_inflow| 分位要在**全部板块**上算（不是只在已筛出的板块上）。
+    # 预筛用的 |net_inflow| 分位要在**全部板块**上算（不是只在已筛出的板块上）；
+    # 别名已折叠，不重复进分布。
     abs_values = [
         abs(value)
-        for value in (_num(row.get("net_inflow")) for row in rows_in)
+        for value in (
+            _num(row.get("net_inflow"))
+            for row in rows_in
+            if (row["sector_type"], str(row["sector_code"])) not in alias_of
+        )
         if value is not None
     ]
 
@@ -293,6 +395,10 @@ def _compute(
         sector_type = row["sector_type"]
         code = str(row["sector_code"])
         key = (sector_type, code)
+        if key in alias_of:
+            stats["deduped"] += 1
+            stats["deduped_sectors"].append((sector_type, code, alias_of[key][1]))
+            continue
         net = _num(row.get("net_inflow"))
         change = _num(row.get("change_pct"))
 
@@ -310,15 +416,30 @@ def _compute(
         abs_pct = _percentile(abs_values, abs(net))
         by_abs = abs_pct is not None and abs_pct >= FILTER_MIN_ABS_PCT
         by_cluster = cluster_n is not None and cluster_n >= FILTER_MIN_CLUSTER
-        if not (by_abs or by_cluster):
+        turnover = _turnover_of(row)
+        turnover_ok = turnover is None or turnover >= FILTER_MIN_TURNOVER
+        # 计划 4.1 的预筛是「规模够 或 有涨停」：有涨停直接候选；只靠净流入分位
+        # 进来的还要求成交额达标（规模够不只是净额大）。
+        if not (by_cluster or (by_abs and turnover_ok)):
             stats["filtered"] += 1
             stats["filtered_sectors"].append(
-                (sector_type, code, "净流入绝对值分位过低且无涨停")
+                (
+                    sector_type,
+                    code,
+                    "成交额低于门槛（净流入分位达标但规模不足）"
+                    if by_abs and not turnover_ok
+                    else "净流入绝对值分位过低且无涨停",
+                )
             )
             continue
-        keep_by = (
-            "abs_pct+cluster" if by_abs and by_cluster
-            else ("abs_pct" if by_abs else "cluster")
+        keep_by = "+".join(
+            part
+            for part, hit in (
+                ("abs_pct", by_abs and turnover_ok),
+                ("turnover", by_abs and turnover_ok and turnover is not None),
+                ("cluster", by_cluster),
+            )
+            if hit
         )
 
         seals = bucket["seals"] if bucket else []
@@ -341,6 +462,7 @@ def _compute(
                 "cluster_n": cluster_n,
                 "cluster_ratio": cluster_ratio,
                 "abs_pct": abs_pct,
+                "turnover": turnover,
                 "keep_by": keep_by,
                 "seal_mean": (sum(seals) / len(seals)) if seals else None,
                 "broken": broken,
@@ -484,7 +606,10 @@ def _compute(
             "prefilter": {
                 "min_abs_pct": FILTER_MIN_ABS_PCT,
                 "min_cluster": FILTER_MIN_CLUSTER,
+                "min_turnover": FILTER_MIN_TURNOVER,
                 "abs_pct": item["abs_pct"],
+                "turnover": item["turnover"],
+                "turnover_missing": item["turnover"] is None,
                 "kept_by": item["keep_by"],
             },
             "raw": {
@@ -493,6 +618,7 @@ def _compute(
                 "ac3": item["ac3"],
                 "ac5": item["ac5"],
                 "ac10": item["ac10"],
+                "turnover": item["turnover"],
                 "cluster_limit_up": item["cluster_n"],
                 "cluster_ratio": item["cluster_ratio"],
                 "seal_ratio_mean": item["seal_mean"],
@@ -640,12 +766,16 @@ def judge_and_persist(trade_date: str) -> dict:
             "skipped": stats["filtered"],
             "reason": "无候选板块",
             "filtered": stats["filtered_sectors"],
+            "deduped": stats["deduped"],
+            "deduped_sectors": stats["deduped_sectors"],
         }
     result = prediction_store.upsert_kind(rows, KIND)
     return {
         "persisted": len(rows) if result.get("persisted") else 0,
         "skipped": stats["filtered"],
         "filtered": stats["filtered_sectors"],
+        "deduped": stats["deduped"],
+        "deduped_sectors": stats["deduped_sectors"],
         "added": len(result.get("added") or []),
         "updated": int(result.get("updated") or 0),
         "backfilled": bool(result.get("backfilled")),
