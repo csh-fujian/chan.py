@@ -17,6 +17,7 @@ _EXPECTED_KINDS = [
     "money_flow_snapshot",
     "sector_flow_judge",
     "mainline_judge",
+    "ebb_judge",
     "factor_snapshot",
     "institution_snapshot",
     "institution_judge",

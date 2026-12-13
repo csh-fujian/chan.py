@@ -32,7 +32,7 @@ from ..alerts import alert_engine
 from ..notify import notifier
 from ..predictions import institution as institution_proxy
 from ..predictions import outcome as prediction_outcome
-from ..predictions import mainline, sector_flow, sentiment
+from ..predictions import ebb, mainline, sector_flow, sentiment
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -98,6 +98,9 @@ POST_STEPS = (
     # 主线板块识别（Phase 4 Task 4.1）：五轴加权 + 资金/涨幅同向硬门槛；
     # 依赖 sector_daily + limit_pool_daily（Task 4.0），结构轴等 Phase 7.6。
     ("mainline_judge", lambda today: mainline.judge_and_persist(today)),
+    # 主线退潮（Phase 4 Task 4.2）：只对当日判定为主线的板块生效；结构轴缺席时
+    # 置信度封顶（Phase 7.6 接线后自动解除）。
+    ("ebb_judge", lambda today: ebb.judge_and_persist(today)),
     ("factor_snapshot", lambda today: _run_snapshot_script("snapshot_factor.py", today)),
     # 龙虎榜机构席位明细（Phase 6 Task 6.2）：先落库，再按「当日 vs 已累积基线」
     # 产出客观判定；接口无历史回补通道，基线不足时 verdict=样本不足。

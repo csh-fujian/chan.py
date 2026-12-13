@@ -131,7 +131,7 @@ def _quality(score: int | None) -> str | None:
 
 
 # ---------------------------------------------------------------- 聚合
-def _pool_aggregates(
+def pool_aggregates(
     pool_rows: list[dict],
     sector_rows: list[dict],
     memberships: dict[str, list[dict]],
@@ -274,7 +274,7 @@ def _compute(
     if market_limit_up is not None:
         market_limit_up = int(market_limit_up)
 
-    agg, cluster_known = _pool_aggregates(
+    agg, cluster_known = pool_aggregates(
         pool_rows, rows_in, memberships or {}
     )
 
