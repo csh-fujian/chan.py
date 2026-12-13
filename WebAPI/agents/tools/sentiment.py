@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, timedelta
 
 from ...disclaimer import DISCLAIMER as _DISCLAIMER
 from ...predictions import prediction_store
@@ -233,23 +232,15 @@ def get_money_flow(code: str = "", days: int = 5) -> str:
 
 # ---------------------------------------------------------------- 板块排行
 def _latest_sector_rows() -> tuple[str, list[dict]]:
-    """最近一个有数据的交易日板块截面（区间查询一次，回看 20 个日历日）。
+    """最近一个有数据的交易日板块截面（先定位日期，再取当日截面）。
 
-    回看 20 天而非 10 天：长假（如春节休市 11 天）后首个交易日、当日快照
-    尚未落库时，距上一交易日可能超过 10 天（review m7）。
+    用 ``sector_daily_latest_date`` 定位而不设日历回看窗口：长假（>20 天停市）
+    后也不会误报「暂无板块资金数据」（review m7 + C3）。
     """
-    end = date.today().isoformat()
-    start = (date.today() - timedelta(days=20)).isoformat()
-    rows = kl_reader.sector_daily_range(start, end)
-    if not rows:
+    day = kl_reader.sector_daily_latest_date()
+    if not day:
         return "", []
-    latest = max(str(row.get("trade_date") or "")[:10] for row in rows)
-    day_rows = [
-        row
-        for row in rows
-        if str(row.get("trade_date") or "")[:10] == latest
-    ]
-    return latest, day_rows
+    return day, kl_reader.sector_daily(day)
 
 
 def get_sector_ranking(kind: str = "change", limit: int = 10) -> str:

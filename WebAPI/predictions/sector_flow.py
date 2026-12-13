@@ -52,6 +52,8 @@ SECTOR_FLOW_TOP_N = int(os.environ.get("SECTOR_FLOW_TOP_N", "10"))
 SECTOR_FLOW_MIN_SCORE_SAMPLES = int(
     os.environ.get("SECTOR_FLOW_MIN_SCORE_SAMPLES", "10")
 )
+#: 主力散户背离的最小有效成分股数：1~2 只时「占比」没有板块含义，写 None。
+SECTOR_FLOW_MIN_MEMBERS = int(os.environ.get("SECTOR_FLOW_MIN_MEMBERS", "3"))
 
 VERDICT_INFLOW = "流入"
 VERDICT_OUTFLOW = "流出"
@@ -133,8 +135,15 @@ def concentration(rows: list[dict], top_n: int | None = None) -> float | None:
     return sum(positives) / denominator
 
 
-def main_retail_divergence(members: list[dict] | None) -> float | None:
-    """板块内个股「主力净流入 且 散户净流出」的占比；无成分/无有效样本 → None。"""
+def main_retail_divergence(
+    members: list[dict] | None, min_members: int | None = None
+) -> float | None:
+    """板块内个股「主力净流入 且 散户净流出」的占比；样本不足/无成分 → None。
+
+    ``min_members`` 默认 ``SECTOR_FLOW_MIN_MEMBERS``（3）：只有 1~2 只成分股
+    时「占比」只是个股状态，不是板块口径，宁可不给。
+    """
+    threshold = max(1, int(min_members or SECTOR_FLOW_MIN_MEMBERS))
     valid = 0
     diverged = 0
     for row in members or []:
@@ -145,7 +154,7 @@ def main_retail_divergence(members: list[dict] | None) -> float | None:
         valid += 1
         if main > 0 and retail < 0:
             diverged += 1
-    if not valid:
+    if valid < threshold:
         return None
     return diverged / valid
 
@@ -180,6 +189,7 @@ def compute_sector_flow(
     rank_today: int | None = None,
     rank_prev: int | None = None,
     members: list[dict] | None = None,
+    coverage: dict | None = None,
 ) -> dict | None:
     """纯函数：一个板块的当日行 + 历史序列 → 一行 ``PredictionRow``。
 
@@ -208,6 +218,8 @@ def compute_sector_flow(
         "streak_days": streak,
         "streak_capped": capped,
         "concentration": concentration_value,
+        # 同值别名：键名直说「同组集中度」，避免下游误读为「该板块自身集中度」。
+        "group_concentration": concentration_value,
         # 集中度是**同 sector_type 组内**的指标（概念与行业不是同一池子），
         # 同组每一行的值相同；标明 scope 防止下游误读为「该板块自身集中度」。
         "concentration_scope": "sector_type",
@@ -235,6 +247,8 @@ def compute_sector_flow(
         },
         "concentration_top_n": SECTOR_FLOW_TOP_N,
         "members_available": bool(members),
+        "members_count": len(members or []),
+        "members_coverage": coverage or {},
     }
     return {
         "kind": KIND,
@@ -302,15 +316,57 @@ def _rank_map(rows: list[dict]) -> dict[str, int]:
     return {code: index for index, (code, _value) in enumerate(ranked, 1)}
 
 
-def _load_members(_rows: list[dict]) -> dict[str, list[dict]]:
-    """板块成分股资金流（暂不可得）。
+#: 东财板块类型 → PG ``stock_industry.sector_type``（``sector_map`` 的编码）。
+_SECTOR_TYPE_TO_INDUSTRY = {"concept": "gn", "csrc_industry": "csrc"}
 
-    ``sector_daily`` 的板块码是东财 ``BK####``，PG ``stock_industry`` 存的是
-    申万/概念名，两边没有可靠映射；``gn_*`` 仅覆盖 214 个概念。按计划
-    「拿不到成分股 → ``main_retail_divergence`` 为 None，板块行仍要写」，
-    这里返回空映射，等 Phase 4/7 接线。
+
+def _load_members(
+    rows: list[dict], trade_date: str
+) -> tuple[dict[str, list[dict]], dict]:
+    """板块成分股资金流（按**名字**对齐东财板块与 PG 归属）。
+
+    ``sector_daily`` 是东财 ``BK####``，``stock_industry`` 是 ``gn_*``/
+    ``hangye_*``，两套编码互不相通，只能按名字精确匹配；``gn``/``csrc`` 未同步
+    的库回退到历史 akshare 行（``sector_type IS NULL``）。**拿不到成分股的板块
+    仍然写行**（``main_retail_divergence=None``），覆盖率写进 evidence，不假装
+    全覆盖。
+
+    返回 ``(成员映射, 覆盖度)``；PG/DuckDB 任一不可用都按空映射处理。
     """
-    return {}
+    from .. import stock_store
+
+    names_by_type: dict[str, set[str]] = {}
+    for row in rows:
+        industry_type = _SECTOR_TYPE_TO_INDUSTRY.get(str(row.get("sector_type")))
+        name = str(row.get("sector_name") or "").strip()
+        if industry_type and name:
+            names_by_type.setdefault(industry_type, set()).add(name)
+
+    codes_by_key: dict[tuple[str, str], list[str]] = {}
+    for industry_type, names in names_by_type.items():
+        mapping = stock_store.get_codes_by_industry_names(sorted(names), industry_type)
+        for name, codes in (mapping or {}).items():
+            codes_by_key[(industry_type, name)] = codes
+
+    all_codes = sorted({code for codes in codes_by_key.values() for code in codes})
+    flows = kl_reader.money_flow_snapshot(all_codes, trade_date) if all_codes else {}
+
+    members: dict[str, list[dict]] = {}
+    for row in rows:
+        industry_type = _SECTOR_TYPE_TO_INDUSTRY.get(str(row.get("sector_type")))
+        name = str(row.get("sector_name") or "").strip()
+        codes = codes_by_key.get((industry_type, name)) if industry_type else None
+        flow_rows = [flows[code] for code in (codes or []) if code in flows]
+        if flow_rows:
+            members[str(row.get("sector_code"))] = flow_rows
+
+    coverage = {
+        "boards": len(rows),
+        "covered": len(members),
+        "codes": len(all_codes),
+        "flow_rows": len(flows),
+    }
+    return members, coverage
 
 
 # ---------------------------------------------------------------- 读 → 判定 → 落账
@@ -331,7 +387,7 @@ def judge_and_persist(trade_date: str) -> dict:
     history_days = _load_history(day)
     prev_rows = history_days[0] if history_days else []
     prev_by_code = _by_code(prev_rows)
-    members_map = _load_members(today_rows)
+    members_map, coverage = _load_members(today_rows, day)
     # 每个板块的历史序列（升序）；只建一次映射，避免逐板块重复 O(n) 扫描。
     history_by_code: dict[str, list[dict]] = {}
     for day_rows in reversed(history_days):
@@ -369,6 +425,7 @@ def judge_and_persist(trade_date: str) -> dict:
             rank_today=rank_today.get(code),
             rank_prev=rank_prev.get(code) if code in prev_by_code else None,
             members=members_map.get(code),
+            coverage=coverage,
         )
         if prediction is not None:
             predictions.append(prediction)

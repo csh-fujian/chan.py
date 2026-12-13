@@ -200,13 +200,18 @@ def test_actionable_divergence_verdicts_are_pushed(monkeypatch):
 
 
 def test_notify_verdicts_do_not_drift_from_registry():
-    """推送白名单必须是 kinds.VERDICTS 的子集（防止注册表改了、这里漏改）。"""
+    """推送白名单必须非空；已登记 verdict 枚举的 kind 必须是其子集。
+
+    Phase 3 的 verdict 仍定义在各自模块内（见 ``kinds.py`` 的说明），不在
+    ``VERDICTS`` 注册表里——对这类 kind 只断言非空，不做子集校验。
+    """
     from WebAPI.predictions.kinds import VERDICTS
 
     assert set(pn.NOTIFY_VERDICTS) == set(pn.NOTIFY_KINDS)
     for kind, allowed in pn.NOTIFY_VERDICTS.items():
         assert allowed, f"{kind} 的推送白名单不能为空"
-        assert allowed <= set(VERDICTS[kind])
+        if kind in VERDICTS:
+            assert allowed <= set(VERDICTS[kind]), f"{kind} 的白名单超出注册表"
 
 
 def test_message_body_has_disclaimer_and_no_advice_words(monkeypatch):
@@ -274,3 +279,125 @@ def test_seed_sql_is_idempotent(pg_conn, monkeypatch):
             channels = json.loads(channels)
         assert sorted(channels) == ["in_app", "wecom_webhook"]
         assert min_role == "viewer"
+
+
+# ---------------------------------------------------------------------------
+# Phase 3：市场情绪自动推送 + sector_flow 手动推送
+# ---------------------------------------------------------------------------
+
+
+def _market_event(verdict: str = "升温") -> dict:
+    return {
+        "id": 9,
+        "kind": "market_sentiment",
+        "target_type": "market",
+        "target_key": "cn",
+        "trade_date": DATE,
+        "verdict": verdict,
+        "score": 72,
+        "qual": "较强",
+        "backfilled": False,
+        "axes_json": {
+            "indicators": {
+                "limit_up_count": 57,
+                "limit_down_count": 6,
+                "max_streak": 5,
+                "broken_rate": 0.208,
+                "seal_ratio_mean": 28.1,
+            },
+            "samples": 44,
+        },
+        "evidence_json": {},
+    }
+
+
+def test_market_sentiment_is_auto_notified(monkeypatch):
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day, kinds=pn.NOTIFY_KINDS: [_market_event()])
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+    monkeypatch.setattr(
+        pn.notifier, "notify", lambda msg: sent.append(msg) or [{"status": "ok"}]
+    )
+
+    assert pn.notify_predictions(DATE) == {"sent": 1, "skipped": 0}
+    message = sent[0]
+    assert "全市场" in message.title
+    assert "情绪" in message.title
+    assert "涨停 57" in message.body
+    assert "窗口 44 个交易日" in message.body
+    assert DISCLAIMER in message.body
+    assert_no_forbidden(message.body)
+
+
+def test_market_sentiment_unclear_verdict_not_pushed(monkeypatch):
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day, kinds=pn.NOTIFY_KINDS: [_market_event("不明确")])
+    monkeypatch.setattr(
+        pn.notifier, "notify", lambda msg: sent.append(msg) or [{"status": "ok"}]
+    )
+
+    assert pn.notify_predictions(DATE) == {"sent": 0, "skipped": 1}
+    assert sent == []
+
+
+def _flow_event(code: str, inflow: float, verdict: str = "流入") -> dict:
+    return {
+        "id": 10,
+        "kind": "sector_flow",
+        "target_type": "sector",
+        "target_key": code,
+        "trade_date": DATE,
+        "verdict": verdict,
+        "score": None,
+        "qual": None,
+        "backfilled": False,
+        "axes_json": {"net_inflow": inflow},
+        "evidence_json": {"sector_row": {"sector_name": code}},
+    }
+
+
+def test_notify_kind_sector_flow_limits_top_n(monkeypatch):
+    events = [
+        _flow_event("BK1", 1e8),
+        _flow_event("BK2", 3e8),
+        _flow_event("BK3", 2e8),
+        _flow_event("BK4", 9e8, verdict="不明确"),
+    ]
+    sent: list = []
+    monkeypatch.setattr(
+        pn, "_events", lambda day, kinds=pn.NOTIFY_KINDS: events
+    )
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+    monkeypatch.setattr(
+        pn.notifier, "notify", lambda msg: sent.append(msg) or [{"status": "ok"}]
+    )
+
+    out = pn.notify_kind(DATE, "sector_flow", limit=2)
+
+    # 先按 verdict 过滤再取 top-N：不可操作的那条不占名额、也不计 skipped
+    assert out == {"sent": 2, "skipped": 0}
+    assert [item.context["target_key"] for item in sent] == ["BK2", "BK3"]
+
+
+def test_verdicts_registry_matches_phase3_modules():
+    """``kinds.VERDICTS`` 与 Phase 3 模块常量必须一致（防注册表漂移）。"""
+    from WebAPI.predictions import kinds, sector_flow, sentiment
+
+    assert set(kinds.VERDICTS["market_sentiment"]) == {
+        sentiment.VERDICT_CLIMAX,
+        sentiment.VERDICT_EBB,
+        sentiment.VERDICT_ICE,
+        sentiment.VERDICT_WARM,
+        sentiment.VERDICT_UNCLEAR,
+        sentiment.VERDICT_INSUFFICIENT,
+    }
+    assert set(kinds.VERDICTS["sector_flow"]) == {
+        sector_flow.VERDICT_INFLOW,
+        sector_flow.VERDICT_OUTFLOW,
+        sector_flow.VERDICT_UNCLEAR,
+    }
+

@@ -32,10 +32,20 @@ from .kinds import VERDICTS as _KIND_VERDICTS
 
 log = logging.getLogger("predictions.notify")
 
-#: 自动推送的 kind（Phase 4 的三个板块级判定）；退潮优先于主线。
-NOTIFY_KINDS = ("sector_ebb", "sector_mainline", "sector_divergence")
+#: 自动推送的 kind（Phase 4 的三个板块级判定 + Phase 3 的市场情绪）。
+#: **``sector_flow`` 不在自动列表**：每日上千行，群发会刷屏；需要时用
+#: :func:`notify_kind` 手动推送（可只推前 N 个板块）。
+#: 退潮优先于主线。
+NOTIFY_KINDS = (
+    "market_sentiment",
+    "sector_ebb",
+    "sector_mainline",
+    "sector_divergence",
+)
 
 KIND_EVENT = {
+    "market_sentiment": "prediction.market_sentiment",
+    "sector_flow": "prediction.sector_flow",
     "sector_mainline": "prediction.sector_mainline",
     "sector_ebb": "prediction.sector_ebb",
     "sector_divergence": "prediction.sector_divergence",
@@ -48,23 +58,31 @@ _EBB, _RELAY, _EBB_NONE = _KIND_VERDICTS["sector_ebb"]
 _CONSISTENT, _ENTERING, _TO_CONSENSUS, _TO_EBB = _KIND_VERDICTS["sector_divergence"]
 
 NOTIFY_VERDICTS: dict[str, frozenset[str]] = {
+    # 情绪只推四个可操作状态；「不明确 / 样本不足」只写台账，不打扰人。
+    "market_sentiment": frozenset({"升温", "高潮", "退潮", "冰点"}),
     "sector_mainline": frozenset({_MAINLINE}),
     "sector_ebb": frozenset({_EBB}),
     "sector_divergence": frozenset({_ENTERING, _TO_CONSENSUS, _TO_EBB}),
 }
 
+#: 手动推送（``notify_kind``）允许的 verdict；不参与自动群发。
+MANUAL_VERDICTS: dict[str, frozenset[str]] = {
+    "sector_flow": frozenset({"流入", "流出"}),
+}
+
 #: 文案前缀，避免把「状态判定」写成买卖建议。
 _KIND_TAG = {
+    "market_sentiment": "情绪",
     "sector_mainline": "主线",
     "sector_ebb": "退潮",
     "sector_divergence": "分歧",
 }
 
 
-def _events(trade_date: str) -> list[dict]:
-    """读当日三类判定的 active 事件（失败开放，逐 kind 隔离）。"""
+def _events(trade_date: str, kinds: tuple[str, ...] = NOTIFY_KINDS) -> list[dict]:
+    """读当日指定类别的 active 事件（失败开放，逐 kind 隔离）。"""
     events: list[dict] = []
-    for kind in NOTIFY_KINDS:
+    for kind in kinds:
         try:
             page = prediction_store.list_events(
                 kind=kind,
@@ -85,13 +103,38 @@ def _events(trade_date: str) -> list[dict]:
     return events
 
 
-def _sector_name(item: dict) -> str:
+def _target_label(item: dict) -> str:
+    """通知标题里的标的：市场级 → 「全市场」，板块级 → 板块名，其余 → 代码。"""
+    if str(item.get("target_type") or "") == "market":
+        return "全市场"
     evidence = item.get("evidence_json") or {}
     row = evidence.get("sector_row") or {}
     return str(row.get("sector_name") or item.get("target_key") or "")
 
 
 def _evidence_line(kind: str, axes: dict) -> str:
+    if kind == "market_sentiment":
+        indicators = axes.get("indicators") or {}
+        parts = []
+        for label, key in (
+            ("涨停", "limit_up_count"),
+            ("跌停", "limit_down_count"),
+            ("连板高度", "max_streak"),
+            ("炸板率", "broken_rate"),
+            ("封成比", "seal_ratio_mean"),
+        ):
+            value = indicators.get(key)
+            if value is None:
+                continue
+            if key == "broken_rate":
+                parts.append(f"{label} {float(value) * 100:.1f}%")
+            else:
+                parts.append(f"{label} {float(value):g}")
+        samples = axes.get("samples")
+        line = "；".join(parts) or "证据不足"
+        if samples:
+            line += f"（窗口 {int(samples)} 个交易日）"
+        return line
     if kind == "sector_mainline":
         raw = axes.get("raw") or {}
         parts = []
@@ -137,15 +180,52 @@ def _title(item: dict) -> str:
     kind = str(item.get("kind") or "")
     tag = _KIND_TAG.get(kind, "判定")
     label = PREDICTION_KINDS.get(kind, {}).get("label") or kind
-    return f"[{tag}] {_sector_name(item)} · {label}"
+    return f"[{tag}] {_target_label(item)} · {label}"
 
 
 def notify_predictions(trade_date: str) -> dict:
-    """发当日新判定通知；返回 ``{"sent": int, "skipped": int}``（永不抛出）。"""
+    """发当日新判定通知（自动范围见 ``NOTIFY_KINDS``）。
+
+    返回 ``{"sent": int, "skipped": int}``（永不抛出）。
+    """
     day = str(trade_date or "")[:10]
     if not day:
         return {"sent": 0, "skipped": 0}
-    events = _events(day)
+    return _deliver(_events(day), day)
+
+
+def notify_kind(trade_date: str, kind: str, limit: int | None = None) -> dict:
+    """**手动**推送某一类当日判定（给 ``sector_flow`` 这类不自动群发的 kind 用）。
+
+    ``limit`` 只对板块级 kind 生效：按 ``|net_inflow|`` 降序取前 N 条
+    （``market_sentiment`` 每天只有一行，忽略 limit）。仍走同一去重与免责文案，
+    不发「不明确 / 样本不足」等不可操作状态。
+    """
+    day = str(trade_date or "")[:10]
+    if not day:
+        return {"sent": 0, "skipped": 0}
+    events = _events(day, kinds=(kind,))
+    # 先按可推送 verdict 过滤，再取前 N：``limit`` 的语义应是「最多发 N 条」，
+    # 不能先截断再丢掉一半。
+    allowed = NOTIFY_VERDICTS.get(kind) or MANUAL_VERDICTS.get(kind) or frozenset()
+    events = [item for item in events if item.get("verdict") in allowed]
+    if limit and kind != "market_sentiment":
+        try:
+            top = max(1, int(limit))
+        except (TypeError, ValueError):
+            top = 1
+
+        def _abs_inflow(item: dict) -> float:
+            value = (item.get("axes_json") or {}).get("net_inflow")
+            return abs(float(value)) if isinstance(value, (int, float)) else -1.0
+
+        events = sorted(events, key=_abs_inflow, reverse=True)[:top]
+    return _deliver(events, day)
+
+
+def _deliver(events: list[dict], day: str) -> dict:
+    """投递一批事件（共用去重/退潮优先/免责文案）；``notify_predictions`` 与
+    ``notify_kind`` 都走这里。"""
     if not events:
         return {"sent": 0, "skipped": 0}
 
@@ -168,7 +248,8 @@ def notify_predictions(trade_date: str) -> dict:
             skipped += 1
             continue
         # 只推送需要人看的状态；其余只写台账（避免日终刷屏）。
-        if item.get("verdict") not in NOTIFY_VERDICTS.get(kind, frozenset()):
+        allowed = NOTIFY_VERDICTS.get(kind) or MANUAL_VERDICTS.get(kind) or frozenset()
+        if item.get("verdict") not in allowed:
             skipped += 1
             continue
         # 退潮优先：同板块同日只发退潮，避免两条互相矛盾。

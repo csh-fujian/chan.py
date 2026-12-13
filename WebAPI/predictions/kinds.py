@@ -82,6 +82,11 @@ PREDICTION_KINDS: dict[str, PredictionKind] = {
 #: 各 kind 的 verdict 枚举（Phase 4 起集中登记；Phase 3 的 verdict 仍在模块内
 #: 定义）。模块常量从这里解包，避免「注册表与实现各写一套」漂移。
 VERDICTS: dict[str, tuple[str, ...]] = {
+    # Phase 3：情绪六态（判定在 ``sentiment.py``；该模块依赖 store，不能反向
+    # import 本文件，故这里重列，测试断言两边一致防漂移）。
+    "market_sentiment": ("升温", "高潮", "退潮", "冰点", "不明确", "样本不足"),
+    # Phase 3：板块资金方向（判定在 ``sector_flow.py``）。
+    "sector_flow": ("流入", "流出", "不明确"),
     "sector_mainline": ("主线", "潜伏", "拉高出货", "非主线"),
     "sector_ebb": ("退潮预警", "上涨中继", "无退潮信号"),
     "sector_divergence": ("一致", "进入分歧", "分歧转一致", "分歧转退潮"),

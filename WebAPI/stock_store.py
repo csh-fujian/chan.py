@@ -611,6 +611,75 @@ def list_stocks(
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
+def get_codes_by_industry_names(
+    names: list[str], sector_type: str | None = None
+) -> dict[str, list[str]]:
+    """按行业/板块名批量取成分股代码（Phase 3.4 主力散户背离用）。
+
+    - ``sector_type`` 给定时优先只用该类型的行；该名下**没有**该类型行时回退到
+      历史 akshare 行（``sector_type IS NULL``），这样 ``gn``/``csrc`` 尚未同步的
+      库也能算出部分板块的背离（覆盖率写进 evidence，不假装全覆盖）。
+    - 返回 ``{name: [code, ...]}``；PG 不可用/查询失败返回 ``{}``（失败开放）。
+    - 名字必须精确匹配：东财板块名与 ``stock_industry.industry_name`` 不是同一
+      套编码，只能按名字对齐（``gn_*``/``hangye_*`` 与 ``BK####`` 互不相通）。
+    """
+    wanted = [str(name).strip() for name in names or [] if str(name or "").strip()]
+    if not wanted:
+        return {}
+    wanted_set = set(wanted)
+    # mairui 的 ``industry_name`` 是**完整路径**（``A股-概念板块-3D打印``），
+    # 不是叶子名；所以既按全名匹配，也按「最后一个 - 之后」的叶子名匹配。
+    # 通配只用于取候选，最终由 Python 的叶子名精确比较过滤（``_``/``%`` 不会
+    # 造成误收）。
+    patterns = ["%-" + name for name in wanted]
+    conn = _get_pg_conn()
+    if conn is None:
+        return {}
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT industry_name, code, sector_type FROM stock_industry "
+                "WHERE industry_name = ANY(%s) OR industry_name LIKE ANY(%s)",
+                (wanted, patterns),
+            )
+            rows = cur.fetchall()
+    except Exception as e:  # noqa: BLE001 - 板块判定不能因映射失败而中断
+        log.warning("按行业名取成分股失败（按空处理）: %s", type(e).__name__)
+        return {}
+    finally:
+        conn.close()
+
+    typed: dict[str, list[str]] = {}
+    legacy: dict[str, list[str]] = {}
+    for industry_name, code, row_type in rows:
+        value = str(code or "").strip()
+        if not value:
+            continue
+        full = str(industry_name or "").strip()
+        leaf = full.rsplit("-", 1)[-1].strip()
+        if full in wanted_set:
+            leaf = full  # 全名精确命中优先按全名归组
+        elif leaf not in wanted_set:
+            continue
+        if sector_type and row_type == sector_type:
+            typed.setdefault(leaf, []).append(value)
+        elif row_type is None:
+            # 只把历史 akshare 行当补充；别的类型（sw1/region…）不能冒充。
+            legacy.setdefault(leaf, []).append(value)
+    # 类型化行在前、历史行补充（同名合并而不是覆盖）：两套分类体系都只是
+    # 名字近似对齐，合并只会提高覆盖率；去重避免同一只股票算两遍。
+    result: dict[str, list[str]] = {}
+    for name in set(typed) | set(legacy):
+        merged: list[str] = []
+        seen: set[str] = set()
+        for code in (typed.get(name) or []) + (legacy.get(name) or []):
+            if code not in seen:
+                seen.add(code)
+                merged.append(code)
+        result[name] = merged
+    return result
+
+
 def _get_industries_for_code(code: str) -> list[dict]:
     """获取指定股票的行业列表。"""
     conn = _get_pg_conn()

@@ -97,7 +97,27 @@ def _forward_return(
     return (exit_ / entry - 1.0) * 100.0
 
 
+def _bootstrap_ci(values: list[float], rounds: int = 2000) -> tuple[float, float]:
+    """均值的 bootstrap 95% 置信区间（固定种子，可复现）。
+
+    样本量小（n≈40）时只报均值会显得比实际更确定；CI 跨 0 就说明「方向不显著」。
+    用 numpy（pandas 已依赖）做 2000 次有放回重采样，固定种子保证同一数据出同一
+    CI。numpy 不可用时返回 ``None, None``（脚本仍可用，只是没有 CI 列）。
+    """
+    try:
+        import numpy as np
+    except Exception:  # noqa: BLE001 - 可选增强，不阻断报告
+        return None, None
+    array = np.asarray(values, dtype=float)
+    if array.size == 0:
+        return None, None
+    rng = np.random.default_rng(20261213)
+    means = rng.choice(array, size=(rounds, array.size), replace=True).mean(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
+
+
 def _stats(returns: list[float]) -> dict:
+    ci_low, ci_high = _bootstrap_ci(returns)
     return {
         "samples": len(returns),
         "mean": statistics.fmean(returns) if returns else None,
@@ -105,6 +125,8 @@ def _stats(returns: list[float]) -> dict:
         "win": (sum(1 for value in returns if value > 0) / len(returns))
         if returns
         else None,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
     }
 
 
@@ -129,6 +151,7 @@ def build_report(rows: list[dict], closes: dict[str, float], horizons: list[int]
         f"（{len(rows)} 个交易日）",
         f"- 基准：{BENCHMARK} 收盘价；样本 < {MIN_SAMPLES} 的状态只报样本数",
         "- 口径：状态判定之后的 T+N 指数涨跌幅，仅作区分度参考，不是收益预测。",
+        "- 显著性：均值 95% 置信区间为 bootstrap 2000 次（固定种子）；CI 跨 0 记「否」。",
         "",
         "## 状态样本分布",
         "",
@@ -147,8 +170,8 @@ def build_report(rows: list[dict], closes: dict[str, float], horizons: list[int]
                 "",
                 f"## T+{horizon} 指数涨跌幅",
                 "",
-                "| 状态 | 样本数 | 均值 | 中位数 | 上涨占比 |",
-                "|---|---|---|---|---|",
+                "| 状态 | 样本数 | 均值 | 中位数 | 上涨占比 | 均值95%CI | 显著偏离0 |",
+                "|---|---|---|---|---|---|---|",
             ]
         )
         for verdict in VERDICT_ORDER:
@@ -159,21 +182,34 @@ def build_report(rows: list[dict], closes: dict[str, float], horizons: list[int]
                 if value is not None:
                     returns.append(value)
             if not returns:
-                lines.append(f"| {verdict} | 0 | - | - | - |")
+                lines.append(f"| {verdict} | 0 | - | - | - | - | - |")
                 continue
             stats = _stats(returns)
             if stats["samples"] < MIN_SAMPLES:
                 lines.append(
-                    f"| {verdict} | {stats['samples']} | 样本不足，不给结论 | - | - |"
+                    f"| {verdict} | {stats['samples']} | 样本不足，不给结论 "
+                    "| - | - | - | - |"
                 )
                 continue
+            if stats["ci_low"] is None:
+                ci_text, significant = "暂无", "-"
+            else:
+                ci_text = f"[{stats['ci_low']:+.2f}%, {stats['ci_high']:+.2f}%]"
+                significant = (
+                    "是"
+                    if stats["ci_low"] > 0 or stats["ci_high"] < 0
+                    else "否"
+                )
             lines.append(
-                "| {v} | {n} | {mean:+.2f}% | {median:+.2f}% | {win:.1%} |".format(
+                "| {v} | {n} | {mean:+.2f}% | {median:+.2f}% | {win:.1%} "
+                "| {ci} | {sig} |".format(
                     v=verdict,
                     n=stats["samples"],
                     mean=stats["mean"],
                     median=stats["median"],
                     win=stats["win"],
+                    ci=ci_text,
+                    sig=significant,
                 )
             )
 

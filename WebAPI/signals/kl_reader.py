@@ -373,6 +373,19 @@ def sector_daily_range(
     )
 
 
+def sector_daily_latest_date() -> str | None:
+    """``sector_daily`` 最新一个交易日的日期（``YYYY-MM-DD``）；无数据返回 None。
+
+    排行工具用它定位「最近一次落库」的板块截面：不设日历回看窗口，长假
+    （>20 天停市）也不会误报「暂无数据」。
+    """
+    rows = _query_table("sector_daily", {}, order_by="trade_date DESC", limit=1)
+    if not rows:
+        return None
+    value = str(rows[0].get("trade_date") or "")[:10]
+    return value or None
+
+
 def limit_pool_daily(trade_date: str, pool: str | None = None) -> list[dict]:
     """某交易日的涨停/炸板个股明细（Phase 4 Task 4.0 落库）。
 

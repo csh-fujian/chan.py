@@ -57,3 +57,41 @@ def test_sector_daily_range_orders_by_date_then_sector_code(monkeypatch):
     # sector_type 过滤照旧透传
     kl_reader.sector_daily_range("2026-12-01", "2026-12-11", "concept")
     assert seen["args"][4] == {"sector_type": "concept"}
+
+
+def test_sector_daily_range_real_duckdb_multiday_and_filter(tmp_path, monkeypatch):
+    """真实 DuckDB：多日 + ``sector_type`` 过滤 + 同日按板块码排序（C5）。"""
+    import pandas as pd
+
+    from ChanAnalyse.DataAPI.DuckStore import DuckStore
+    from WebAPI import config
+
+    path = str(tmp_path / "t.duckdb")
+    store = DuckStore(path)
+    store.ensure_tables()
+    store.upsert(
+        "sector_daily",
+        pd.DataFrame(
+            [
+                {"trade_date": "2026-12-10", "sector_type": "concept",
+                 "sector_code": "BK0002", "net_inflow": 2.0},
+                {"trade_date": "2026-12-10", "sector_type": "csrc_industry",
+                 "sector_code": "BK0009", "net_inflow": 9.0},
+                {"trade_date": "2026-12-11", "sector_type": "concept",
+                 "sector_code": "BK0002", "net_inflow": 3.0},
+                {"trade_date": "2026-12-11", "sector_type": "concept",
+                 "sector_code": "BK0001", "net_inflow": 1.0},
+            ]
+        ),
+    )
+    monkeypatch.setattr(config, "DUCKDB_PATH", path)
+
+    rows = kl_reader.sector_daily_range("2026-12-10", "2026-12-11", "concept")
+
+    assert [(row["trade_date"], row["sector_code"]) for row in rows] == [
+        ("2026-12-10", "BK0002"),
+        ("2026-12-11", "BK0001"),
+        ("2026-12-11", "BK0002"),
+    ]
+    assert kl_reader.sector_daily_latest_date() == "2026-12-11"
+    assert kl_reader.sector_daily_latest_date() is not None

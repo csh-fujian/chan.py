@@ -256,9 +256,7 @@ def test_no_data_returns_text_not_exception(monkeypatch):
         lambda **kwargs: {"items": [], "total": 0},
     )
     monkeypatch.setattr(tool.kl_reader, "money_flow", lambda code, days=60: [])
-    monkeypatch.setattr(
-        tool.kl_reader, "sector_daily_range", lambda start, end, sector_type=None: []
-    )
+    monkeypatch.setattr(tool.kl_reader, "sector_daily_latest_date", lambda: None)
 
     assert "暂无情绪判定数据" in tool.get_market_sentiment()
     assert "暂无资金流数据" in tool.get_money_flow("600519")
@@ -280,7 +278,7 @@ def test_reader_exception_returns_text_not_exception(monkeypatch):
         raise RuntimeError("duckdb locked")
 
     monkeypatch.setattr(tool.kl_reader, "money_flow", _boom)
-    monkeypatch.setattr(tool.kl_reader, "sector_daily_range", _boom)
+    monkeypatch.setattr(tool.kl_reader, "sector_daily_latest_date", _boom)
 
     assert "暂无资金流数据" in tool.get_money_flow("600519")
     assert "暂无板块资金数据" in tool.get_sector_ranking()

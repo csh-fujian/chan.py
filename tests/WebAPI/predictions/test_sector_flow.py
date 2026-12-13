@@ -127,11 +127,24 @@ def test_divergence_none_without_constituents():
 def test_divergence_ratio_with_members():
     members = [
         {"main_net_inflow": 10.0, "retail_net_inflow": -5.0},
+        {"main_net_inflow": 3.0, "retail_net_inflow": -1.0},
         {"main_net_inflow": -1.0, "retail_net_inflow": 2.0},
         {"main_net_inflow": 1.0, "retail_net_inflow": None},
     ]
 
-    assert sector_flow.main_retail_divergence(members) == 0.5
+    # 4 行里 3 行有效、2 行「主力流入+散户流出」→ 2/3
+    assert sector_flow.main_retail_divergence(members) == 2 / 3
+
+
+def test_divergence_none_with_too_few_members():
+    """1~2 只成分股的「占比」没有板块含义 → None（B1 阈值）。"""
+    two = [
+        {"main_net_inflow": 10.0, "retail_net_inflow": -5.0},
+        {"main_net_inflow": 3.0, "retail_net_inflow": -1.0},
+    ]
+
+    assert sector_flow.main_retail_divergence(two) is None
+    assert sector_flow.main_retail_divergence(two, min_members=2) == 1.0
 
 
 def test_row_keeps_none_divergence():
@@ -141,6 +154,7 @@ def test_row_keeps_none_divergence():
 
     assert prediction["axes_json"]["main_retail_divergence"] is None
     assert prediction["axes_json"]["concentration"] == 0.4
+    assert prediction["axes_json"]["group_concentration"] == 0.4
     assert prediction["axes_json"]["concentration_scope"] == "sector_type"
     assert prediction["axes_json"]["rank_scope"] == "sector_type"
     assert prediction["dedup_key"] == "sector_flow:sector:BK0001:2026-12-11"
@@ -190,6 +204,14 @@ def _patch_reader(monkeypatch, today_rows: list[dict], history_rows=None):
 
     monkeypatch.setattr(sector_flow.kl_reader, "sector_daily", fake_sector_daily)
     monkeypatch.setattr(sector_flow.kl_reader, "sector_daily_range", fake_range)
+    # 成分股/资金流默认空：不让单测读生产 DuckDB 或 PG。
+    monkeypatch.setattr(
+        sector_flow.kl_reader, "money_flow_snapshot", lambda codes, day: {}
+    )
+    monkeypatch.setattr(
+        "WebAPI.stock_store.get_codes_by_industry_names",
+        lambda names, sector_type=None: {},
+    )
     return calls
 
 
@@ -316,6 +338,96 @@ def test_same_day_rerun_reports_unchanged(monkeypatch):
     assert out == {"persisted": 0, "skipped": 0, "unchanged": 1, "backfilled": False}
 
 
+def test_members_resolved_by_industry_name(monkeypatch):
+    """B1：板块名能对上 ``stock_industry`` 时，实算主力散户背离并记覆盖度。"""
+    captured: list = []
+    _patch_reader(monkeypatch, [_row(sector_name="银行")])
+    monkeypatch.setattr(
+        "WebAPI.stock_store.get_codes_by_industry_names",
+        lambda names, sector_type=None: {
+            "银行": ["sh.600000", "sh.600036", "sh.600016"]
+        },
+    )
+    monkeypatch.setattr(
+        sector_flow.kl_reader,
+        "money_flow_snapshot",
+        lambda codes, day: {
+            "sh.600000": {"main_net_inflow": 10.0, "retail_net_inflow": -5.0},
+            "sh.600036": {"main_net_inflow": 3.0, "retail_net_inflow": -1.0},
+            "sh.600016": {"main_net_inflow": -1.0, "retail_net_inflow": 2.0},
+        },
+    )
+    monkeypatch.setattr(
+        sector_flow.prediction_store,
+        "upsert_kind",
+        lambda predictions, kind: captured.append(predictions)
+        or {"added": [], "updated": len(predictions), "persisted": True},
+    )
+
+    sector_flow.judge_and_persist("2026-12-11")
+
+    axes = captured[0][0]["axes_json"]
+    evidence = captured[0][0]["evidence_json"]
+    assert axes["main_retail_divergence"] == 2 / 3
+    assert evidence["members_available"] is True
+    assert evidence["members_count"] == 3
+    assert evidence["members_coverage"] == {
+        "boards": 1,
+        "covered": 1,
+        "codes": 3,
+        "flow_rows": 3,
+    }
+
+
+def test_members_unresolved_still_writes_row(monkeypatch):
+    """B1：映射/资金流都拿不到时 divergence 为 None，但板块行照写。"""
+    captured: list = []
+    _patch_reader(monkeypatch, [_row(sector_name="无法匹配的板块")])
+    monkeypatch.setattr(
+        sector_flow.prediction_store,
+        "upsert_kind",
+        lambda predictions, kind: captured.append(predictions)
+        or {"added": [], "updated": 1, "persisted": True},
+    )
+
+    out = sector_flow.judge_and_persist("2026-12-11")
+
+    assert out["persisted"] == 1
+    assert captured[0][0]["axes_json"]["main_retail_divergence"] is None
+    assert captured[0][0]["evidence_json"]["members_available"] is False
+
+
+def test_stock_store_codes_by_industry_names_prefers_typed(monkeypatch):
+    """映射口径：同名时 ``sector_type`` 命中的行优先，别的类型不冒充回退。"""
+    from unittest.mock import MagicMock
+
+    from WebAPI import stock_store
+
+    conn = MagicMock()
+    cur = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+    cur.fetchall.return_value = [
+        ("银行", "sh.600000", None),
+        ("银行", "sh.600036", "gn"),
+        ("证券", "sh.600030", "sw1"),
+        ("证券", "sh.601211", None),
+    ]
+    monkeypatch.setattr(stock_store, "_get_pg_conn", lambda: conn)
+
+    out = stock_store.get_codes_by_industry_names(["银行", "证券"], "gn")
+
+    # 类型化行在前、历史行补充（同名合并不覆盖）
+    assert out == {"银行": ["sh.600036", "sh.600000"], "证券": ["sh.601211"]}
+
+
+def test_stock_store_codes_by_industry_names_pg_down(monkeypatch):
+    from WebAPI import stock_store
+
+    monkeypatch.setattr(stock_store, "_get_pg_conn", lambda: None)
+
+    assert stock_store.get_codes_by_industry_names(["银行"], "gn") == {}
+
+
 def test_no_per_stock_http_calls(monkeypatch):
     """聚合只用已落库数据：一次都不能调用麦蕊客户端。"""
     from ChanAnalyse.DataAPI import mairui_client
@@ -353,3 +465,24 @@ def test_pg_writes_sector_rows(pg_conn, monkeypatch):
     assert (kind, target_type, target_key) == ("sector_flow", "sector", "BK0001")
     assert verdict == sector_flow.VERDICT_INFLOW
     assert axes["streak_days"] is None
+
+
+def test_stock_store_matches_mairui_full_path_leaf(monkeypatch):
+    """mairui 的 industry_name 是完整路径：按最后一个 - 之后的叶子名匹配。"""
+    from unittest.mock import MagicMock
+
+    from WebAPI import stock_store
+
+    conn = MagicMock()
+    cur = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cur
+    cur.fetchall.return_value = [
+        ("A股-概念板块-贬值受益", "sh.600000", "gn"),
+        ("A股-概念板块-贬值受益", "sz.000001", "gn"),
+        ("A股-概念板块-其他概念", "sh.600519", "gn"),
+    ]
+    monkeypatch.setattr(stock_store, "_get_pg_conn", lambda: conn)
+
+    out = stock_store.get_codes_by_industry_names(["贬值受益"], "gn")
+
+    assert out == {"贬值受益": ["sh.600000", "sz.000001"]}
