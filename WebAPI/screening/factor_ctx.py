@@ -66,12 +66,51 @@ def is_north_factor(factor_id: str) -> bool:
     return str(factor_id or "").startswith(NORTH_PREFIX)
 
 
-def _clean_factor_ids(factor_ids) -> list[str]:
+#: 共线因子清单（与 ``Script/check_factor_collinearity.py --json-out`` 配套）。
+#: 优先级：显式 ``excluded`` 参数 > ``FACTOR_COLLINEAR_IDS``（逗号分隔）>
+#: ``FACTOR_COLLINEAR_FILE``（JSON 的 ``collinear`` 数组）。
+COLLINEAR_IDS_ENV = "FACTOR_COLLINEAR_IDS"
+COLLINEAR_FILE_ENV = "FACTOR_COLLINEAR_FILE"
+
+
+def _env_collinear_factor_ids() -> set[str]:
+    import json
+    import os
+
+    ids: set[str] = set()
+    raw = os.environ.get(COLLINEAR_IDS_ENV) or ""
+    for value in raw.split(","):
+        value = value.strip()
+        if value:
+            ids.add(value)
+
+    path = os.environ.get(COLLINEAR_FILE_ENV) or ""
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            return ids
+        values = payload.get("collinear") if isinstance(payload, dict) else payload
+        if isinstance(values, list):
+            ids.update(str(value) for value in values if value)
+    return ids
+
+
+def _clean_factor_ids(factor_ids, excluded=None) -> list[str]:
+    blocked = _env_collinear_factor_ids()
+    if excluded:
+        blocked.update(str(value) for value in excluded if value)
     seen: set[str] = set()
     out: list[str] = []
     for factor_id in factor_ids or []:
         value = str(factor_id or "").strip()
-        if not value or is_north_factor(value) or value in seen:
+        if (
+            not value
+            or is_north_factor(value)
+            or value in blocked
+            or value in seen
+        ):
             continue
         seen.add(value)
         out.append(value)
@@ -95,8 +134,14 @@ def build_factor_context(
     codes: list[str],
     trade_date: str,
     factor_ids: list[str] | None = None,
+    excluded: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """从 ``factor_daily`` 组装因子上下文；无数据返回 ``None``。"""
+    """从 ``factor_daily`` 组装因子上下文；无数据返回 ``None``。
+
+    ``excluded`` 为显式剔除的因子（通常来自
+    ``Script/check_factor_collinearity.py --json-out`` 的 ``collinear`` 数组）；
+    未传时读 ``FACTOR_COLLINEAR_IDS`` / ``FACTOR_COLLINEAR_FILE``。
+    """
     from ..signals import kl_reader
 
     clean_codes = _clean_codes(codes)
@@ -104,10 +149,10 @@ def build_factor_context(
     if not clean_codes or not date:
         return None
 
-    ids = _clean_factor_ids(factor_ids)
+    ids = _clean_factor_ids(factor_ids, excluded)
     if not ids:
         try:
-            ids = _clean_factor_ids(kl_reader.factor_ids(date))
+            ids = _clean_factor_ids(kl_reader.factor_ids(date), excluded)
         except Exception:
             return None
     if not ids:

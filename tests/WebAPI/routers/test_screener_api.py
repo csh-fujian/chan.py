@@ -290,6 +290,7 @@ async def test_get_run_returns_items(client, user_header, monkeypatch):
     body = resp.json()
     assert body["id"] == 3
     assert [item["code"] for item in body["items"]] == ["sh.600000", "sz.000001"]
+    assert body["disclaimer"] == "证据充分度，不构成投资建议"
 
 
 async def test_get_run_reconciles_only_that_run(client, user_header, monkeypatch):

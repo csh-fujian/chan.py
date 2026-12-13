@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import monitor_store, watchlist_store
 from ..auth import require_perm
 from ..config import PG_DSN
+from ..disclaimer import DISCLAIMER
 from ..screening import factors, runner, screener_store
 from ..screening.strategies import STRATEGIES
 from ..tasks import task_manager
@@ -181,7 +182,8 @@ async def screener_get_run(run_id: int, _user: dict = Depends(_READ)):
     await asyncio.to_thread(screener_store.reconcile_run, run_id)
     run = await asyncio.to_thread(_run_or_404, run_id)
     items = await asyncio.to_thread(screener_store.list_items, run_id)
-    return {**run, "items": items}
+    # Phase 5 验收：选股结论必须带统一免责声明（WebAPI/disclaimer.py 唯一来源）。
+    return {**run, "items": items, "disclaimer": DISCLAIMER}
 
 
 @router.post("/runs/{run_id}/promote")

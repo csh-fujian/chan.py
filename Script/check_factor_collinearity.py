@@ -167,6 +167,19 @@ def render_markdown(
     return "\n".join(lines)
 
 
+def collinear_payload(
+    rows: list[dict], trade_date: str, threshold: float
+) -> dict:
+    """机器可读结果（``factor_ctx`` 的 ``FACTOR_COLLINEAR_FILE`` 消费）。"""
+    return {
+        "trade_date": trade_date,
+        "threshold": threshold,
+        "collinear": [
+            row["factor_id"] for row in rows if row.get("collinear")
+        ],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="因子与缠论结构分共线检查（只读）"
@@ -176,6 +189,11 @@ def main(argv: list[str] | None = None) -> int:
         "--threshold", type=float, default=DEFAULT_THRESHOLD
     )
     parser.add_argument("--out", default="", help="markdown 输出路径")
+    parser.add_argument(
+        "--json-out",
+        default="",
+        help="JSON 输出路径（collinear 数组供 FACTOR_COLLINEAR_FILE 消费）",
+    )
     args = parser.parse_args(argv)
 
     from WebAPI.signals import kl_reader
@@ -203,6 +221,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"共线报告已写入 {path}（{len(rows)} 个因子）")
     else:
         print(text)
+
+    if args.json_out:
+        import json
+
+        payload = collinear_payload(rows, trade_date, args.threshold)
+        json_path = Path(args.json_out)
+        if not json_path.parent.exists():
+            json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(
+            f"共线 JSON 已写入 {json_path}"
+            f"（{len(payload['collinear'])} 个共线因子）"
+        )
     return 0
 
 

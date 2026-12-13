@@ -19,6 +19,8 @@ _SCRIPT_PATH = (
 
 
 def _patch_reader(monkeypatch, ids, snapshot):
+    monkeypatch.delenv(factor_ctx.COLLINEAR_IDS_ENV, raising=False)
+    monkeypatch.delenv(factor_ctx.COLLINEAR_FILE_ENV, raising=False)
     monkeypatch.setattr(kl_reader, "factor_ids", lambda date: list(ids))
     monkeypatch.setattr(
         kl_reader,
@@ -156,3 +158,45 @@ def test_collinearity_script_flags_high_corr():
     assert rows["momentum"]["collinear"] is True
     assert rows["momentum"]["r"] == pytest.approx(1.0)
     assert rows["noise"]["collinear"] is False
+
+
+def test_collinear_factors_excluded_by_env(monkeypatch):
+    _patch_reader(
+        monkeypatch,
+        ["f1", "f2"],
+        {"a": {"f1": 1.0, "f2": 2.0}},
+    )
+    monkeypatch.setenv(factor_ctx.COLLINEAR_IDS_ENV, "f2")
+
+    result = factor_ctx.build_factor_context(["a"], "2026-12-11")
+
+    assert result["factor_ids"] == ["f1"]
+    assert "f2" not in result["codes"]["a"]
+
+
+def test_collinear_factors_excluded_by_file(monkeypatch, tmp_path):
+    _patch_reader(
+        monkeypatch,
+        ["f1", "f2"],
+        {"a": {"f1": 1.0, "f2": 2.0}},
+    )
+    path = tmp_path / "collinear.json"
+    path.write_text('{"collinear": ["f2"]}', encoding="utf-8")
+    monkeypatch.setenv(factor_ctx.COLLINEAR_FILE_ENV, str(path))
+
+    result = factor_ctx.build_factor_context(["a"], "2026-12-11")
+
+    assert result["factor_ids"] == ["f1"]
+
+
+def test_collinear_payload_lists_flagged_factors():
+    module = _load_script()
+    rows = [
+        {"factor_id": "a", "collinear": True},
+        {"factor_id": "b", "collinear": False},
+    ]
+
+    payload = module.collinear_payload(rows, "2026-12-11", 0.7)
+
+    assert payload["collinear"] == ["a"]
+    assert payload["threshold"] == 0.7
