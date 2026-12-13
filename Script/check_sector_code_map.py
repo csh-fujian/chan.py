@@ -107,14 +107,33 @@ def load_eastmoney_sectors(
     *,
     fetch: bool = False,
 ) -> dict[str, list[dict]]:
-    """读东财板块缓存；``fetch=True`` 时缓存缺失则现场拉取（不覆盖坏缓存）。"""
+    """读东财板块缓存；``fetch=True`` 时缓存缺失则现场拉取（不覆盖坏缓存）。
+
+    **现场拉取必须检查 ``complete``**：``fetch_sector_list`` 在翻页中途被限流
+    （429 / 连接重置）时会失败开放返回**已取到的部分**，并把 ``complete=False``
+    写进 ``stats``。拿残缺列表当东财侧全集做对照，会把「没取到」误报成
+    「麦蕊有、东财无」——退出码 1 加上一份几百条的「未映射清单」，而真实原因
+    只是数据没取全（实测：概念 576 个只取到第 1 页 100 个 → 报出 972 条未映射）。
+    这里统一按**数据缺失**处理（该类型落入 ``missing``、退出码 2），不产出任何
+    映射结论。
+    """
     paths = {"concept": concept_path, "industry": industry_path}
     result: dict[str, list[dict]] = {}
     for kind, path in paths.items():
         rows = load_sector_list(path, kind)
         if rows is None and fetch:
             log.info("东财 %s 缓存缺失，现场拉取（每页 2s）", kind)
-            rows = fetch_sector_list(kind)
+            stats: dict = {}
+            rows = fetch_sector_list(kind, stats=stats)
+            if rows and not stats.get("complete"):
+                log.warning(
+                    "东财 %s 列表未取全（已取 %d / 服务端声明 %s），"
+                    "按数据缺失处理，不做对照",
+                    kind,
+                    len(rows),
+                    stats.get("total"),
+                )
+                rows = None
         if rows:
             result[kind] = rows
         else:
@@ -133,7 +152,11 @@ def build_report(
     """逐类型对照，汇总成一份报告。
 
     任一侧缺失的类型标 ``available=False`` 并记入 ``missing``——**不能**因为
-    两侧都空就得出「一致」的结论。
+    两侧都空就得出「一致」的结论。同理，一侧缺失时 ``compare_sector_codes``
+    算出的差集只是「没取到」而非「码空间不一致」，所以该类型的
+    ``needs_map`` / ``unmapped`` 一律清空：否则报告会把「无法校验」表述成
+    「需人工建映射表」，并附上一份覆盖全部麦蕊板块的假未映射清单。
+    （``mairui_only`` / ``eastmoney_only`` 原样保留，供排查用。）
     """
     kinds: dict[str, dict] = {}
     missing: list[str] = []
@@ -145,13 +168,10 @@ def build_report(
             missing.append(kind)
         report = compare_sector_codes(mairui_rows, eastmoney_rows)
         report["available"] = available
+        if not available:
+            report["needs_map"] = False
+            report["unmapped"] = []
         kinds[kind] = report
-
-    # 未登记类型的麦蕊数据也不能静默忽略。
-    for kind, mairui_rows in mairui_by_kind.items():
-        if kind not in kinds and mairui_rows:
-            missing.append(kind)
-            log.warning("麦蕊存在未知板块类型 %s，跳过对照", kind)
 
     return {
         "checked_at": datetime.now().isoformat(timespec="seconds"),
@@ -194,9 +214,16 @@ def _print_summary(report: dict) -> None:
                 )
     if report["missing"]:
         print(f"数据缺失类型：{', '.join(report['missing'])}")
-    print(
-        "结论：" + ("需要人工建映射表（未映射清单见上）" if report["needs_map"] else "同码空间一致，无需映射表")
-    )
+    if report["missing"]:
+        print(
+            "结论：数据缺失，无法判定（"
+            + "、".join(report["missing"])
+            + "）；补齐后复跑，不产出映射结论"
+        )
+    elif report["needs_map"]:
+        print("结论：需要人工建映射表（未映射清单见上）")
+    else:
+        print("结论：同码空间一致，无需映射表")
 
 
 def main(argv=None) -> int:

@@ -21,6 +21,13 @@
 
 缠论计算不便宜：脚本串行执行并逐板块记录耗时，便于估算全量批算窗口。
 PG 未配置/不可达时仍会计算并打印结果（失败开放），只是不落库。
+
+退出码（供 cron / 运维感知整批状态）：
+    0  正常：至少一个板块算出了结构（非 dry-run 时至少一个成功落库）
+    1  有板块计算异常，或非 dry-run 时全部落库失败（PG 不可达？）
+    2  没有任何板块可算：库里没有 ``bk.*`` / ``autype='NONE'`` 数据，或所有板块
+       都无可用 K 线。此时**不是**「一切正常无事可做」，而是板块 K 线采集没有
+       产出数据——旧实现返回 0，会让 cron 把「管道没数据」误判成成功。
 """
 
 import argparse
@@ -97,8 +104,12 @@ def main(argv=None) -> int:
     if args.limit is not None:
         codes = codes[: args.limit]
     if not codes:
-        log.warning("没有可计算的板块（DuckDB 中无 bk.* / autype=NONE / %s 数据）", lv.name)
-        return 0
+        log.error(
+            "没有可计算的板块（DuckDB 中无 bk.* / autype=NONE / %s 数据）"
+            "——板块 K 线采集未产出数据，批算无事可做",
+            lv.name,
+        )
+        return 2
 
     log.info("开始批算 %d 个板块，级别=%s，db=%s", len(codes), lv.name, args.db_path)
     computed = 0
@@ -169,6 +180,11 @@ def main(argv=None) -> int:
     if not args.dry_run and computed > 0 and persisted == 0:
         log.error("所有板块都未能落库（PG 不可达？）")
         return 1
+    if computed == 0:
+        log.error(
+            "所有板块都无可用 K 线（%d 个全部跳过），未产出任何结构", len(codes)
+        )
+        return 2
     return 0
 
 

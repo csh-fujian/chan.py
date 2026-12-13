@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 import math
 import os
 import subprocess
@@ -297,6 +298,24 @@ def test_trade_date_defaults_to_last_kline_date(monkeypatch):
     row = svc.compute_sector_structure("BK0995", "K_DAY")
 
     assert row["trade_date"] == "2024-10-28"
+
+
+def test_trade_date_mismatch_is_rejected_as_lookahead(monkeypatch, caplog):
+    """🔴 前视防护：结构按**全量最新历史**算，打上别的日期会让 Phase 4 点查拿到前视数据。
+
+    第二轮 review 7.6 M1 的这个守卫分支此前**没有任何用例覆盖**——所有既有用例
+    传的都是与末根 K 线同日的 ``2024-10-28``，把守卫整个删掉后 21 个用例依然
+    全绿。本用例钉住「早于 / 晚于末根 K 线」两个方向都必须拒绝。
+    """
+    _install_fake_chan(monkeypatch, _default_kl())
+
+    with caplog.at_level(logging.WARNING, logger="sector_chan_service"):
+        earlier = svc.compute_sector_structure("BK0995", "K_DAY", "2024-10-27")
+        later = svc.compute_sector_structure("BK0995", "K_DAY", "2024-10-29")
+
+    assert earlier is None
+    assert later is None
+    assert "前视" in caplog.text
 
 
 # ----------------------------------------------------------------------

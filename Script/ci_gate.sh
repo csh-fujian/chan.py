@@ -24,6 +24,17 @@ for file in WebAPI/llm_client.py WebAPI/llm_usage_store.py WebAPI/llm_store.py W
         RUFF_TARGETS+=("$file")
     fi
 done
+# Phase 7 板块 K 线 / 板块缠论模块：Data/ 整个目录与 WebAPI/ 顶层未列名文件都不在
+# 下方目录清单里，曾导致这些文件完全不被静态检查（计划里「ruff 通过」是空断言，
+# eastmoney_kline.py 的 E741 就此漏网）。这里只补 Phase 7 自己的模块——
+# Data/ 其余文件有 7 处与 Phase 7 无关的既有违规（gen_stock_list 的 F841、
+# sync_stock_master / sync_stock_meta 因 sys.path 引导产生的 E402），整目录纳入
+# 会让门禁变红；清理那些旧债应单独做，不与本轮混在一起。
+for file in Data/eastmoney_sectors.py Data/eastmoney_kline.py Data/compute_sector_structure.py WebAPI/sector_chan_service.py WebAPI/sector_structure_store.py; do
+    if [ -f "$file" ]; then
+        RUFF_TARGETS+=("$file")
+    fi
+done
 for dir in WebAPI/data WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/screening WebAPI/news WebAPI/portfolio WebAPI/review WebAPI/routers Script tests; do
     if [ -d "$dir" ]; then
         RUFF_TARGETS+=("$dir")

@@ -108,10 +108,15 @@ def load_structure_scores() -> dict[str, float]:
     if conn is None:
         return {}
     try:
+        # 排除板块行（bk.*）：板块结构分不进个股共线检查。谓词唯一实现在
+        # ChanAnalyse.DataAPI.sector_code，避免各处置字面量。
+        # （_connect() 已把仓库根加入 sys.path，这里可直接 import。）
+        from ChanAnalyse.DataAPI.sector_code import exclude_sectors_sql
+
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT code, MAX(grade_score) FROM bsp_index "
-                "WHERE grade_score IS NOT NULL AND code NOT LIKE 'bk.%' "
+                f"WHERE grade_score IS NOT NULL AND {exclude_sectors_sql()} "
                 "GROUP BY code"
             )
             rows = cur.fetchall()

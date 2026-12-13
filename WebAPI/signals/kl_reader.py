@@ -240,11 +240,13 @@ def list_daily_codes() -> list[str]:
     if store is None:
         return []
     try:
+        from ChanAnalyse.DataAPI.sector_code import exclude_sectors_sql
+
         with store:
             rows = store.execute(
                 "SELECT DISTINCT code FROM kline "
                 "WHERE kl_type = 'K_DAY' AND autype = 'QFQ' "
-                "AND code NOT LIKE 'bk.%' ORDER BY code"
+                f"AND {exclude_sectors_sql()} ORDER BY code"
             )
     except Exception as e:
         log.warning("读取灌数标的失败（按空处理）: %s", type(e).__name__)

@@ -60,12 +60,14 @@ def list_all_codes() -> list[str]:
     """
     try:
         from ChanAnalyse.DataAPI.KLineStore import KLineStore
+        from ChanAnalyse.DataAPI.sector_code import exclude_sectors_sql
 
         with KLineStore(_duckdb_path(), read_only=True) as store:
-            # 排除板块行（bk.*）：否则板块会被当成个股跑策略。
+            # 排除板块行（bk.*）：否则板块会被当成个股跑策略。谓词唯一实现在
+            # ChanAnalyse.DataAPI.sector_code，避免各处置字面量。
             rows = store.execute(
                 "SELECT DISTINCT code FROM kline "
-                "WHERE kl_type = ? AND code NOT LIKE 'bk.%'",
+                f"WHERE kl_type = ? AND {exclude_sectors_sql()}",
                 [DEFAULT_KL_TYPE_DB],
             )
         codes = [r[0] for r in rows]

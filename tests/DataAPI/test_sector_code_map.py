@@ -116,6 +116,21 @@ def test_build_report_marks_missing_side():
     assert report["kinds"]["concept"]["available"] is True
     assert report["kinds"]["industry"]["available"] is False
     assert report["missing"] == ["industry"]
+    # 一侧缺失 = 无法校验，不是「需人工建映射表」：不得产出任何映射结论，
+    # 也不得把全部麦蕊板块塞进 unmapped（否则会误导人去建一张假映射表）。
+    assert report["kinds"]["industry"]["needs_map"] is False
+    assert report["kinds"]["industry"]["unmapped"] == []
+    assert report["needs_map"] is False
+    assert report["unmapped"] == []
+
+
+def test_build_report_both_sides_missing_is_not_consistent():
+    """两侧都空时既不能报「一致」，也不能报「需映射」，只能是无法校验。"""
+    report = check.build_report({}, {})
+
+    assert report["missing"] == ["concept", "industry"]
+    assert report["needs_map"] is False
+    assert report["unmapped"] == []
 
 
 def test_load_mairui_sectors_groups_types(tmp_path):
@@ -213,3 +228,69 @@ def test_main_exit_two_when_data_missing(tmp_path):
     ])
 
     assert code == 2
+
+
+def test_fetch_truncated_list_is_treated_as_missing(tmp_path, monkeypatch):
+    """``--fetch`` 拿到截断列表（限流）必须按数据缺失处理，不能报「需人工映射」。
+
+    ``fetch_sector_list`` 翻页中途失败会返回已取到的部分并置 ``complete=False``。
+    若不检查 ``complete``，残缺列表会被当成东财侧全集，把「没取到」误报成
+    「麦蕊有、东财无」——退出码 1 + 几百条假未映射清单。
+    """
+    db = tmp_path / "kl.duckdb"
+    _make_db(db)
+    report = tmp_path / "report.json"
+
+    def _truncated(kind, **kwargs):
+        stats = kwargs.get("stats")
+        if stats is not None:
+            stats["complete"] = False
+            stats["total"] = 576
+        return _rows([("BK0995", "华为昇腾")])
+
+    monkeypatch.setattr(check, "fetch_sector_list", _truncated)
+
+    code = check.main([
+        "--db-path", str(db),
+        "--concept-json", str(tmp_path / "nope1.json"),
+        "--industry-json", str(tmp_path / "nope2.json"),
+        "--fetch",
+        "--report", str(report),
+    ])
+
+    assert code == 2
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["missing"] == ["concept", "industry"]
+    assert payload["needs_map"] is False
+    assert payload["unmapped"] == []
+
+
+def test_fetch_complete_list_is_used(tmp_path, monkeypatch):
+    """反向护栏：``complete=True`` 的现场拉取结果正常参与对照（别修过头）。"""
+    db = tmp_path / "kl.duckdb"
+    _make_db(db)
+    report = tmp_path / "report.json"
+
+    def _complete(kind, **kwargs):
+        stats = kwargs.get("stats")
+        if stats is not None:
+            stats["complete"] = True
+            stats["total"] = 1
+        if kind == "concept":
+            return _rows([("BK0995", "华为昇腾")])
+        return _rows([("BK0454", "塑料")])
+
+    monkeypatch.setattr(check, "fetch_sector_list", _complete)
+
+    code = check.main([
+        "--db-path", str(db),
+        "--concept-json", str(tmp_path / "nope1.json"),
+        "--industry-json", str(tmp_path / "nope2.json"),
+        "--fetch",
+        "--report", str(report),
+    ])
+
+    assert code == 0
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["missing"] == []
+    assert payload["needs_map"] is False

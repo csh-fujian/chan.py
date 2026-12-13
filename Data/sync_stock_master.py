@@ -42,6 +42,7 @@ if _ROOT not in sys.path:
 
 from ChanAnalyse.Common.func_util import is_index_code
 from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+from ChanAnalyse.DataAPI.sector_code import exclude_sectors_sql
 from ChanAnalyse.DataAPI.mairui_basics import (
     INSTRUMENT_WRITE_FIELDS,
     fetch_instruments,
@@ -126,10 +127,11 @@ def normalize_index_name(code: str, name: str) -> str:
 def list_duckdb_targets(db_path: str) -> dict[str, dict]:
     """返回 {code: {"kl_types": set, "autypes": set}}，取自 DuckDB kline 表。"""
     with KLineStore(db_path, read_only=True) as store:
-        # 排除板块行（bk.*）：板块不是 stock 主数据。
+        # 排除板块行（bk.*）：板块不是 stock 主数据。谓词唯一实现在
+        # ChanAnalyse.DataAPI.sector_code，避免各处置字面量。
         rows = store.execute(
             "SELECT DISTINCT code, kl_type, autype FROM kline "
-            "WHERE code NOT LIKE 'bk.%' ORDER BY code, kl_type, autype"
+            f"WHERE {exclude_sectors_sql()} ORDER BY code, kl_type, autype"
         )
     targets: dict[str, dict] = {}
     for code, kl_type, autype in rows:

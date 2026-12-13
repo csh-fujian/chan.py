@@ -6,7 +6,10 @@ Phase 7.4 把板块 K 线落在**共享** ``kline`` 表（``bk.BK0995`` / ``auty
 最严重的是 ``catch_up`` 的 ``list_stale_keys`` —— 它会给板块跑个股补算，并把
 板块买卖点写进 ``bsp_index``（Phase 7 计划明令禁止，会污染 Phase 5 胜率统计）。
 
-本文件钉住四处枚举的排除谓词（第二轮 review 7.2–7.4 C1）。
+本文件钉住五处枚举的排除谓词（第二轮 review 7.2–7.4 C1）：
+``catch_up`` 的 ``list_stale_keys``、策略调度的 ``list_all_codes``、
+stock 主数据同步的 ``list_duckdb_targets``、灌数标的的
+``kl_reader.list_daily_codes``，以及 ``/stocks/status`` 的统计查询。
 """
 
 from __future__ import annotations
@@ -21,39 +24,48 @@ SECTOR_CODE = "bk.BK0995"
 STOCK_CODE = "sh.600519"
 
 
+def _bar(code: str, autype: str, source: str, close: float) -> dict:
+    return {
+        "code": code,
+        "klu": "K_DAY",
+        "kl_type": "K_DAY",
+        "autype": autype,
+        "time_key": "2026-12-11 00:00:00",
+        "open": close - 1.0,
+        "high": close + 26.35,
+        "low": close - 26.26,
+        "close": close,
+        "volume": 1000.0,
+        "amount": 1e7,
+        "source": source,
+    }
+
+
 @pytest.fixture
 def mixed_kline_db(tmp_path):
-    """建一个同时含个股与板块 K 线的库。"""
+    """建一个同时含个股与板块 K 线的库（板块按真实口径落 ``autype='NONE'``）。"""
     db_path = str(tmp_path / "mixed.duckdb")
     rows = [
-        {
-            "code": STOCK_CODE,
-            "klu": "K_DAY",
-            "kl_type": "K_DAY",
-            "autype": "QFQ",
-            "time_key": "2026-12-11 00:00:00",
-            "open": 10.0,
-            "high": 10.5,
-            "low": 9.9,
-            "close": 10.2,
-            "volume": 1000.0,
-            "amount": 1e7,
-            "source": "mairui",
-        },
-        {
-            "code": SECTOR_CODE,
-            "klu": "K_DAY",
-            "kl_type": "K_DAY",
-            "autype": "NONE",
-            "time_key": "2026-12-11 00:00:00",
-            "open": 1372.91,
-            "high": 1400.36,
-            "low": 1347.75,
-            "close": 1374.01,
-            "volume": 41358751.0,
-            "amount": 8.9e10,
-            "source": "eastmoney",
-        },
+        _bar(STOCK_CODE, "QFQ", "mairui", 10.2),
+        _bar(SECTOR_CODE, "NONE", "eastmoney", 1374.01),
+    ]
+    with KLineStore(db_path) as store:
+        assert store.upsert(pd.DataFrame(rows)) == 2
+    return db_path
+
+
+@pytest.fixture
+def sector_qfq_db(tmp_path):
+    """板块行**故意**落成 ``K_DAY/QFQ``。
+
+    ``kl_reader.list_daily_codes`` 除了隔离谓词还带 ``autype='QFQ'`` 过滤；若板块
+    行按真实口径落 ``autype='NONE'``，测试会因复权口径巧合而通过，**证明不了
+    隔离谓词本身**。这里让板块行满足除 code 以外的全部条件。
+    """
+    db_path = str(tmp_path / "sector_qfq.duckdb")
+    rows = [
+        _bar(STOCK_CODE, "QFQ", "mairui", 10.2),
+        _bar(SECTOR_CODE, "QFQ", "eastmoney", 1374.01),
     ]
     with KLineStore(db_path) as store:
         assert store.upsert(pd.DataFrame(rows)) == 2
@@ -106,3 +118,29 @@ def test_list_duckdb_targets_excludes_sectors(mixed_kline_db):
     targets = list_duckdb_targets(mixed_kline_db)
     assert STOCK_CODE in targets
     assert SECTOR_CODE not in targets
+
+
+def test_kl_reader_list_daily_codes_excludes_sectors(sector_qfq_db, monkeypatch):
+    """灌数标的枚举不得把板块当个股（板块行连 autype 都故意给 QFQ）。"""
+    from WebAPI import config
+    from WebAPI.signals import kl_reader
+
+    monkeypatch.setattr(config, "DUCKDB_PATH", sector_qfq_db)
+
+    codes = kl_reader.list_daily_codes()
+
+    assert STOCK_CODE in codes
+    assert SECTOR_CODE not in codes, f"板块码混入个股灌数标的：{codes}"
+
+
+def test_stocks_status_excludes_sectors(mixed_kline_db, monkeypatch):
+    """``/stocks/status`` 统计的是个股：板块行不得计入 total_stocks / total_bars。"""
+    from WebAPI import config
+    from WebAPI.routers import stocks
+
+    monkeypatch.setattr(config, "DUCKDB_PATH", mixed_kline_db)
+
+    out = stocks._stocks_status_sync()
+
+    assert out["total_stocks"] == 1, f"板块被计入个股数：{out}"
+    assert out["total_bars"] == 1, f"板块 bar 被计入个股 bar 数：{out}"

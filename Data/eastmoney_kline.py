@@ -556,13 +556,15 @@ def _drop_invalid_ohlc(rows: list[dict], sector_code: str, klt: int) -> list[dic
     kept: list[dict] = []
     dropped = 0
     for row in rows:
-        o, h, l, c = row.get("open"), row.get("high"), row.get("low"), row.get("close")
+        o, h, lo, c = (
+            row.get("open"), row.get("high"), row.get("low"), row.get("close")
+        )
         ok = (
-            None not in (o, h, l, c)
-            and min(o, h, l, c) > 0
+            None not in (o, h, lo, c)
+            and min(o, h, lo, c) > 0
             and h >= max(o, c)
-            and l <= min(o, c)
-            and h >= l
+            and lo <= min(o, c)
+            and h >= lo
         )
         if ok:
             kept.append(row)
