@@ -345,9 +345,10 @@ def test_kinds_registry_covers_all_target_types():
         assert meta["label"]
         event_type = meta["notify_event_type"]
         assert event_type is None or event_type.startswith("prediction.")
-    # 只有个股 kind 可做 T+N 胜率（Review Focus 2）。
+    # 只有个股 kind 可做 T+N 胜率（Review Focus 2）；institution_proxy 只落
+    # 「净买入突增」事件（无异常/样本不足只进任务统计），同为个股级预测。
     assert {
         key for key, meta in PREDICTION_KINDS.items() if meta["evaluable"]
-    } == {"stock_pick", "bsp_boost"}
+    } == {"stock_pick", "bsp_boost", "institution_proxy"}
     assert PREDICTION_KINDS["bsp_boost"]["notify_event_type"] is None
     assert PREDICTION_KINDS["institution_proxy"]["notify_event_type"] is None

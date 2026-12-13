@@ -397,6 +397,9 @@ def test_post_chain_dispatches_new_signal_events_once(monkeypatch):
     dispatched: list = []
 
     def fake_record(kind, fn, params=None):
+        # 快照/判定步骤不真跑（否则会起子进程/读库）；本用例只关心同步分发。
+        if kind.endswith("_snapshot") or kind.endswith("_judge"):
+            return {}
         return fn(0)
 
     monkeypatch.setattr(eod, "has_today_daily_bar", lambda today: True)
@@ -413,6 +416,32 @@ def test_post_chain_dispatches_new_signal_events_once(monkeypatch):
     eod.run_post_chain("2026-12-05")
 
     assert dispatched == [new]
+
+
+def test_snapshot_step_accepts_iso_string_date(monkeypatch):
+    """调度器传字符串日期：快照步骤仍能起子进程（C1 回归）。
+
+    真实链路 ``run_post_chain(date.today().isoformat())`` 传的是 str；早期
+    ``_run_snapshot_script`` 直接调 ``trade_date.isoformat()`` 会 AttributeError，
+    5 个快照步骤全部在起子进程前失败。
+    """
+    calls: list = []
+
+    def fake_record(kind, fn, params=None):
+        if kind == "market_snapshot":
+            return fn("2026-12-05")  # 真实 lambda：走 _run_snapshot_script
+        return {}
+
+    monkeypatch.setattr(eod, "has_today_daily_bar", lambda today: True)
+    monkeypatch.setattr(eod.task_manager, "record", fake_record)
+    monkeypatch.setattr(eod.subprocess, "run", _fake_run_factory(calls))
+
+    eod.run_post_chain("2026-12-05")
+
+    assert len(calls) == 1
+    cmd = calls[0][0][0]
+    assert str(cmd[1]).endswith("snapshot_market.py")
+    assert cmd[cmd.index("--date") + 1] == "2026-12-05"
 
 
 # ---------------------------------------------------------------- 定时灌数

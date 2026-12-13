@@ -262,7 +262,21 @@ def _run_ingest_script(config_path: str) -> dict:
     return result
 
 
-def _run_snapshot_script(script: str, trade_date: date) -> dict:
+def _iso_date(value: date | str) -> str:
+    """把 ``date`` / ``datetime`` / ISO 字符串统一成 ``YYYY-MM-DD``。
+
+    ``run_post_chain(today: str)`` 的入参是调度器给的**字符串**
+    （``date.today().isoformat()``），而测试与部分调用方传 ``date``。早期
+    ``_run_snapshot_script`` 直接调 ``trade_date.isoformat()``，在真实日终链路
+    中会 ``AttributeError``，使 5 个快照步骤全部在起子进程前失败（测试因
+    ``_snapshot`` 被替身短路而未暴露）。此处统一兼容两种入参。
+    """
+    if hasattr(value, "isoformat"):
+        return value.isoformat()[:10]
+    return str(value)[:10]
+
+
+def _run_snapshot_script(script: str, trade_date: date | str) -> dict:
     """以子进程跑 ``Data/snapshot_*.py``（Phase 2 日频底座快照）。
 
     脚本缺失时返回 ``{"skipped": ...}``（部署容错：快照脚本先于日终链路
@@ -275,7 +289,7 @@ def _run_snapshot_script(script: str, trade_date: date) -> dict:
         log.warning("快照脚本缺失，跳过: %s", path)
         return {"skipped": f"{script} 不存在"}
 
-    cmd = [sys.executable, str(path), "--date", trade_date.isoformat()]
+    cmd = [sys.executable, str(path), "--date", _iso_date(trade_date)]
     db_path = _db_path()
     if db_path:
         cmd += ["--db-path", db_path]

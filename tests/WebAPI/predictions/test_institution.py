@@ -63,10 +63,11 @@ def _series(code: str, baseline_net: float, today_net: float) -> list[dict]:
     ]
 
 
-def test_kind_registered_as_stock_proxy_not_evaluable():
+def test_kind_registered_as_stock_proxy_and_evaluable():
+    """只落突增事件，因此可按 T+N 评估（计划 6.2 的验证口径）。"""
     meta = PREDICTION_KINDS[KIND]
     assert meta["target_type"] == "stock"
-    assert meta["evaluable"] is False
+    assert meta["evaluable"] is True
 
 
 def test_net_buy_surge_requires_baseline_and_gap():
@@ -123,7 +124,38 @@ def test_reader_window_ends_at_trade_date(monkeypatch):
     compute_institution_proxy(TODAY)
     (start, end), = calls
     assert end == TODAY
-    assert start < TODAY
+    # 窗口 = (max(5,3)+1) × 3 个自然日 = 18 天；钉死，防止后续缩窗口
+    assert start == "2026-11-23"
+
+
+def test_identical_amounts_from_multiple_types_count_once():
+    """同一笔成交的多个 type 标签（金额相同）不能把净额翻倍。"""
+    seats = _series("sh.600000", 100.0, 250.0) + [
+        _seat("sh.600000", TODAY, 250.0, seat_type=2),
+    ]
+    (row,) = compute_institution_proxy(TODAY, seats=seats)
+    assert row["axes_json"]["net_amount"] == 250.0
+    assert row["axes_json"]["seat_rows"] == 1
+    assert len(row["evidence_json"]["today_rows"]) == 2
+
+
+def test_rows_missing_buy_or_sell_are_skipped_not_zeroed():
+    seats = (
+        _series("sh.600000", 100.0, 250.0)
+        + [_seat("sz.000001", day, 100.0) for day in BASELINE_DATES]
+        + [
+            {
+                "trade_date": TODAY,
+                "code": "sz.000001",
+                "seat_type": 0,
+                "buy_amount": None,
+                "sell_amount": 0.0,
+                "net_amount": -100.0,
+            }
+        ]
+    )
+    rows = compute_institution_proxy(TODAY, seats=seats)
+    assert [row["target_key"] for row in rows] == ["sh.600000"]
 
 
 def test_output_axes_are_objective_only():
@@ -179,11 +211,57 @@ def test_judge_persists_rows_without_backfill_flag(monkeypatch):
     assert len(captured["rows"]) == 1
     assert result == {
         "rows": 1,
+        "surges": 1,
         "verdicts": {VERDICT_SURGE: 1},
         "added": 1,
         "updated": 0,
         "persisted": True,
     }
+
+
+def test_judge_persists_only_surge_rows(monkeypatch):
+    """无异常/样本不足只进任务统计，不写 prediction_event（避免污染 T+N）。"""
+    captured: dict = {}
+
+    def fake_upsert(rows, backfilled=False):
+        captured["rows"] = rows
+        return {"added": [], "updated": 0, "persisted": True}
+
+    monkeypatch.setattr(institution.prediction_store, "upsert_many", fake_upsert)
+    seats = (
+        _series("sh.600000", 100.0, 250.0)
+        + _series("sz.000001", 100.0, 120.0)
+        + [_seat("sh.600519", BASELINE_DATES[0], 100.0)]
+        + [_seat("sh.600519", TODAY, 900.0)]
+    )
+    monkeypatch.setattr(
+        institution,
+        "compute_institution_proxy",
+        lambda trade_date: compute_institution_proxy(trade_date, seats=seats),
+    )
+    result = judge(TODAY)
+    assert [row["target_key"] for row in captured["rows"]] == ["sh.600000"]
+    assert result["rows"] == 3
+    assert result["surges"] == 1
+    assert result["verdicts"] == {
+        VERDICT_SURGE: 1,
+        VERDICT_NORMAL: 1,
+        VERDICT_INSUFFICIENT: 1,
+    }
+
+
+def test_judge_marks_skipped_when_no_surge(monkeypatch):
+    monkeypatch.setattr(
+        institution,
+        "compute_institution_proxy",
+        lambda trade_date: compute_institution_proxy(
+            trade_date, seats=_series("sh.600000", 100.0, 120.0)
+        ),
+    )
+    result = judge(TODAY)
+    assert result["skipped"] == "当日无机构席位净买入突增"
+    assert result["rows"] == 1
+    assert result["verdicts"] == {VERDICT_NORMAL: 1}
 
 
 def test_judge_skips_when_no_rows(monkeypatch):
@@ -203,3 +281,22 @@ def test_thresholds_are_env_overridable(monkeypatch):
     monkeypatch.setenv("INSTITUTION_SURGE_MULTIPLE", "abc")
     assert institution._env_int("INSTITUTION_BASELINE_DAYS", 5) == 5
     assert institution._env_float("INSTITUTION_SURGE_MULTIPLE", 2.0) == 2.0
+
+
+def test_module_constants_really_read_env_at_import(monkeypatch):
+    """阈值不是硬编码：reload 后模块常量随 env 变化（防止只测私有函数）。"""
+    import importlib
+
+    monkeypatch.setenv("INSTITUTION_BASELINE_DAYS", "7")
+    monkeypatch.setenv("INSTITUTION_MIN_BASELINE_DAYS", "4")
+    monkeypatch.setenv("INSTITUTION_SURGE_MULTIPLE", "3.5")
+    try:
+        reloaded = importlib.reload(institution)
+        assert reloaded.BASELINE_DAYS == 7
+        assert reloaded.MIN_BASELINE_DAYS == 4
+        assert reloaded.SURGE_MULTIPLE == 3.5
+    finally:
+        monkeypatch.delenv("INSTITUTION_BASELINE_DAYS", raising=False)
+        monkeypatch.delenv("INSTITUTION_MIN_BASELINE_DAYS", raising=False)
+        monkeypatch.delenv("INSTITUTION_SURGE_MULTIPLE", raising=False)
+        importlib.reload(institution)

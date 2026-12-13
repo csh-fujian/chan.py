@@ -70,12 +70,12 @@ def test_net_amount_is_buy_minus_sell_and_source_is_xwmx():
     assert row["source"] == "mairui_xwmx"
 
 
-def test_multiple_seat_types_per_code_same_day_are_preserved():
-    """同股同日多 type 行都要保留（主键含 seat_type）。"""
+def test_different_amounts_across_types_are_kept():
+    """同股同日不同 type 且金额不同：可能是真实多笔席位成交，都保留。"""
     client = FakeClient(
         lambda path: [
             _row(dm="603778", buy=0.0, sell=128.8, type_=2),
-            _row(dm="603778", buy=0.0, sell=128.8, type_=5),
+            _row(dm="603778", buy=50.0, sell=0.0, type_=5),
         ]
     )
     rows = collect_seats(client, end_date="2026-12-11")
@@ -85,6 +85,20 @@ def test_multiple_seat_types_per_code_same_day_are_preserved():
     ]
 
 
+def test_identical_amounts_across_types_collapse_to_one(caplog):
+    """同一笔成交的多个 type 标签（金额完全相同）只保留一条，不相加。"""
+    client = FakeClient(
+        lambda path: [
+            _row(dm="603778", buy=0.0, sell=128.8, type_=2),
+            _row(dm="603778", buy=0.0, sell=128.8, type_=5),
+        ]
+    )
+    (row,) = collect_seats(client, end_date="2026-12-11")
+    assert row["seat_type"] == 2  # 确定性：保留最小 type
+    assert row["net_amount"] == pytest.approx(-128.8)
+    assert "'duplicate': 1" in caplog.text
+
+
 def test_future_rows_are_dropped_before_end_date(caplog):
     """接口可能返回比 --date 更晚的日期，必须按前视防护丢弃。"""
     client = FakeClient(
@@ -92,7 +106,7 @@ def test_future_rows_are_dropped_before_end_date(caplog):
     )
     rows = collect_seats(client, end_date="2026-12-11")
     assert [row["trade_date"] for row in rows] == ["2026-12-11"]
-    assert "future" in caplog.text
+    assert "'future': 1" in caplog.text
 
 
 def test_missing_one_side_amount_skips_row_instead_of_zero(caplog):
@@ -105,7 +119,7 @@ def test_missing_one_side_amount_skips_row_instead_of_zero(caplog):
     )
     rows = collect_seats(client, end_date="2026-12-11")
     assert [row["code"] for row in rows] == ["sz.000002"]
-    assert "amount" in caplog.text
+    assert "'amount': 1" in caplog.text
 
 
 def test_unparseable_code_date_or_type_is_skipped(caplog):
@@ -118,7 +132,8 @@ def test_unparseable_code_date_or_type_is_skipped(caplog):
     )
     rows = collect_seats(client, end_date="2026-12-11")
     assert rows == []
-    assert "code" in caplog.text and "date" in caplog.text and "type" in caplog.text
+    for key in ("code", "date", "type"):
+        assert f"'{key}': 1" in caplog.text
 
 
 def test_exact_duplicate_rows_are_collapsed_and_counted(caplog):
@@ -131,7 +146,7 @@ def test_exact_duplicate_rows_are_collapsed_and_counted(caplog):
     )
     (row,) = collect_seats(client, end_date="2026-12-11")
     assert row["buy_amount"] == 7212.6
-    assert "duplicate" in caplog.text
+    assert "'duplicate': 1" in caplog.text
 
 
 def test_conflicting_primary_key_keeps_last_and_warns(caplog):
@@ -144,7 +159,20 @@ def test_conflicting_primary_key_keeps_last_and_warns(caplog):
     )
     (row,) = collect_seats(client, end_date="2026-12-11")
     assert row["buy_amount"] == 9.0
-    assert "conflict" in caplog.text
+    assert "'conflict': 1" in caplog.text
+
+
+def test_different_amounts_same_stock_day_keep_both_and_flag_conflict(caplog):
+    """同股同日不同金额保留两条，并把「金额冲突」计入统计。"""
+    client = FakeClient(
+        lambda path: [
+            _row(dm="603778", buy=0.0, sell=128.8, type_=2),
+            _row(dm="603778", buy=0.0, sell=99.0, type_=5),
+        ]
+    )
+    rows = collect_seats(client, end_date="2026-12-11")
+    assert len(rows) == 2
+    assert "'conflict': 1" in caplog.text
 
 
 def test_missing_licence_raises(monkeypatch):
@@ -157,6 +185,13 @@ def test_missing_licence_raises(monkeypatch):
 def test_main_without_licence_returns_2(monkeypatch):
     monkeypatch.delenv("MAIRUI_LICENCE", raising=False)
     assert main(["--dry-run"]) == 2
+
+
+def test_invalid_date_is_rejected_by_argparse():
+    """非 ISO 日期会让前视防护静默失效，必须在入口拒绝（argparse exit 2）。"""
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--date", "2026/12/11", "--dry-run"])
+    assert excinfo.value.code == 2
 
 
 def test_write_rows_upserts_with_seat_type_in_primary_key(tmp_db_path):

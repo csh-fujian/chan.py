@@ -112,11 +112,18 @@ def collect_seats(
 
     - ``dm`` 归一失败 / ``t`` 不可解析 / ``type`` 缺失 → 整行跳过；
     - ``buy`` 或 ``sell`` 任一不可解析 → 整行跳过（缺一侧就无法算净额，
-      不把缺失伪装成 0）；
-    - 同 ``(trade_date, code, seat_type)`` 出现**完全重复行**（金额分毫不差，
-      实测存在，属服务端重复）→ 保留一条，计数 ``duplicate``；若金额不同
-      （实测未出现）→ 保留最后一条并计数 ``conflict`` 告警（主键不含行号，
-      无法同时保留；等真实出现再决定是否扩主键）。
+      不把缺失伪装成 0）。
+
+    重复行处理（实测依据：``_raw/实测记录-龙虎榜.md`` §2.5）：
+
+    - 同一笔成交会以**多个 ``type`` 标签重复出现**（实测 8 组同股同日多行，
+      金额全部完全相同，含跨 type），`type` 是标签而不是互斥席位分类 →
+      按 ``(trade_date, code, buy, sell)`` 折叠成一条，计数 ``duplicate``；
+      **不相加**（相加会把净买入/卖出额直接翻倍）；
+    - 同 ``(trade_date, code, seat_type)`` 且金额不同（实测未出现）→ 主键
+      无法同时保留，保留最后一条、计数 ``conflict`` 告警；
+    - 同股同日若最终仍有**不同金额**的多条（实测未出现，可能是真实的多笔
+      席位成交）→ 全部保留并计数 ``conflict``，由判定层求和。
     """
     licence = _resolve_licence(client, licence)
     payload = client.get(SEAT_DETAIL_PATH.format(licence=licence))
@@ -135,7 +142,7 @@ def collect_seats(
         "duplicate": 0,
         "conflict": 0,
     }
-    rows: dict[tuple[str, str, int], dict] = {}
+    candidates: dict[tuple[str, str, int], dict] = {}
 
     for item in items:
         code = normalize_stock_code(item.get("dm"))
@@ -161,42 +168,78 @@ def collect_seats(
             continue
 
         key = (trade_date, code, seat_type)
-        existing = rows.get(key)
+        existing = candidates.get(key)
         if existing is not None:
             if existing["buy_amount"] == buy and existing["sell_amount"] == sell:
-                # 实测 2026-12-11 有 5 组完全重复行（金额分毫不差）——服务端
-                # 重复，保留一条即可；相加会双计。
                 skipped["duplicate"] += 1
             else:
-                # 同主键金额不同：当前表结构无法同时保留（PK 不含行号）。
-                # 保留最后一条并计数告警，等真实出现再决定是否扩主键。
                 skipped["conflict"] += 1
-            rows[key] = {
-                "trade_date": trade_date,
-                "code": code,
-                "seat_type": seat_type,
-                "buy_amount": buy,
-                "sell_amount": sell,
-                "net_amount": buy - sell,
-                "source": SOURCE,
-                "collected_at": collected_at,
-            }
-            continue
+        candidates[key] = _build_row(
+            trade_date, code, seat_type, buy, sell, collected_at
+        )
 
-        rows[key] = {
-            "trade_date": trade_date,
-            "code": code,
-            "seat_type": seat_type,
-            "buy_amount": buy,
-            "sell_amount": sell,
-            "net_amount": buy - sell,
-            "source": SOURCE,
-            "collected_at": collected_at,
-        }
+    # 跨 type 折叠：金额完全相同的行是同一笔成交的多标签视图。
+    collapsed: dict[tuple[str, str, float, float], dict] = {}
+    for row in sorted(
+        candidates.values(),
+        key=lambda item: (
+            item["trade_date"],
+            item["code"],
+            item["seat_type"],
+        ),
+    ):
+        view = (
+            row["trade_date"],
+            row["code"],
+            row["buy_amount"],
+            row["sell_amount"],
+        )
+        if view in collapsed:
+            skipped["duplicate"] += 1
+            continue
+        collapsed[view] = row
+
+    # 同股同日最终仍有不同金额：保留并在计数里体现（判定层会求和）。
+    per_stock: dict[tuple[str, str], set] = {}
+    for row in collapsed.values():
+        per_stock.setdefault((row["trade_date"], row["code"]), set()).add(
+            (row["buy_amount"], row["sell_amount"])
+        )
+    skipped["conflict"] += sum(
+        1 for views in per_stock.values() if len(views) > 1
+    )
 
     if any(skipped.values()):
         log.warning("机构席位明细有跳过/去重行：%s", skipped)
-    return [rows[key] for key in sorted(rows)]
+    return sorted(
+        collapsed.values(),
+        key=lambda item: (
+            item["trade_date"],
+            item["code"],
+            item["seat_type"],
+        ),
+    )
+
+
+def _build_row(
+    trade_date: str,
+    code: str,
+    seat_type: int,
+    buy: float,
+    sell: float,
+    collected_at: str,
+) -> dict:
+    """构造一行完整列（``net_amount = buy - sell``，单位万元）。"""
+    return {
+        "trade_date": trade_date,
+        "code": code,
+        "seat_type": seat_type,
+        "buy_amount": buy,
+        "sell_amount": sell,
+        "net_amount": buy - sell,
+        "source": SOURCE,
+        "collected_at": collected_at,
+    }
 
 
 def write_rows(db_path: str, rows: list[dict]) -> int:
@@ -230,12 +273,27 @@ def _default_trade_date() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _parse_iso_date(text: str) -> str:
+    """校验 ``--date`` 为 ``YYYY-MM-DD``；非法时 argparse 直接退出 2。
+
+    前视防护靠字符串比较 ``trade_date > end_date``，非 ISO 值（如
+    ``2026/12/11``）会静默失效，必须在入口拦住。
+    """
+    try:
+        return date.fromisoformat(str(text).strip()).isoformat()
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"--date 需要 YYYY-MM-DD，收到：{text!r}"
+        ) from exc
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="采集龙虎榜机构席位明细并写入 DuckDB institution_seat_daily 表"
     )
     parser.add_argument(
         "--date",
+        type=_parse_iso_date,
         help="前视防护上界（YYYY-MM-DD）；缺省取最近交易日。接口固定返回近 6 个交易日",
     )
     parser.add_argument(

@@ -72,7 +72,9 @@ PREDICTION_KINDS: dict[str, PredictionKind] = {
     "institution_proxy": {
         "label": "机构行为代理",
         "target_type": "stock",
-        "evaluable": False,
+        # 只把「净买入突增」写入台账（无异常/样本不足只记任务统计），
+        # target_key 是合法个股代码 → 可按 T+N 评估（计划 6.2 的验证口径）。
+        "evaluable": True,
         "notify_event_type": None,
     },
 }

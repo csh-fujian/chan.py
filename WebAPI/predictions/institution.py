@@ -15,11 +15,18 @@
 判定规则（阈值模块常量 + env 覆盖，不写死绝对金额）：
 
 - 基线 = 该股在 ``[trade_date - 窗口, trade_date)`` 内**有数据**的最近
-  ``INSTITUTION_BASELINE_DAYS`` 个交易日净买入额；
+  ``INSTITUTION_BASELINE_DAYS`` 个交易日净买入额（日期集合取全表最近 N 个
+  有数据日，再与该股取交集——低频上榜股因此可能长期样本不足）；
 - 基线交易日数 < ``INSTITUTION_MIN_BASELINE_DAYS`` → ``样本不足``；
 - 基线均值 > 0 且当日净买入 > 0 且 ``当日 / 基线均值 >= INSTITUTION_SURGE_MULTIPLE``
   → ``机构席位净买入突增``；其余 → ``无异常``；
-- 基线均值 <= 0 时**不判突增**（没有正向基线就不能说「突增」），``multiple=None``。
+- 基线均值 <= 0 时**不判突增**（没有正向基线就不能说「突增」），``multiple=None``；
+- 基线为极小正值时倍数会很大：这是相对该股自身历史的放大，倍数只用于解释，
+  判定同时要求当日净买入 > 0（计划要求不写死绝对金额，故不设绝对门槛）。
+
+只有 ``突增`` 写入 ``prediction_event``（``无异常``/``样本不足`` 只进任务统计），
+因此 ``institution_proxy`` 的 ``evaluable=True`` 不会把无意义事件当成买入预测
+去评估。
 
 红线：模块源码、prompt 与输出里都不出现 ``disclaimer.FORBIDDEN_WORDS`` 中的
 任何词；``tests/WebAPI/predictions/test_institution.py`` 用护栏扫描钉住。
@@ -84,21 +91,33 @@ def _round(value: float | None, digits: int = 2) -> float | None:
 def _aggregate(rows: list[dict]) -> dict[str, dict[str, dict]]:
     """把明细行聚合成 ``by_date[date][code] = {net, buy, sell, seats}``。
 
-    同一 ``seat_type`` 多行直接相加；``type`` 语义未知，不做解释。
+    同一笔成交会以多个 ``type`` 标签重复出现（采集端已按「金额相同」折叠，
+    见 ``_raw/实测记录-龙虎榜.md`` §2.5）。这里再做一层防御性去重：同股同日
+    **金额完全相同**的行只算一次，避免历史数据/外部写入造成双计；金额不同
+    的多行才相加（真实的多笔席位成交）。缺 ``buy``/``sell`` 的行跳过，不把
+    缺失伪装成 0。
     """
     by_date: dict[str, dict[str, dict]] = {}
+    seen: dict[str, dict[str, set]] = {}
     for row in rows:
         trade_date = str(row.get("trade_date") or "")[:10]
         code = str(row.get("code") or "")
         net = row.get("net_amount")
-        if not trade_date or not code or net is None:
+        buy = row.get("buy_amount")
+        sell = row.get("sell_amount")
+        if not trade_date or not code or net is None or buy is None or sell is None:
             continue
+        view = (float(buy), float(sell))
+        stock_seen = seen.setdefault(trade_date, {}).setdefault(code, set())
+        if view in stock_seen:
+            continue
+        stock_seen.add(view)
         bucket = by_date.setdefault(trade_date, {}).setdefault(
             code, {"net": 0.0, "buy": 0.0, "sell": 0.0, "seats": 0}
         )
         bucket["net"] += float(net)
-        bucket["buy"] += float(row.get("buy_amount") or 0.0)
-        bucket["sell"] += float(row.get("sell_amount") or 0.0)
+        bucket["buy"] += float(buy)
+        bucket["sell"] += float(sell)
         bucket["seats"] += 1
     return by_date
 
@@ -217,11 +236,12 @@ def compute_institution_proxy(
 
 
 def judge(trade_date: str) -> dict:
-    """日终步骤：算当日判定并写入 ``prediction_event``（失败开放）。
+    """日终步骤：算当日判定并**只把「突增」写入** ``prediction_event``。
 
     返回紧凑统计供 ``task_run`` 记录；``persisted=False`` 表示 PG 不可用，
     不抛异常（与其它预测步骤同口径）。注意用 :func:`upsert_many` 而非
     ``upsert_kind``：后者会把首批标为 ``backfilled``，而本判定不是历史回填。
+    当日无突增时返回带 ``skipped`` 的统计（任务记为 skipped，不是失败）。
     """
     trade_date = str(trade_date)[:10]
     rows = compute_institution_proxy(trade_date)
@@ -231,9 +251,21 @@ def judge(trade_date: str) -> dict:
     verdicts: dict[str, int] = {}
     for row in rows:
         verdicts[row["verdict"]] = verdicts.get(row["verdict"], 0) + 1
-    stored = prediction_store.upsert_many(rows)
+
+    # 只落「突增」：无异常/样本不足写进台账会产生大量无意义事件，且
+    # ``evaluable=True`` 后会被 T+N 评估当成买入预测（口径污染）。
+    surges = [row for row in rows if row["verdict"] == VERDICT_SURGE]
+    if not surges:
+        return {
+            "rows": len(rows),
+            "verdicts": verdicts,
+            "skipped": "当日无机构席位净买入突增",
+        }
+
+    stored = prediction_store.upsert_many(surges)
     return {
         "rows": len(rows),
+        "surges": len(surges),
         "verdicts": verdicts,
         "added": len(stored.get("added") or []),
         "updated": stored.get("updated") or 0,
