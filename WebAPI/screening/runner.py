@@ -382,26 +382,36 @@ def _prefetch_sentiment(as_of: str) -> dict | None:
 
 
 def _prefetch_sectors(codes: list[str], as_of: str) -> dict[str, dict] | None:
-    """个股所属板块轴：行业归属 + ``sector_daily`` 强度 + 主线台账。
+    """个股所属板块轴：sector_map 归属 + ``sector_daily`` 强度 + 主线台账。
 
+    - 归属优先读 Phase 2 ``stock_industry`` 的 sector_map 行（``sector_type``
+      非空，含 ``sector_code``）；没有时回退 akshare 旧行业名匹配；
     - ``rank_pct`` 由 ``sector_daily`` 当日净流入（缺失回退涨幅）降序排名得到，
       口径是「当日全部板块内」而不是全市场；
     - ``is_mainline`` 读 Phase 4.1 的 ``sector_mainline`` 台账；未产出时 None；
     - ``trend_aligned`` 需要 Phase 7 板块缠论与个股方向对齐，当前保持 None
       （Phase 4/7 接线点，不猜）。
     """
-    from ..bsp_store import get_industries_for_codes
     from ..signals import kl_reader
 
-    industries = get_industries_for_codes(codes, limit=3)
-    if not industries:
-        return None
+    memberships = stock_store.list_sector_memberships(codes, limit=3)
+    industries: dict[str, list[str]] = {}
+    if not memberships:
+        from ..bsp_store import get_industries_for_codes
+
+        industries = get_industries_for_codes(codes, limit=3)
+        if not industries:
+            return None
     rows = kl_reader.sector_daily(as_of)
     if not rows:
         return None
 
+    by_code: dict[str, dict] = {}
     by_name: dict[str, dict] = {}
     for row in rows:
+        sector_code = str(row.get("sector_code") or "")
+        if sector_code:
+            by_code.setdefault(sector_code, row)
         name = str(row.get("sector_name") or "")
         if name:
             by_name.setdefault(name, row)
@@ -421,9 +431,9 @@ def _prefetch_sectors(codes: list[str], as_of: str) -> dict[str, dict] | None:
     rank_of: dict[str, float] = {}
     denominator = len(ranked) - 1
     for index, row in enumerate(ranked):
-        code = str(row.get("sector_code") or "")
-        if code:
-            rank_of[code] = (index / denominator) if denominator > 0 else 0.0
+        sector_code = str(row.get("sector_code") or "")
+        if sector_code:
+            rank_of[sector_code] = (index / denominator) if denominator > 0 else 0.0
 
     mainline: dict[str, bool] = {}
     try:
@@ -440,14 +450,27 @@ def _prefetch_sectors(codes: list[str], as_of: str) -> dict[str, dict] | None:
         log.warning("读取主线台账失败（板块轴按缺失处理）: %s", e)
 
     out: dict[str, dict] = {}
-    for code, names in industries.items():
-        name = str(names[0]) if names else ""
-        row = by_name.get(name)
+    for code in codes:
+        code_val = str(code)
+        row: dict | None = None
+        for candidate in memberships.get(code_val) or []:
+            row = by_code.get(str(candidate.get("sector_code") or ""))
+            if row is not None:
+                break
+        if row is None:
+            for name in industries.get(code_val) or []:
+                row = by_name.get(str(name))
+                if row is not None:
+                    break
         if row is None:
             continue
         sector_code = str(row.get("sector_code") or "")
-        out[str(code)] = {
-            "is_mainline": mainline.get(sector_code),
+        sector_name = str(row.get("sector_name") or "")
+        is_mainline = mainline.get(sector_code)
+        if is_mainline is None and sector_name:
+            is_mainline = mainline.get(sector_name)
+        out[code_val] = {
+            "is_mainline": is_mainline,
             "trend_aligned": None,
             "rank_pct": rank_of.get(sector_code),
         }

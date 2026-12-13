@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 
 from WebAPI import pattern_store, stock_store
+from WebAPI.predictions import prediction_store
 from WebAPI.screening import factors, runner, screener_store
 from WebAPI.screening.strategies import StrategySpec
-from WebAPI.signals import signal_store
+from WebAPI.signals import kl_reader, signal_store
 
 
 def _bars(base: float = 10.0, step: float = 1.0, count: int = 12) -> list[dict]:
@@ -635,3 +636,73 @@ def test_multi_axis_run_persists_stock_picks(monkeypatch):
     assert captured["as_of"] == "2026-12-05"
     assert captured["items"][0]["code"] == "sh.600000"
     assert captured["items"][0]["stop"] == 9.0
+
+
+# ---------------------------------------------------------------- Phase 5 Task 5.1（板块轴）
+
+
+def test_prefetch_sectors_uses_sector_map_and_mainline(monkeypatch):
+    monkeypatch.setattr(
+        stock_store,
+        "list_sector_memberships",
+        lambda codes, limit=3: {
+            "sh.600000": [
+                {"sector_type": "gn", "sector_code": "BK1", "sector_name": "甲"}
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        kl_reader,
+        "sector_daily",
+        lambda as_of: [
+            {"sector_code": "BK1", "sector_name": "甲", "net_inflow": 10.0},
+            {"sector_code": "BK2", "sector_name": "乙", "net_inflow": 5.0},
+        ],
+    )
+    monkeypatch.setattr(
+        prediction_store,
+        "list_events",
+        lambda **kwargs: {
+            "items": [{"target_key": "BK1", "verdict": "主线"}]
+        },
+    )
+
+    result = runner._prefetch_sectors(["sh.600000"], "2026-12-11")
+
+    assert result == {
+        "sh.600000": {
+            "is_mainline": True,
+            "trend_aligned": None,
+            "rank_pct": 0.0,
+        }
+    }
+
+
+def test_prefetch_sectors_falls_back_to_industry_name(monkeypatch):
+    monkeypatch.setattr(
+        stock_store, "list_sector_memberships", lambda codes, limit=3: {}
+    )
+    monkeypatch.setattr(
+        runner,
+        "_load_industries",
+        lambda codes: {},
+    )
+    monkeypatch.setattr(
+        "WebAPI.bsp_store.get_industries_for_codes",
+        lambda codes, limit=3: {"sh.600000": ["甲"]},
+    )
+    monkeypatch.setattr(
+        kl_reader,
+        "sector_daily",
+        lambda as_of: [
+            {"sector_code": "BK1", "sector_name": "甲", "net_inflow": 10.0}
+        ],
+    )
+    monkeypatch.setattr(
+        prediction_store, "list_events", lambda **kwargs: {"items": []}
+    )
+
+    result = runner._prefetch_sectors(["sh.600000"], "2026-12-11")
+
+    assert result["sh.600000"]["is_mainline"] is None
+    assert result["sh.600000"]["rank_pct"] == 0.0

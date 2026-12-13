@@ -891,6 +891,54 @@ def get_top_industries(code: str, limit: int = 3) -> list[dict]:
     return [{"name": r[0], "rank": r[1], "is_primary": r[2]} for r in rows]
 
 
+def list_sector_memberships(
+    codes: list[str], limit: int = 3
+) -> dict[str, list[dict]]:
+    """批量读 Phase 2 ``sector_map`` 归属（``sector_type IS NOT NULL``）。
+
+    返回 ``{code: [{"sector_type","sector_code","sector_name"}, ...]}``，
+    每只股票最多 ``limit`` 条。**只读 sector_map 行**：akshare 旧行业
+    （``sector_type IS NULL``）由既有 getter 负责，两者不混用（第二轮 review
+    C2 的过滤口径）。PG 不可用返回 ``{}``（失败开放）。
+    """
+    unique = [str(code) for code in (codes or []) if code]
+    if not unique:
+        return {}
+    conn = _get_pg_conn()
+    if conn is None:
+        return {}
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT code, sector_type, sector_code, industry_name
+                  FROM stock_industry
+                 WHERE code = ANY(%s)
+                   AND sector_type IS NOT NULL
+                   AND sector_code IS NOT NULL
+                 ORDER BY code, sector_type, rank, industry_name
+                """,
+                (unique,),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    out: dict[str, list[dict]] = {}
+    for code, sector_type, sector_code, sector_name in rows:
+        bucket = out.setdefault(str(code), [])
+        if len(bucket) >= limit:
+            continue
+        bucket.append(
+            {
+                "sector_type": sector_type,
+                "sector_code": sector_code,
+                "sector_name": sector_name,
+            }
+        )
+    return out
+
+
 def list_stock_codes(codes: Optional[list[str]] = None) -> list[str]:
     """读取 ``stock`` 表已存在的代码（可按 codes 过滤）；PG 不可用返回 ``[]``。
 
