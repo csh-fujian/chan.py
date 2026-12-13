@@ -308,17 +308,18 @@ def _compute(
             bucket["limit_up"] if bucket is not None else None
         )
         abs_pct = _percentile(abs_values, abs(net))
-        keep = (
-            abs_pct is not None and abs_pct >= FILTER_MIN_ABS_PCT
-        ) or (
-            cluster_n is not None and cluster_n >= FILTER_MIN_CLUSTER
-        )
-        if not keep:
+        by_abs = abs_pct is not None and abs_pct >= FILTER_MIN_ABS_PCT
+        by_cluster = cluster_n is not None and cluster_n >= FILTER_MIN_CLUSTER
+        if not (by_abs or by_cluster):
             stats["filtered"] += 1
             stats["filtered_sectors"].append(
                 (sector_type, code, "净流入绝对值分位过低且无涨停")
             )
             continue
+        keep_by = (
+            "abs_pct+cluster" if by_abs and by_cluster
+            else ("abs_pct" if by_abs else "cluster")
+        )
 
         seals = bucket["seals"] if bucket else []
         broken = bucket["broken"] if bucket else None
@@ -339,6 +340,8 @@ def _compute(
                 "ac10": _num(row.get("ac10")),
                 "cluster_n": cluster_n,
                 "cluster_ratio": cluster_ratio,
+                "abs_pct": abs_pct,
+                "keep_by": keep_by,
                 "seal_mean": (sum(seals) / len(seals)) if seals else None,
                 "broken": broken,
                 "broken_rate": (
@@ -476,6 +479,14 @@ def _compute(
             "sentiment_missing": axes["sentiment"] is None,
             "same_direction": inflow and gain_up,
             "hits": hits,
+            # 预筛规则与本行的通过依据（被筛掉的板块不写台账，规则与数量在日志/
+            # 任务返回里；这里让每条落库行都能自证「凭什么留下来」）。
+            "prefilter": {
+                "min_abs_pct": FILTER_MIN_ABS_PCT,
+                "min_cluster": FILTER_MIN_CLUSTER,
+                "abs_pct": item["abs_pct"],
+                "kept_by": item["keep_by"],
+            },
             "raw": {
                 "net_inflow": item["net"],
                 "change_pct": item["change"],
@@ -634,6 +645,7 @@ def judge_and_persist(trade_date: str) -> dict:
     return {
         "persisted": len(rows) if result.get("persisted") else 0,
         "skipped": stats["filtered"],
+        "filtered": stats["filtered_sectors"],
         "added": len(result.get("added") or []),
         "updated": int(result.get("updated") or 0),
         "backfilled": bool(result.get("backfilled")),

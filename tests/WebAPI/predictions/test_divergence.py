@@ -106,6 +106,27 @@ def test_two_consistent_days_is_not_to_consensus():
     assert out[0]["verdict"] != dv.VERDICT_TO_CONSENSUS
 
 
+def test_consistent_with_improving_seal_is_not_to_consensus():
+    """两日都一致、封成比还回升 + 资金流入 → 仍是「一致」，不得判「分歧转一致」。
+
+    「分歧转一致」必须以**昨日分歧**为前提；只看「今日封成比回升 + 资金转正」会把
+    普通的一致日误判成转一致（Review Focus 3）。
+    """
+    yday = _consistent_day(YDAY)
+    today = [
+        _pool(TODAY, "sh.600000", seal=65.0),
+        _pool(TODAY, "sh.600001", seal=65.0),
+    ]
+
+    out = _compute(today, yday)
+
+    signals = out[0]["axes_json"]["signals"]
+    assert signals["seal_ratio_rebound"] is True
+    assert signals["capital_inflow"] is True
+    assert out[0]["verdict"] == dv.VERDICT_CONSISTENT
+    assert out[0]["verdict"] != dv.VERDICT_TO_CONSENSUS
+
+
 def test_divergence_to_ebb_hands_off():
     yday = [
         _pool(YDAY, "sh.600000", seal=30.0),

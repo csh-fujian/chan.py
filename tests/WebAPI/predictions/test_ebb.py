@@ -193,13 +193,37 @@ def test_missing_structure_caps_confidence():
 
 
 def test_insufficient_history_yields_no_ebb():
+    """四信号全部无法评估（只有 1 天序列）→ 不写状态行。
+
+    不能在零证据下输出「上涨中继」——那等于把「无法判断」当成「健康」。
+    """
     rows = {DATE: [_row(DATE, "BK1", net=10, change=1)]}
 
     out = _compute(rows)
 
-    assert out[0]["verdict"] != ebb.VERDICT_EBB
-    assert all(value is None for value in out[0]["axes_json"]["signals"].values())
-    assert out[0]["axes_json"]["sample_days"] == 1
+    assert out == []
+
+
+def test_zero_available_signals_writes_nothing_even_when_healthy():
+    """当日资金/涨幅同向也不能替代信号：没有可评估信号就不写行。"""
+    rows = {DATE: [_row(DATE, "BK1", net=10, change=5)]}
+
+    out = _compute(rows, structure_rows={}, pool_by_day={})
+
+    assert out == []
+
+
+def test_no_hits_score_is_none():
+    """未命中任何信号时 score/qual 必须为 None（score 只表示退潮信号强度）。"""
+    rows = _rows_by_day([1, 2, 3], [5, 6, 7])
+    structure = {"BK1": {"has_bsp": False, "price": 10.0, "last_zs_low": 9.0}}
+
+    out = _compute(rows, structure_rows=structure)
+
+    assert out[0]["verdict"] == ebb.VERDICT_RELAY
+    assert out[0]["axes_json"]["hits"] == []
+    assert out[0]["score"] is None
+    assert out[0]["qual"] is None
 
 
 # ---------------------------------------------------------------- 证据/强度
@@ -209,6 +233,66 @@ def test_evidence_links_upstream_mainline():
     upstream = out[0]["evidence_json"]["upstream_mainline"]
     assert upstream["id"] == 42
     assert upstream["dedup_key"] == "sector_mainline:sector:BK1:2026-12-11"
+    assert out[0]["evidence_json"]["upstream_divergence"] is None
+
+
+def test_handoff_sector_is_judged_with_divergence_upstream():
+    """4.3 的「分歧转退潮」转交本模块：非主线板块也要判退潮，证据链指回分歧事件。"""
+    event = {
+        "id": 77,
+        "target_key": "BK1",
+        "verdict": "分歧转退潮",
+        "dedup_key": "sector_divergence:sector:BK1:2026-12-11",
+        "status": "active",
+        "_source": ebb.SOURCE_HANDOFF,
+    }
+
+    out = _compute(_rows_by_day([1, 2, 3], [5, 6, 7]), events=[event])
+
+    assert [row["target_key"] for row in out] == ["BK1"]
+    evidence = out[0]["evidence_json"]
+    assert evidence["upstream_mainline"] is None
+    assert evidence["upstream_divergence"]["id"] == 77
+    assert (
+        evidence["upstream_divergence"]["dedup_key"]
+        == "sector_divergence:sector:BK1:2026-12-11"
+    )
+    assert out[0]["axes_json"]["upstream_source"] == ebb.SOURCE_HANDOFF
+
+
+def test_load_inputs_merges_handoff_and_prefers_mainline(monkeypatch):
+    """上游 = 当日主线 ∪ 当日分歧转退潮；同一板块以主线为准（去重键相同）。"""
+    pages = {
+        "sector_mainline": [
+            {"id": 1, "target_key": "BK1", "verdict": "主线", "status": "active"},
+        ],
+        "sector_divergence": [
+            {"id": 2, "target_key": "BK1", "verdict": "分歧转退潮", "status": "active"},
+            {"id": 3, "target_key": "BK2", "verdict": "分歧转退潮", "status": "active"},
+            {"id": 4, "target_key": "BK3", "verdict": "分歧转退潮", "status": "invalidated"},
+        ],
+    }
+
+    def fake_list(kind="", **kwargs):
+        return {"items": pages.get(kind, [])}
+
+    monkeypatch.setattr(ebb.prediction_store, "list_events", fake_list)
+    monkeypatch.setattr(
+        ebb.kl_reader,
+        "sector_daily_range",
+        lambda start, end: [
+            _row(DATE, "BK1"), _row(DATE, "BK2"), _row(DATE, "BK3"),
+        ],
+    )
+    monkeypatch.setattr(ebb.kl_reader, "limit_pool_daily_series", lambda s, e: [])
+    monkeypatch.setattr(ebb, "load_structure_rows", lambda day, codes: {})
+
+    loaded = ebb._load_inputs(DATE)
+
+    events = {item["target_key"]: item for item in loaded["mainline_events"]}
+    assert set(events) == {"BK1", "BK2"}  # BK3 已 invalidated，不参与
+    assert events["BK1"]["_source"] == ebb.SOURCE_MAINLINE  # 冲突时主线优先
+    assert events["BK2"]["_source"] == ebb.SOURCE_HANDOFF
 
 
 def test_multiple_signals_increase_score():

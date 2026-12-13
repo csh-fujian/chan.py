@@ -14,15 +14,20 @@
 
 🔴 约束：
 
-- ``evidence_json`` **必须带上游主线的 ``prediction_event`` id 与 dedup_key**，
-  便于回溯「当时为什么认为它是主线」。
+- ``evidence_json`` **必须带上游判定的 ``prediction_event`` id 与 dedup_key**，
+  便于回溯「当时为什么认为它是主线」（``upstream_mainline``）或「为什么转交退潮」
+  （``upstream_divergence``，来自 4.3 的 ``分歧转退潮`` handoff）。
 - 结构轴缺席时只凭资金+涨幅判退潮的置信度必须显式降低：``score`` 封顶
   ``EBB_STRUCTURE_MISSING_CAP``（默认 70），并在 ``axes_json`` 写
   ``structure_missing=true`` / ``score_capped=true``。
-- 序列不足（如 ``sector_daily`` 只积累 1 天）→ 相关信号 ``None``，**不判退潮**，
-  并在 ``axes_json`` 写明 ``sample_days``。
+- 序列不足（如 ``sector_daily`` 只积累 1 天）→ 相关信号 ``None``，**不判退潮**；
+  **四信号全部 ``None`` 时不写状态行**——没有一条判据可评估时输出「上涨中继」，
+  等于把「无法判断」当成「健康」。
+- ``score`` **只表示退潮信号强度**（``hits / available``），未命中任何信号时为
+  ``None``（``qual`` 随之 ``None``）：不能用同一个字段既表示「退潮有多强」又表示
+  「有多健康」，否则通知文案会把「上涨中继」读成比「退潮预警」证据更强。
 
-读取失败（当日无主线或有主线但无板块序列）不写任何状态行。
+读取失败（当日无主线/无 handoff 或无板块序列）不写任何状态行。
 """
 
 from __future__ import annotations
@@ -47,6 +52,13 @@ SCOPE = "sector"
 
 VERDICT_EBB, VERDICT_RELAY, VERDICT_NONE = _KIND_VERDICTS[KIND]
 VERDICTS = _KIND_VERDICTS[KIND]
+
+#: 4.3 的「分歧转退潮」verdict——本模块按它消费 handoff（不从字面量硬编码）。
+DIVERGENCE_TO_EBB = _KIND_VERDICTS["sector_divergence"][3]
+
+#: 上游来源标记（``_compute`` 用它决定 ``evidence_json`` 写哪个 upstream 字段）。
+SOURCE_MAINLINE = "mainline"
+SOURCE_HANDOFF = "divergence_handoff"
 
 #: 回溯窗口（自然日，读 sector_daily 序列；交易日由数据自身决定）。
 EBB_WINDOW_DAYS = int(os.environ.get("EBB_WINDOW_DAYS", "20"))
@@ -256,6 +268,16 @@ def _compute(
         hits = [name for name in available if signals[name]]
         structure_missing = signals["structure_break"] is None
 
+        # 四信号全部无法评估（典型：sector_daily 只积累 1 天）→ 不写状态行。
+        # 否则会在零证据下输出「上涨中继」，把「无法判断」当成「健康」。
+        if not available:
+            log.info(
+                "退潮判定：%s 四信号均无法评估（sample_days=%d），不写状态行",
+                code,
+                len(series),
+            )
+            continue
+
         today_net = _num(series[-1].get("net_inflow"))
         today_change = _num(series[-1].get("change_pct"))
         healthy = (
@@ -270,15 +292,19 @@ def _compute(
         else:
             verdict = VERDICT_NONE
 
-        if available:
-            if hits:
-                score = int(round(len(hits) / len(available) * 100))
-                if structure_missing:
-                    score = min(score, EBB_STRUCTURE_MISSING_CAP)
-            else:
-                score = int(round((len(available) - len(hits)) / len(available) * 100))
-        else:
-            score = None
+        # score 只表示「退潮信号强度」；未命中时没有强度可报 → None。
+        score = None
+        if hits:
+            score = int(round(len(hits) / len(available) * 100))
+            if structure_missing:
+                score = min(score, EBB_STRUCTURE_MISSING_CAP)
+
+        source = str(event.get("_source") or SOURCE_MAINLINE)
+        upstream = {
+            "id": event.get("id"),
+            "dedup_key": event.get("dedup_key"),
+            "verdict": event.get("verdict"),
+        }
 
         axes_json = {
             "scope": SCOPE,
@@ -289,6 +315,7 @@ def _compute(
             "score_capped": bool(hits) and structure_missing,
             "sample_days": len(series),
             "same_direction_today": healthy,
+            "upstream_source": source,
             "verdict_basis": (
                 "命中信号" if hits else ("资金涨幅仍同向" if healthy else "无命中且不同向")
             ),
@@ -296,11 +323,8 @@ def _compute(
         evidence_json = {
             "scope": SCOPE,
             "trade_date": day,
-            "upstream_mainline": {
-                "id": event.get("id"),
-                "dedup_key": event.get("dedup_key"),
-                "verdict": event.get("verdict"),
-            },
+            "upstream_mainline": upstream if source == SOURCE_MAINLINE else None,
+            "upstream_divergence": upstream if source == SOURCE_HANDOFF else None,
             "sector_row": series[-1],
             "series": series[-min(len(series), EBB_WINDOW_DAYS):],
             "pool_today": {
@@ -369,6 +393,26 @@ def compute_ebb(
 
 
 # ---------------------------------------------------------------- 取数与落账
+def _handoff_events(day: str) -> list[dict]:
+    """当日 4.3 的「分歧转退潮」事件（转交本模块判定）；读取失败按无处理。"""
+    try:
+        diverged = prediction_store.list_events(
+            kind="sector_divergence",
+            verdict=DIVERGENCE_TO_EBB,
+            date_from=day,
+            date_to=day,
+            page_size=500,
+        )
+    except Exception as exc:  # noqa: BLE001 - handoff 读不到不影响主线退潮
+        log.warning("退潮判定：读取分歧 handoff 失败（按无处理）：%s", type(exc).__name__)
+        return []
+    return [
+        {**item, "_source": SOURCE_HANDOFF}
+        for item in diverged.get("items") or []
+        if item.get("status", "active") == "active" and item.get("target_key")
+    ]
+
+
 def _load_inputs(trade_date: str) -> dict | None:
     day = str(trade_date or "")[:10]
     if not day:
@@ -384,14 +428,26 @@ def _load_inputs(trade_date: str) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - 台账读取失败按无主线处理
         log.warning("退潮判定：读取主线台账失败（按无主线处理）：%s", type(exc).__name__)
         return None
-    events = [
-        item
-        for item in mainlined.get("items") or []
-        if item.get("status", "active") == "active"
-    ]
+    # 上游 = 当日主线 ∪ 当日「分歧转退潮」handoff；同一板块以主线为准（去重键相同）。
+    by_code: dict[str, dict] = {}
+    for item in mainlined.get("items") or []:
+        if item.get("status", "active") != "active":
+            continue
+        code = str(item.get("target_key") or "")
+        if code:
+            by_code[code] = {**item, "_source": SOURCE_MAINLINE}
+    handoff_only = 0
+    for item in _handoff_events(day):
+        code = str(item.get("target_key") or "")
+        if code and code not in by_code:
+            by_code[code] = item
+            handoff_only += 1
+    events = list(by_code.values())
     if not events:
-        log.info("退潮判定：当日无主线板块，跳过（不写状态行）: %s", day)
+        log.info("退潮判定：当日无主线板块与分歧 handoff，跳过（不写状态行）: %s", day)
         return None
+    if handoff_only:
+        log.info("退潮判定：另有 %d 个板块由「分歧转退潮」转交", handoff_only)
 
     try:
         start = (date.fromisoformat(day) - timedelta(days=EBB_WINDOW_DAYS)).isoformat()

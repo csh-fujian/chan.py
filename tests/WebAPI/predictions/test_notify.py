@@ -128,6 +128,87 @@ def test_ebb_takes_priority_over_mainline(monkeypatch):
     assert [msg.event_type for msg in sent] == ["prediction.sector_ebb"]
 
 
+def test_ebb_relay_does_not_suppress_mainline(monkeypatch):
+    """只有「退潮预警」才是退潮信号；上涨中继不得压掉同板块的主线推送。"""
+    events = [
+        _event("sector_mainline", code="BK0995", event_id=1),
+        _event("sector_ebb", code="BK0995", event_id=2, verdict="上涨中继"),
+    ]
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day: events)
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+
+    def fake_notify(msg):
+        sent.append(msg)
+        return [{"status": "ok"}]
+
+    monkeypatch.setattr(pn.notifier, "notify", fake_notify)
+
+    result = pn.notify_predictions(DATE)
+
+    assert result == {"sent": 1, "skipped": 1}
+    assert [msg.event_type for msg in sent] == ["prediction.sector_mainline"]
+
+
+def test_non_actionable_verdicts_are_not_pushed(monkeypatch):
+    """只写台账不群发：避免 4.1 预筛保留的八成板块把日终刷成数百条通知。"""
+    events = [
+        _event("sector_mainline", code="BK1", event_id=1, verdict="潜伏"),
+        _event("sector_mainline", code="BK2", event_id=2, verdict="拉高出货"),
+        _event("sector_mainline", code="BK3", event_id=3, verdict="非主线"),
+        _event("sector_ebb", code="BK4", event_id=4, verdict="上涨中继"),
+        _event("sector_ebb", code="BK5", event_id=5, verdict="无退潮信号"),
+        _event("sector_divergence", code="BK6", event_id=6, verdict="一致"),
+    ]
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day: events)
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+
+    def fake_notify(msg):
+        sent.append(msg)
+        return [{"status": "ok"}]
+
+    monkeypatch.setattr(pn.notifier, "notify", fake_notify)
+
+    assert pn.notify_predictions(DATE) == {"sent": 0, "skipped": 6}
+    assert sent == []
+
+
+def test_actionable_divergence_verdicts_are_pushed(monkeypatch):
+    events = [
+        _event("sector_divergence", code="BK1", event_id=1, verdict="进入分歧"),
+        _event("sector_divergence", code="BK2", event_id=2, verdict="分歧转一致"),
+        _event("sector_divergence", code="BK3", event_id=3, verdict="分歧转退潮"),
+    ]
+    sent: list = []
+    monkeypatch.setattr(pn, "_events", lambda day: events)
+    monkeypatch.setattr(
+        pn.route_store, "has_ok_delivery", lambda key, today_only=True: False
+    )
+
+    def fake_notify(msg):
+        sent.append(msg)
+        return [{"status": "ok"}]
+
+    monkeypatch.setattr(pn.notifier, "notify", fake_notify)
+
+    assert pn.notify_predictions(DATE) == {"sent": 3, "skipped": 0}
+
+
+def test_notify_verdicts_do_not_drift_from_registry():
+    """推送白名单必须是 kinds.VERDICTS 的子集（防止注册表改了、这里漏改）。"""
+    from WebAPI.predictions.kinds import VERDICTS
+
+    assert set(pn.NOTIFY_VERDICTS) == set(pn.NOTIFY_KINDS)
+    for kind, allowed in pn.NOTIFY_VERDICTS.items():
+        assert allowed, f"{kind} 的推送白名单不能为空"
+        assert allowed <= set(VERDICTS[kind])
+
+
 def test_message_body_has_disclaimer_and_no_advice_words(monkeypatch):
     sent: list = []
     monkeypatch.setattr(pn, "_events", lambda day: [_event("sector_ebb")])

@@ -7,8 +7,12 @@
 
 - 去重：``event_key = f"{event_type}:{sector_code}:{trade_date}"``，发前查
   ``route_store.has_ok_delivery(event_key, today_only=True)``。
-- **退潮优先**：同一板块同日既有主线又有退潮判定时，只发退潮（避免两条互相
-  矛盾的推送）。
+- **退潮优先**：同一板块同日既有主线又有**退潮预警**时，只发退潮（避免两条互相
+  矛盾的推送）。「上涨中继 / 无退潮信号」不是退潮信号，**不得**压掉主线推送。
+- **只推送需要人看的状态**（``NOTIFY_VERDICTS``）：4.1 的预筛保留约八成板块
+  （实测 2026-12-11 保留 861/1072），若把「非主线 / 潜伏 / 拉高出货 / 一致 /
+  上涨中继 / 无退潮信号」也群发，日终会刷出数百条通知——与「sector_flow 每日
+  上千行不群发」的同一条理由。这些状态仍**照常落台账**，只是不自动推送。
 - 文案红线：只写「状态判定 + 证据强度」，不写「推荐买入」「满仓」「必涨」；
   每条附 ``DISCLAIMER``，退潮/分歧类明确「这是状态判定，不构成投资建议」。
 - Phase 3 的 ``prediction.market_sentiment`` / ``prediction.sector_flow`` 只登记
@@ -24,6 +28,7 @@ from ..disclaimer import DISCLAIMER
 from ..notify import notifier, route_store
 from . import prediction_store
 from .kinds import PREDICTION_KINDS
+from .kinds import VERDICTS as _KIND_VERDICTS
 
 log = logging.getLogger("predictions.notify")
 
@@ -34,6 +39,18 @@ KIND_EVENT = {
     "sector_mainline": "prediction.sector_mainline",
     "sector_ebb": "prediction.sector_ebb",
     "sector_divergence": "prediction.sector_divergence",
+}
+
+#: 各 kind 允许自动推送的 verdict（从 ``kinds.VERDICTS`` 解包，避免与注册表漂移）。
+#: 其余 verdict 只写台账、不群发。
+_MAINLINE, _LATENT, _DISTRIBUTION, _MAINLINE_NONE = _KIND_VERDICTS["sector_mainline"]
+_EBB, _RELAY, _EBB_NONE = _KIND_VERDICTS["sector_ebb"]
+_CONSISTENT, _ENTERING, _TO_CONSENSUS, _TO_EBB = _KIND_VERDICTS["sector_divergence"]
+
+NOTIFY_VERDICTS: dict[str, frozenset[str]] = {
+    "sector_mainline": frozenset({_MAINLINE}),
+    "sector_ebb": frozenset({_EBB}),
+    "sector_divergence": frozenset({_ENTERING, _TO_CONSENSUS, _TO_EBB}),
 }
 
 #: 文案前缀，避免把「状态判定」写成买卖建议。
@@ -132,10 +149,13 @@ def notify_predictions(trade_date: str) -> dict:
     if not events:
         return {"sent": 0, "skipped": 0}
 
+    # 只把「退潮预警」当作退潮信号：上涨中继 / 无退潮信号不是退潮，
+    # 不能压掉同板块的主线推送（否则每个主线板块都有一条 ebb 行，主线永不推送）。
     ebb_codes = {
         str(item.get("target_key"))
         for item in events
         if item.get("kind") == "sector_ebb"
+        and item.get("verdict") in NOTIFY_VERDICTS["sector_ebb"]
     }
 
     sent = 0
@@ -145,6 +165,10 @@ def notify_predictions(trade_date: str) -> dict:
         code = str(item.get("target_key") or "")
         event_type = KIND_EVENT.get(kind)
         if event_type is None or not code:
+            skipped += 1
+            continue
+        # 只推送需要人看的状态；其余只写台账（避免日终刷屏）。
+        if item.get("verdict") not in NOTIFY_VERDICTS.get(kind, frozenset()):
             skipped += 1
             continue
         # 退潮优先：同板块同日只发退潮，避免两条互相矛盾。
