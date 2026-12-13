@@ -147,6 +147,155 @@ SECTIONS: list[ContextSection] = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# Phase 3 Task 3.5：可选上下文段（情绪 / 个股资金流）
+#
+# 🔴 新段**绝不进默认 ``SECTIONS``**：``test_context_sections`` 断言默认 6 段
+# 逐字不变。它们只在调用方显式传 ``extra_sections`` 时渲染，priority=5 低于
+# 结构段（最低 10），预算紧张时先丢新段。数据由 ``build_structure_context``
+# 预取到 ``ctx["_sentiment"]`` / ``ctx["_money_flow"]``，预取失败键缺失 →
+# render 返回 None → 整段跳过（沿用「每段独立失败」语义）。
+# ---------------------------------------------------------------------------
+
+_STATE_DISCLAIMER = "以上为状态判定，不构成投资建议。"
+_NO_MONEY_FLOW_TEXT = "暂无资金流数据。"
+
+
+def _fmt_yi(value) -> str:
+    """元 → 「±X.XX亿」；``None`` 显示「暂无」。"""
+    if value is None:
+        return "暂无"
+    return f"{float(value) / 1e8:+.2f}亿"
+
+
+def _render_sentiment(ctx: dict) -> Optional[str]:
+    """市场情绪段：状态 + 关键指标 + 样本数；样本不足时只说明积累进度。"""
+    data = ctx.get("_sentiment")
+    if not isinstance(data, dict) or not data:
+        return None
+    axes = data.get("axes_json") if isinstance(data.get("axes_json"), dict) else {}
+    evidence = (
+        data.get("evidence_json")
+        if isinstance(data.get("evidence_json"), dict)
+        else {}
+    )
+    window = (
+        evidence.get("window") if isinstance(evidence.get("window"), dict) else {}
+    )
+    samples = window.get("samples", axes.get("samples"))
+    verdict = str(data.get("verdict") or "")
+    lines = ["【市场情绪】市场级环境变量，不是个股买卖信号:"]
+    if verdict == "样本不足":
+        lines.append(
+            f"  情绪数据样本不足（已积累 {int(samples or 0)} 个交易日），暂不判定。"
+        )
+    else:
+        score = data.get("score")
+        qual = data.get("qual")
+        head = f"  状态：{verdict or '未知'}"
+        if score is not None:
+            head += f"（证据强度 {score}" + (f"·{qual}" if qual else "") + "）"
+        lines.append(head)
+        indicators = (
+            axes.get("indicators")
+            if isinstance(axes.get("indicators"), dict)
+            else {}
+        )
+        parts = []
+        for key, label, as_pct in (
+            ("limit_up_count", "涨停", False),
+            ("limit_down_count", "跌停", False),
+            ("max_streak", "连板高度", False),
+            ("broken_rate", "炸板率", True),
+            ("seal_ratio_mean", "封成比均值", False),
+        ):
+            value = indicators.get(key, axes.get(key))
+            if value is None:
+                continue
+            text = f"{float(value) * 100:.1f}%" if as_pct else f"{float(value):g}"
+            parts.append(f"{label} {text}")
+        if parts:
+            lines.append("  当日：" + "、".join(parts))
+        if samples:
+            lines.append(f"  滚动窗口样本：{int(samples)} 个交易日")
+    lines.append(f"  {_STATE_DISCLAIMER}")
+    return "\n".join(lines)
+
+
+def _sum_last(rows: list[dict], key: str, days: int) -> float | None:
+    """最近 ``days`` 行某字段求和；一个有效值都没有 → None（不当 0）。"""
+    values = [
+        float(row[key])
+        for row in rows[-days:]
+        if isinstance(row.get(key), (int, float)) and not isinstance(row.get(key), bool)
+    ]
+    return sum(values) if values else None
+
+
+def _streak_from_rows(rows: list[dict]) -> int | None:
+    """从资金流序列尾部数连续主力净流入天数；序列为空 → None。"""
+    if not rows:
+        return None
+    count = 0
+    for row in reversed(rows):
+        value = row.get("main_net_inflow")
+        if not isinstance(value, (int, float)) or value <= 0:
+            break
+        count += 1
+    return count
+
+
+def _render_money_flow(ctx: dict) -> Optional[str]:
+    """个股资金流段：近 5/20 日主力与散户净流入、连续净流入天数。"""
+    data = ctx.get("_money_flow")
+    if not isinstance(data, dict):
+        return None
+    rows = data.get("rows") or []
+    lines = ["【资金流】近 5/20 日主力与散户净流入（日频，约 30 分钟滞后）:"]
+    if not rows:
+        lines.append(f"  {_NO_MONEY_FLOW_TEXT}")
+    else:
+        lines.append(
+            "  主力净流入：近5日 "
+            f"{_fmt_yi(_sum_last(rows, 'main_net_inflow', 5))}、近20日 "
+            f"{_fmt_yi(_sum_last(rows, 'main_net_inflow', 20))}"
+        )
+        lines.append(
+            "  散户净流入：近5日 "
+            f"{_fmt_yi(_sum_last(rows, 'retail_net_inflow', 5))}、近20日 "
+            f"{_fmt_yi(_sum_last(rows, 'retail_net_inflow', 20))}"
+        )
+        latest = rows[-1]
+        streak = latest.get("main_streak_days")
+        if not isinstance(streak, (int, float)):
+            streak = _streak_from_rows(rows)
+        if streak is not None:
+            lines.append(f"  连续主力净流入天数：{int(streak)}")
+        lines.append(f"  数据截至 {latest.get('trade_date') or '未知'}")
+    lines.append(f"  {_STATE_DISCLAIMER}")
+    return "\n".join(lines)
+
+
+OPTIONAL_SECTIONS: list[ContextSection] = [
+    ContextSection("sentiment", 600, 5, _render_sentiment),
+    ContextSection("money_flow", 600, 5, _render_money_flow),
+]
+
+
+def _prefetch_sentiment() -> dict | None:
+    """最近一条市场情绪判定（读 ``prediction_event`` 台账；不可用返回 None）。"""
+    from ...predictions import sentiment
+
+    return sentiment.latest_event()
+
+
+def _prefetch_money_flow(code: str) -> dict | None:
+    """该股最近 20 日资金流（读 DuckDB；不可用返回空行列表，不算预取失败）。"""
+    from ...signals import kl_reader
+
+    return {"rows": kl_reader.money_flow(code, days=20) or []}
+
+
 def _truncate(text: str, budget: int) -> str:
     """把单段文本截到 ``budget`` 字符内（超限时保留前段并加省略标记）。"""
     if len(text) <= budget:
@@ -157,9 +306,15 @@ def _truncate(text: str, budget: int) -> str:
     return text[:room].rstrip() + _TRUNCATED_SUFFIX
 
 
-def _collect_sections(ctx: dict) -> list[str]:
+def _collect_sections(
+    ctx: dict, sections: list[ContextSection] | None = None
+) -> list[str]:
     """
     按 priority 由高到低渲染各段：单段异常只跳过该段并记日志。
+
+    ``sections`` 缺省为模块级 ``SECTIONS``（默认 6 段）；调用方传
+    ``SECTIONS + extra_sections`` 时只影响本次渲染，**不改模块级注册表**
+    （否则默认逐字回归会红）。
 
     预算两层：
     - 每段先按自己的 ``budget_tokens`` 截断（超限截断并标记，不整段丢弃）；
@@ -167,7 +322,11 @@ def _collect_sections(ctx: dict) -> list[str]:
       首个段无条件保留（超总预算则按总预算截断），保证上下文不会因
       单段过长而整体为空（失败开放语义）。
     """
-    ordered = sorted(SECTIONS, key=lambda section: section.priority, reverse=True)
+    ordered = sorted(
+        sections if sections is not None else SECTIONS,
+        key=lambda section: section.priority,
+        reverse=True,
+    )
     used = 0
     blocks: list[str] = []
     for section in ordered:
@@ -197,10 +356,19 @@ def _collect_sections(ctx: dict) -> list[str]:
     return blocks
 
 
-def build_structure_context(code: str, period: Optional[str] = None) -> str:
+def build_structure_context(
+    code: str,
+    period: Optional[str] = None,
+    *,
+    extra_sections: Optional[list[ContextSection]] = None,
+) -> str:
     """
     取 code/period 的缠论结构，按 SECTIONS 注册表分段拼装；取数失败静默返回空串。
     裁剪上限见 CTX_*；is_sure=false 标注「未确认」。
+
+    ``extra_sections`` 非空时（Phase 3 Task 3.5）才预取情绪/资金流数据并追加
+    这些段；默认 ``None`` → 输出与 Phase 0 基准逐字一致。预取失败只丢对应键，
+    对应段 render 返回 None 自动跳过，不影响结构段。
     """
     try:
         # agent 链路需要成交额/换手率（LLM 上下文）；/api/klines 走默认关，
@@ -209,7 +377,24 @@ def build_structure_context(code: str, period: Optional[str] = None) -> str:
     except Exception:
         return ""
 
-    blocks = _collect_sections(data)
+    sections = SECTIONS
+    if extra_sections:
+        ctx = dict(data) if isinstance(data, dict) else {}
+        names = {section.name for section in extra_sections}
+        if "sentiment" in names:
+            try:
+                ctx["_sentiment"] = _prefetch_sentiment()
+            except Exception:
+                log.exception("情绪段预取失败，已跳过该段")
+        if "money_flow" in names:
+            try:
+                ctx["_money_flow"] = _prefetch_money_flow(code)
+            except Exception:
+                log.exception("资金流段预取失败，已跳过该段")
+        data = ctx
+        sections = [*SECTIONS, *extra_sections]
+
+    blocks = _collect_sections(data, sections)
     if not blocks:
         return ""
     head = (
@@ -238,9 +423,16 @@ def search_stock(query: str) -> str:
 
 
 def get_chan_structure(code: str, period: str = "1d") -> str:
-    """取单只股票的结构上下文；失败或为空时返回中文错误文案。"""
+    """取单只股票的结构上下文；失败或为空时返回中文错误文案。
+
+    企微 agent 链路带 ``OPTIONAL_SECTIONS``（情绪 + 资金流）：多花两次只读查询，
+    但让 LLM 能在结构之外引用市场环境与资金方向。Web QA（``routers/qa.py``）
+    不传，避免单股问答体积暴涨。
+    """
     try:
-        context = build_structure_context(code, period)
+        context = build_structure_context(
+            code, period, extra_sections=OPTIONAL_SECTIONS
+        )
         if not context:
             return f"暂时取不到 {code}（周期 {period or '1d'}）的缠论结构，请稍后再试。"
         return context

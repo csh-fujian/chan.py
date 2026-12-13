@@ -365,6 +365,21 @@ def _row(
 
 
 # ---------------------------------------------------------------- 读 → 判定 → 落账
+def latest_event() -> dict | None:
+    """最近一条市场情绪判定（台账按 ``trade_date DESC, id DESC`` 取第一条）。
+
+    PG 不可用或无记录返回 ``None``——上下文段/工具按「暂无情绪数据」处理，
+    不猜状态。
+    """
+    try:
+        result = prediction_store.list_events(kind=KIND, page_size=1)
+    except Exception as e:  # 读台账失败不能影响问答主流程（失败开放）
+        log.warning("读取最新情绪判定失败: %s", e)
+        return None
+    items = result.get("items") or []
+    return items[0] if items else None
+
+
 def judge_and_persist(trade_date: str) -> dict:
     """读 Phase 2 底座表 → 判定 → 写台账。
 
