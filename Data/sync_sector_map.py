@@ -357,7 +357,10 @@ def _make_writer(dry_run: bool):
 
     def writer(rows):
         result = stock_store.upsert_sector_map(rows, ensure=state["first"])
-        state["first"] = False
+        # 只有真的写了行才消耗「首批」名额：空批会让 upsert_sector_map 直接
+        # return 0 而不建表，若此时翻转，后续所有批都会跳过 DDL 而 INSERT 失败。
+        if rows:
+            state["first"] = False
         return result
 
     return writer

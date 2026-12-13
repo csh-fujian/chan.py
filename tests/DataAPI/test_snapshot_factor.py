@@ -341,6 +341,79 @@ def test_batch_keeps_rows_when_served_date_matches(monkeypatch):
     assert rows[0]["trade_date"] == "2026-12-11"
 
 
+def test_batch_accepts_dashed_served_date(monkeypatch):
+    """服务端回显带横线（``2026-12-11``）时不能整批误杀。
+
+    只比对 ``trade_date.replace("-", "")`` 的实现遇到带横线的回显会把每一批都
+    判成不符 → 整轮静默 0 行，只留一条 warning。
+    """
+    from Data import snapshot_factor as sf
+
+    class Fake:
+        def get(self, path, params=None):
+            return {
+                "code": 200,
+                "data": [
+                    {"factor_id": "pe_ttm", "category": "valuation", "tier": "free"}
+                ],
+                "msg": "success",
+            }
+
+        def post(self, path, payload=None):
+            return {
+                "code": 200,
+                "data": {"items": {"600519": {"pe_ttm": 8.8}}, "trade_date": "2026-12-11"},
+                "msg": "success",
+            }
+
+    rows = sf.collect_factor_snapshot(Fake(), ["sh.600519"], "2026-12-11")
+    assert len(rows) == 1
+    assert rows[0]["value"] == pytest.approx(8.8)
+
+
+def test_batch_stops_after_budget_instead_of_running_past_eod_timeout(monkeypatch, caplog):
+    """batch 循环超过软截止后停止发新请求（钉住 M5）。
+
+    200 股 × 85 因子 = 20 个 chunk，每个最坏 90s（``retries=0``）合计 1800s，
+    日终 ``SNAPSHOT_TIMEOUT_SECONDS`` 只有 600s，不设截止必然被 kill。
+    """
+    from Data import snapshot_factor as sf
+
+    calls = {"n": 0}
+
+    class Fake:
+        def get(self, path, params=None):
+            return {
+                "code": 200,
+                "data": [
+                    {"factor_id": "pe_ttm", "category": "valuation", "tier": "free"}
+                ],
+                "msg": "success",
+            }
+
+        def post(self, path, payload=None):
+            calls["n"] += 1
+            return {
+                "code": 200,
+                "data": {"items": {"600519": {"pe_ttm": 8.8}}, "trade_date": "20261211"},
+                "msg": "success",
+            }
+
+    # 时钟：started=0、首个 chunk 检查=0（未超时）、第二个 chunk 检查=已超时。
+    ticks = iter([0.0, 0.0] + [1e9] * 20)
+    monkeypatch.setattr(sf.time, "monotonic", lambda: next(ticks))
+
+    # 51 只 → 2 个 code chunk（MAX_CODES_PER_BATCH=50），才能观察到「中途截止」。
+    codes = [f"sh.{600000 + i:06d}" for i in range(51)]
+
+    with caplog.at_level("WARNING"):
+        rows = sf.collect_factor_snapshot(Fake(), codes, "2026-12-11")
+
+    assert calls["n"] == 1, "超截止后不应继续发请求"
+    assert len(rows) == 1, "已采集的 chunk 仍应返回（缺行即缺席，不写 0）"
+    assert any("软截止" in r.message for r in caplog.records)
+
+
 def test_dry_run_does_not_write(monkeypatch, tmp_path):
     """``--dry-run`` 只打印请求次数/覆盖率：不调 ``save_factor_rows``、不建库。"""
     monkeypatch.setenv("MAIRUI_LICENCE", "TEST-LICENCE")

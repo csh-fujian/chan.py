@@ -387,6 +387,9 @@ def collect_market_snapshot(
                 amount_seen = True
             price = num_or_none(item.get("p"))
             prev_close = num_or_none(item.get("yc"))
+            # 用 `not` 而不是 `is None`：停牌股 `p` 实测可能为 0（§2.9 有 4% 零值），
+            # 0 价不能算「下跌」，否则全市场下跌家数被停牌股灌水。成交额仍按
+            # `cje` 计入 turnover_total，不受此判断影响。
             if not price or not prev_close:
                 continue
             price_seen = True

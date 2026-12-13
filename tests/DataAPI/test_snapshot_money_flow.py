@@ -131,6 +131,97 @@ def test_daily_cross_section_trade_date_comes_from_data_t(caplog):
     assert any("不一致" in r.message for r in caplog.records)
 
 
+def test_transaction_date_is_not_overwritten_by_ranking_date(caplog):
+    """排名接口与 transaction 日期不一致时各按自己的 ``t`` 落库（钉住 C1 回归）。
+
+    ``--date 2026-12-05`` 补跑：排名接口无日期参数、永远返回最新交易日 12-12，
+    ``transaction`` 按入参返回 12-05。曾经的「取众数」实现把两个来源混进同一个
+    池子，排名接口数千行压倒逐股 1 行，于是 12-05 的主力净额被标成 12-12，
+    再经 ``_merge_rows`` 覆盖掉库里 12-12 的正确行。
+    """
+    client = FakeClient(
+        _ranking_handler(
+            {
+                NET_INFLOW_PATH: [
+                    {"t": "2026-12-1216:12:02", "dm": "000001", "jlr": -1.0},
+                    {"t": "2026-12-1216:12:02", "dm": "000002", "jlr": -2.0},
+                    {"t": "2026-12-1216:12:02", "dm": "000003", "jlr": -3.0},
+                ],
+                NET_RATE_PATH: [
+                    {"t": "2026-12-1216:12:02", "dm": "000001", "jlrl": -1.0}
+                ],
+                STREAK_PATH: [{"t": "2026-12-1216:12:02", "dm": "000001", "ts": 3}],
+                TRANSACTION_PATH: [
+                    {
+                        "t": "2026-12-05",
+                        "zmbtdcjzl": 1000.0,
+                        "zmbddcjzl": 500.0,
+                        "zmstdcjzl": 200.0,
+                        "zmsddcjzl": 100.0,
+                        "zmbzdcjzl": 300.0,
+                        "zmbxdcjzl": 50.0,
+                        "zmszdcjzl": 80.0,
+                        "zmsxdcjzl": 20.0,
+                    }
+                ],
+            }
+        )
+    )
+
+    with caplog.at_level("WARNING"):
+        rows = collect_daily_cross_section(
+            client, "2026-12-05", codes=["sz.000001"]
+        )
+
+    by_key = {(row["trade_date"], row["code"]): row for row in rows}
+    # transaction 行保留它自己的 12-05，绝不被排名接口的 12-12 改写。
+    assert ("2026-12-05", "sz.000001") in by_key
+    tx_row = by_key[("2026-12-05", "sz.000001")]
+    assert tx_row["main_net_inflow"] == pytest.approx(1200.0)
+    assert tx_row["source"] == "transaction"
+    # 12-12 只有排名接口的总口径，没有主力列 —— 不再是「12-05 的数据标成 12-12」。
+    assert ("2026-12-12", "sz.000001") in by_key
+    assert by_key[("2026-12-12", "sz.000001")]["main_net_inflow"] is None
+    assert by_key[("2026-12-12", "sz.000001")]["net_inflow"] == pytest.approx(-1.0)
+    # lxlr 的 ts 只落在 lxlr 自己 t 的那一日。
+    assert by_key[("2026-12-12", "sz.000001")]["main_streak_days"] == 3
+    assert tx_row["main_streak_days"] is None
+
+
+def test_main_falls_back_to_kline_codes_instead_of_exit_2(monkeypatch, caplog):
+    """日终链路只传 ``--date``，无股池时回退 DuckDB kline（钉住新 Critical）。
+
+    ``WebAPI/tasks/eod.py`` 的 ``_run_snapshot_script`` 不传 ``--codes``；
+    若 ``main()`` 仍然 exit 2，``money_flow_snapshot`` 步骤每天必然失败。
+    """
+    from Data import snapshot_money_flow as smf
+
+    monkeypatch.setenv(smf.LICENCE_ENV, LIC)
+    monkeypatch.setattr(smf, "_kline_codes", lambda db_path, limit: ["sz.000001"])
+    captured: dict = {}
+
+    def fake_collect(client, trade_date, *, codes, licence=None):
+        captured["codes"] = list(codes)
+        return []
+
+    monkeypatch.setattr(smf, "collect_daily_cross_section", fake_collect)
+
+    with caplog.at_level("INFO"):
+        assert smf.main(["--date", "2026-12-11", "--dry-run"]) == 0
+
+    assert captured["codes"] == ["sz.000001"]
+
+
+def test_main_returns_2_when_no_codes_anywhere(monkeypatch):
+    """显式股池与 kline 回退都为空时才 exit 2。"""
+    from Data import snapshot_money_flow as smf
+
+    monkeypatch.setenv(smf.LICENCE_ENV, LIC)
+    monkeypatch.setattr(smf, "_kline_codes", lambda db_path, limit: [])
+
+    assert smf.main(["--date", "2026-12-11", "--dry-run"]) == 2
+
+
 def test_daily_cross_section_partial_failure_keeps_other_columns(caplog):
     """任一接口失败只丢该列，不整轮抛错（失败开放，钉住 M3）。"""
 
@@ -277,10 +368,60 @@ def test_main_net_formula_matches_manual_calc():
     assert result["raw_main_sell"] == pytest.approx(300.0)
     # 手算散户净额：(300 + 50) − (80 + 20) = 250。
     assert result["retail_net_inflow"] == pytest.approx(250.0)
-    assert result["main_net_inflow_rate"] is None
-    assert result["retail_net_inflow_rate"] is None
+    # 率列自算：分母 = 主动买四档合计 1000+500+300+50 = 1850（每笔成交恰有一个
+    # 主动侧，故等于当日成交额）。留 None 会让 bsp_context(4/15) 与选股资金轴
+    # (6/20) 静默少分。
+    assert result["main_net_inflow_rate"] == pytest.approx(1200.0 / 1850.0 * 100.0)
+    assert result["retail_net_inflow_rate"] == pytest.approx(250.0 / 1850.0 * 100.0)
     assert result["main_streak_days"] == 1
     assert result["source"] == "transaction"
+
+
+def test_rate_columns_are_none_when_turnover_missing():
+    """分母（成交额）缺失或为 0 时率列保持 None，不除零、不写 0。"""
+
+    def handler(path, params):
+        # 只有主力买卖额，没有主动中单/小单 → 成交额四档合计缺项。
+        return [
+            {
+                "t": "2026-12-11",
+                "zmbtdcje": 1000.0,
+                "zmbddcje": 500.0,
+                "zmstdcje": 200.0,
+                "zmsddcje": 100.0,
+            }
+        ]
+
+    rows = backfill_from_transaction(
+        FakeClient(handler), ["sz.000001"], "2026-12-11", "2026-12-11"
+    )
+    assert len(rows) == 1
+    assert rows[0]["main_net_inflow"] == pytest.approx(1200.0)
+    assert rows[0]["main_net_inflow_rate"] is None
+    assert rows[0]["retail_net_inflow_rate"] is None
+
+
+def test_rate_is_none_when_turnover_is_zero():
+    """成交额为 0（停牌）时率列 None，不抛 ZeroDivisionError。"""
+
+    def handler(path, params):
+        return [
+            {
+                "t": "2026-12-11",
+                "zmbtdcje": 0.0,
+                "zmbddcje": 0.0,
+                "zmbzdcje": 0.0,
+                "zmbxdcje": 0.0,
+                "zmstdcje": 0.0,
+                "zmsddcje": 0.0,
+            }
+        ]
+
+    rows = backfill_from_transaction(
+        FakeClient(handler), ["sz.000001"], "2026-12-11", "2026-12-11"
+    )
+    assert len(rows) == 1
+    assert rows[0]["main_net_inflow_rate"] is None
 
 
 def test_missing_fields_are_none():

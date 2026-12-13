@@ -706,3 +706,41 @@ def test_prefetch_sectors_falls_back_to_industry_name(monkeypatch):
 
     assert result["sh.600000"]["is_mainline"] is None
     assert result["sh.600000"]["rank_pct"] == 0.0
+
+
+def test_load_industries_filters_out_sector_map_rows(monkeypatch):
+    """``_load_industries`` 必须只取 akshare 旧行（钉住 C2 漏项）。
+
+    Phase 2 起 sector_map 写入 sw1/sw2/gn/csrc/region 多类型归属且 ``rank`` 同为
+    0，不过滤时这些行在 ``ORDER BY code, rank`` 下排到 akshare 行之前，选股结果
+    的前 3 个行业名被整批顶掉。
+    """
+    executed: list[str] = []
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            executed.append(sql)
+
+        def fetchall(self):
+            return [("sh.600000", "银行")]
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(screener_store, "_get_pg_conn", lambda: _Conn())
+
+    result = runner._load_industries(["sh.600000"])
+
+    assert result == {"sh.600000": ["银行"]}
+    assert len(executed) == 1
+    assert "sector_type IS NULL" in executed[0], executed[0]

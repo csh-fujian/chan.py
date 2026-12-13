@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -61,6 +62,12 @@ log = logging.getLogger("snapshot_factor")
 SOURCE = "mairui"
 #: ``/factor/batch`` 单次上限。
 BATCH_TIMEOUT_SECONDS = 90.0
+#: batch 循环的软截止（秒）。日终链路 ``WebAPI/tasks/eod.py`` 的
+#: ``SNAPSHOT_TIMEOUT_SECONDS`` 默认 600s；200 股 × 85 因子 = 20 个 chunk，
+#: 每个最坏 90s（``retries=0``）合计 1800s，不设截止必然被 kill。超截止后停止
+#: 发新请求，按已有行落库 —— ``factor_daily`` 是 ``(trade_date, code, factor_id)``
+#: 长表，缺行即缺席，不会被误读成 0。
+BATCH_BUDGET_SECONDS = 480.0
 
 MAX_CODES_PER_BATCH = 50
 MAX_FACTORS_PER_BATCH = 20
@@ -99,6 +106,12 @@ def _licence_of(client) -> str:
     return str(
         getattr(client, "licence", None) or getattr(client, "_licence", "") or ""
     )
+
+
+def _compact_date(raw) -> str:
+    """把 ``2026-12-11`` / ``20261211`` 统一成 ``20261211``；不可解析返回 ``""``。"""
+    text = str(raw or "").strip().replace("-", "")
+    return text if len(text) == 8 and text.isdigit() else ""
 
 
 def _bare_code(code: str) -> str:
@@ -216,8 +229,10 @@ def _flatten_batch(
     if isinstance(payload, dict):
         served = payload.get("trade_date")
     if served is not None:
-        served_text = str(served).strip()
-        expected = trade_date.replace("-", "")
+        # 两边都归一化成 YYYYMMDD 再比：实测回显是 "20261211"，但服务端换格式
+        # （带横线）时不能因此把每一批都判成不符 —— 那样整轮会静默 0 行。
+        served_text = _compact_date(served)
+        expected = _compact_date(trade_date)
         if served_text and served_text != expected:
             log.warning(
                 "因子批量服务端交易日 %s 与请求 %s 不符，跳过该批（%d 个代码）",
@@ -306,16 +321,29 @@ def collect_factor_snapshot(
     licence = _licence_of(client)
     collected_at = now_beijing_iso()
     rows: list[dict] = []
+    started = time.monotonic()
+    chunks = plan_batch_count(len(normalized_codes), len(ids))
+    done = 0
 
     try:
         for factor_chunk in _chunked(list(ids), MAX_FACTORS_PER_BATCH):
             for code_chunk in _chunked(normalized_codes, MAX_CODES_PER_BATCH):
+                if time.monotonic() - started > BATCH_BUDGET_SECONDS:
+                    log.warning(
+                        "因子 batch 超过软截止 %.0fs：已完成 %d/%d 个 chunk，"
+                        "停止发新请求（缺行即缺席，不写 0）",
+                        BATCH_BUDGET_SECONDS,
+                        done,
+                        chunks,
+                    )
+                    return rows
                 payload = {
                     "codes": [_bare_code(code) for code in code_chunk],
                     "factor_ids": list(factor_chunk),
                     "trade_date": api_date,
                 }
                 data = client.post(f"/factor/batch/{licence}", payload)
+                done += 1
                 rows.extend(
                     _flatten_batch(
                         data,

@@ -549,7 +549,12 @@ def _load_stock_meta(codes: list[str]) -> dict[str, dict]:
 
 
 def _load_industries(codes: list[str]) -> dict[str, list[str]]:
-    """批量取行业名（按 rank 取前 3），一次查询；PG 不可用返回空字典。"""
+    """批量取行业名（按 rank 取前 3），一次查询；PG 不可用返回空字典。
+
+    只取 akshare 旧行（``sector_type IS NULL``）：Phase 2 起 ``sector_map``
+    会写入 sw1/sw2/gn/csrc/region 多类型归属且 ``rank`` 同为 0，不过滤会让
+    这些行排到 akshare 行之前，选股结果的前 3 个行业名被整批顶掉。
+    """
     unique = sorted({str(code) for code in codes if code})
     if not unique:
         return {}
@@ -563,6 +568,7 @@ def _load_industries(codes: list[str]) -> dict[str, list[str]]:
                 SELECT code, industry_name
                   FROM stock_industry
                  WHERE code = ANY(%s)
+                   AND sector_type IS NULL
                  ORDER BY code, rank
                 """,
                 (unique,),
