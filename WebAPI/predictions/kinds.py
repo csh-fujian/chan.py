@@ -78,3 +78,11 @@ PREDICTION_KINDS: dict[str, PredictionKind] = {
         "notify_event_type": None,
     },
 }
+
+#: 各 kind 的 verdict 枚举（Phase 4 起集中登记；Phase 3 的 verdict 仍在模块内
+#: 定义）。模块常量从这里解包，避免「注册表与实现各写一套」漂移。
+VERDICTS: dict[str, tuple[str, ...]] = {
+    "sector_mainline": ("主线", "潜伏", "拉高出货", "非主线"),
+    "sector_ebb": ("退潮预警", "上涨中继", "无退潮信号"),
+    "sector_divergence": ("一致", "进入分歧", "分歧转一致", "分歧转退潮"),
+}

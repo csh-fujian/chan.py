@@ -506,7 +506,12 @@ FROM (VALUES
     ('alert.triggered', '["in_app", "wecom_bot"]'::jsonb, 'viewer'),
     ('task.failed', '["in_app"]'::jsonb, 'trader'),
     ('review.daily', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
-    ('system.data_source_down', '["in_app", "wecom_webhook"]'::jsonb, 'viewer')
+    ('system.data_source_down', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('prediction.market_sentiment', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('prediction.sector_flow', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('prediction.sector_mainline', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('prediction.sector_ebb', '["in_app", "wecom_webhook"]'::jsonb, 'viewer'),
+    ('prediction.sector_divergence', '["in_app", "wecom_webhook"]'::jsonb, 'viewer')
 ) AS v(event_type, channels, min_role)
 WHERE NOT EXISTS (
     SELECT 1 FROM notify_route r WHERE r.event_type = v.event_type

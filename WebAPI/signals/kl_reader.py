@@ -363,6 +363,22 @@ def sector_daily_range(
     return _query_series("sector_daily", "trade_date", start, end, where)
 
 
+def limit_pool_daily(trade_date: str, pool: str | None = None) -> list[dict]:
+    """某交易日的涨停/炸板个股明细（Phase 4 Task 4.0 落库）。
+
+    ``pool`` 可过滤 ``limit_up`` / ``broken``；无数据/库不可用返回 ``[]``。
+    """
+    where = {"trade_date": str(trade_date)[:10]}
+    if pool:
+        where["pool"] = pool
+    return _query_table("limit_pool_daily", where, order_by="code")
+
+
+def limit_pool_daily_series(start: str, end: str) -> list[dict]:
+    """涨停/炸板明细区间序列（升序；Phase 4.3 的比较前后两日用）。"""
+    return _query_series("limit_pool_daily", "trade_date", start, end)
+
+
 def money_flow(code: str, days: int = 60) -> list[dict]:
     """个股资金流日序列（升序，最多 ``days`` 行）。"""
     try:
