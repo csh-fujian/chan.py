@@ -34,6 +34,7 @@ from ..predictions import institution as institution_proxy
 from ..predictions import outcome as prediction_outcome
 from ..predictions import divergence, ebb, mainline, notify as prediction_notify
 from ..predictions import sector_flow, sentiment
+from ..predictions import style as market_style
 from ..review import service as review_service
 from ..signals import kl_reader, outcome, sync
 from . import task_manager, task_store
@@ -99,6 +100,10 @@ POST_STEPS = (
     # 主线板块识别（Phase 4 Task 4.1）：五轴加权 + 资金/涨幅同向硬门槛；
     # 依赖 sector_daily + limit_pool_daily（Task 4.0），结构轴等 Phase 7.6。
     ("mainline_judge", lambda today: mainline.judge_and_persist(today)),
+    # 市场风格判定（Phase 6 Task 6.1）：复用情绪判定 + 概念板块 + 涨停池，
+    # 四维得分按「阈值 + 与次高差距」判主导；题材/避险显式标注推断。
+    # 读取失败不写状态行。
+    ("style_judge", lambda today: market_style.judge_and_persist(today)),
     # 主线退潮（Phase 4 Task 4.2）：只对当日判定为主线的板块生效；结构轴缺席时
     # 置信度封顶（Phase 7.6 接线后自动解除）。
     ("ebb_judge", lambda today: ebb.judge_and_persist(today)),
