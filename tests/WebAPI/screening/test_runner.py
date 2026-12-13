@@ -744,3 +744,38 @@ def test_load_industries_filters_out_sector_map_rows(monkeypatch):
     assert result == {"sh.600000": ["银行"]}
     assert len(executed) == 1
     assert "sector_type IS NULL" in executed[0], executed[0]
+
+
+def test_multi_axis_min_score_is_not_pushed_as_bsp_grade(monkeypatch):
+    """multi_axis 的 min_score 是总分门槛，不得当成 BSP 评级下推。"""
+    captured: dict = {}
+    monkeypatch.setattr(
+        signal_store,
+        "list_events",
+        lambda **kwargs: captured.update(kwargs) or {"items": [], "total": 0},
+    )
+
+    runner._load_signals(
+        runner.STRATEGIES["multi_axis"],
+        {"min_score": 60, "bsp_days": 10},
+        "2026-12-05",
+        ["sh.600000"],
+    )
+
+    assert "min_score" not in captured
+    assert captured["date_from"] == "2026-11-25"
+
+
+def test_bsp_fresh_still_pushes_grade_min_score(monkeypatch):
+    captured: dict = {}
+    monkeypatch.setattr(
+        signal_store,
+        "list_events",
+        lambda **kwargs: captured.update(kwargs) or {"items": [], "total": 0},
+    )
+
+    runner._load_signals(
+        "bsp_fresh", {"min_score": 60}, "2026-12-05", ["sh.600000"]
+    )
+
+    assert captured["min_score"] == 60

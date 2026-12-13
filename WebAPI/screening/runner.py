@@ -2,7 +2,8 @@
 """选股运行器：取股票池/日线、预取信号、策略评分、硬过滤与落库。
 
 - 股票池 = ``stock_store.list_pool_codes(enabled, 非 ST, 非指数)`` ∩ DuckDB
-  已有 ``K_DAY/QFQ`` 日线的代码，按代码顺序截断 ``SCREENING_MAX_UNIVERSE``。
+  已有 ``K_DAY/QFQ`` 日线的代码，默认按最近一日成交额（缺失回退市值）排序后
+  截断 ``SCREENING_MAX_UNIVERSE``；``SCREENING_UNIVERSE_ORDER=code`` 可回退。
 - 策略只读（``strategies.STRATEGIES``）；本模块只写 ``screening_run`` /
   ``screening_item``，不触碰任何引擎产出表。
 - 无日线的代码计入 ``skipped`` 并记日志，不中断整批。
@@ -119,7 +120,15 @@ def _paged(fetch: Callable[..., dict], **kwargs) -> list[dict]:
 def _universe_order() -> str:
     """股票池排序口径：``liquidity``（默认）或 ``code``（旧行为，可回退）。"""
     raw = str(os.environ.get("SCREENING_UNIVERSE_ORDER") or "").strip().lower()
-    return "code" if raw == "code" else "liquidity"
+    if not raw or raw == "liquidity":
+        return "liquidity"
+    if raw == "code":
+        return "code"
+    log.warning(
+        "SCREENING_UNIVERSE_ORDER=%s 非法（仅支持 liquidity/code），按 liquidity 处理",
+        raw,
+    )
+    return "liquidity"
 
 
 def _liquidity_key(
@@ -309,7 +318,12 @@ def _load_signals(
     code_set = set(codes)
     signals: dict[str, list[dict]] = {}
     if "signals:bsp" in requires:
-        signals["bsp"] = _load_bsp_signals(params, as_of, code_set)
+        # multi_axis 的 min_score 是「总分门槛」，不是 BSP 评级；不能下推成
+        # grade_score 过滤（否则结构轴还没算就把低评级买点静默删掉）。
+        bsp_params = params
+        if getattr(spec, "key", "") == "multi_axis":
+            bsp_params = {"days": params.get("bsp_days", 5)}
+        signals["bsp"] = _load_bsp_signals(bsp_params, as_of, code_set)
     if "signals:pattern" in requires:
         signals["pattern"] = _load_pattern_signals(code_set)
     if "signals:strategy" in requires:
@@ -698,6 +712,12 @@ def run_run(run_id: int) -> dict:
             try:
                 from ..predictions import stock_pick as stock_pick_ledger
 
+                # 候选还没 enrich；补上最新收盘价供台账 evidence 使用。
+                for item in top:
+                    code = str(item.get("code") or "")
+                    code_bars = bars.get(code) or []
+                    if code_bars and item.get("price") is None:
+                        item["price"] = code_bars[-1].get("close")
                 persisted = stock_pick_ledger.persist_stock_picks(top, as_of)
                 log.info("选股候选落预测台账: %d 条", persisted)
             except Exception as e:  # noqa: BLE001 - 台账失败不拖垮选股

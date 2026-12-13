@@ -106,3 +106,20 @@ def test_report_includes_baseline_table():
     assert "结论：通过" in text
     assert "| 80+ | 863 |" in text
     assert "基线（Task 5.0）" in text
+
+
+def test_gate_requires_min_dir_known():
+    module = _load()
+    cells = [
+        _cell("high", 10, samples=40, win=0.8, excess=5.0),
+        _cell("low", 10, samples=40, win=0.5, excess=0.0),
+        _cell("high", 5, samples=40, win=0.8, excess=5.0),
+        _cell("low", 5, samples=40, win=0.5, excess=0.0),
+    ]
+    for cell in cells:
+        cell["dir_known"] = 3
+
+    result = module.evaluate_gate(cells)
+
+    assert result["verdict"] == "undetermined"
+    assert "方向已知样本不足" in " ".join(result["reasons"])

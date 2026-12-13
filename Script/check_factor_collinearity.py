@@ -74,7 +74,12 @@ def correlation_table(
                 "factor_id": factor_id,
                 "samples": pairs,
                 "r": None if r is None else round(r, 4),
-                "collinear": bool(r is not None and abs(r) > threshold),
+                # 样本不足的相关系数不可靠，不得进入剔除清单。
+                "collinear": bool(
+                    r is not None
+                    and pairs >= MIN_SAMPLES
+                    and abs(r) > threshold
+                ),
             }
         )
     return rows
@@ -175,7 +180,9 @@ def collinear_payload(
         "trade_date": trade_date,
         "threshold": threshold,
         "collinear": [
-            row["factor_id"] for row in rows if row.get("collinear")
+            row["factor_id"]
+            for row in rows
+            if row.get("collinear") and row.get("samples", 0) >= MIN_SAMPLES
         ],
     }
 

@@ -469,6 +469,26 @@ def factor_latest_date() -> str | None:
     return str(rows[0].get("trade_date") or "")[:10] or None
 
 
+def factor_catalog(trade_date: str) -> dict[str, dict]:
+    """某日因子的元数据：``{factor_id: {"category", "tier"}}``。
+
+    选股因子轴按 ``category`` 取「动量/技术信号/情绪」子集，不硬编码因子名；
+    无数据/库不可用返回 ``{}``（调用方跳过类别过滤）。
+    """
+    rows = _query_table(
+        "factor_daily", {"trade_date": str(trade_date)[:10]}
+    )
+    out: dict[str, dict] = {}
+    for row in rows:
+        factor_id = str(row.get("factor_id") or "")
+        if factor_id:
+            out[factor_id] = {
+                "category": row.get("category"),
+                "tier": row.get("tier"),
+            }
+    return out
+
+
 def factor_snapshot(
     codes: list[str], factor_ids: list[str], trade_date: str
 ) -> dict[str, dict[str, float | None]]:

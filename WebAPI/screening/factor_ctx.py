@@ -29,6 +29,7 @@ Phase 2 的采集脚本里承担。
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from pathlib import Path
 from typing import Any
 
 #: 分位口径（写进返回值，避免下游误读为全市场分位）。
@@ -71,6 +72,25 @@ def is_north_factor(factor_id: str) -> bool:
 #: ``FACTOR_COLLINEAR_FILE``（JSON 的 ``collinear`` 数组）。
 COLLINEAR_IDS_ENV = "FACTOR_COLLINEAR_IDS"
 COLLINEAR_FILE_ENV = "FACTOR_COLLINEAR_FILE"
+#: 默认共线清单文件（`check_factor_collinearity.py --json-out` 可写到这里）。
+DEFAULT_COLLINEAR_FILE = (
+    Path(__file__).resolve().parents[2] / "Data" / "factor_collinear.json"
+)
+
+#: 因子轴默认只取「动量 / 技术信号 / 情绪」类；其余类别（估值/质量/风险/
+#: 规模/股息/资本）要么与本策略无关，要么与资金轴重复。可用 env 覆盖。
+CATEGORIES_ENV = "FACTOR_CATEGORIES"
+DEFAULT_CATEGORIES = ("momentum", "signal", "sentiment")
+
+
+def _categories() -> tuple[str, ...]:
+    import os
+
+    raw = os.environ.get(CATEGORIES_ENV) or ""
+    values = tuple(
+        value.strip() for value in raw.split(",") if value.strip()
+    )
+    return values or DEFAULT_CATEGORIES
 
 
 def _env_collinear_factor_ids() -> set[str]:
@@ -84,13 +104,20 @@ def _env_collinear_factor_ids() -> set[str]:
         if value:
             ids.add(value)
 
-    path = os.environ.get(COLLINEAR_FILE_ENV) or ""
-    if path:
+    paths = [
+        value
+        for value in (
+            os.environ.get(COLLINEAR_FILE_ENV) or "",
+            str(DEFAULT_COLLINEAR_FILE) if DEFAULT_COLLINEAR_FILE.exists() else "",
+        )
+        if value
+    ]
+    for path in paths:
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 payload = json.load(handle)
         except (OSError, ValueError):
-            return ids
+            continue
         values = payload.get("collinear") if isinstance(payload, dict) else payload
         if isinstance(values, list):
             ids.update(str(value) for value in values if value)
@@ -149,12 +176,27 @@ def build_factor_context(
     if not clean_codes or not date:
         return None
 
+    explicit = bool(factor_ids)
     ids = _clean_factor_ids(factor_ids, excluded)
     if not ids:
         try:
             ids = _clean_factor_ids(kl_reader.factor_ids(date), excluded)
         except Exception:
             return None
+        # 缺省清单按 category 取子集（不硬编码因子名）；显式传入时尊重调用方。
+        if not explicit and ids:
+            try:
+                catalog = kl_reader.factor_catalog(date)
+            except Exception:
+                catalog = {}
+            allowed = set(_categories())
+            if catalog:
+                ids = [
+                    factor_id
+                    for factor_id in ids
+                    if factor_id not in catalog
+                    or catalog[factor_id].get("category") in allowed
+                ]
     if not ids:
         return None
 

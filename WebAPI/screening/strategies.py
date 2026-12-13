@@ -553,6 +553,14 @@ _MULTI_AXIS_SCHEMA = [
         "min": 0,
         "max": 100,
     },
+    {
+        "name": "bsp_days",
+        "label": "买卖点回看天数",
+        "type": "int",
+        "default": 5,
+        "min": 1,
+        "max": 60,
+    },
 ]
 
 #: 五轴上限（合计 100）。

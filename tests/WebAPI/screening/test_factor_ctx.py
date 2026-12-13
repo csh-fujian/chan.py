@@ -22,6 +22,7 @@ def _patch_reader(monkeypatch, ids, snapshot):
     monkeypatch.delenv(factor_ctx.COLLINEAR_IDS_ENV, raising=False)
     monkeypatch.delenv(factor_ctx.COLLINEAR_FILE_ENV, raising=False)
     monkeypatch.setattr(kl_reader, "factor_ids", lambda date: list(ids))
+    monkeypatch.setattr(kl_reader, "factor_catalog", lambda date: {})
     monkeypatch.setattr(
         kl_reader,
         "factor_snapshot",
@@ -144,10 +145,10 @@ def _load_script():
 
 def test_collinearity_script_flags_high_corr():
     module = _load_script()
-    structure = {"a": 1.0, "b": 2.0, "c": 3.0, "d": 4.0}
+    structure = {"a": 1.0, "b": 2.0, "c": 3.0, "d": 4.0, "e": 5.0}
     factors = {
-        "momentum": {"a": 2.0, "b": 4.0, "c": 6.0, "d": 8.0},
-        "noise": {"a": 4.0, "b": 1.0, "c": 3.0, "d": 2.0},
+        "momentum": {"a": 2.0, "b": 4.0, "c": 6.0, "d": 8.0, "e": 10.0},
+        "noise": {"a": 4.0, "b": 1.0, "c": 3.0, "d": 2.0, "e": 5.0},
     }
 
     rows = {
@@ -192,11 +193,69 @@ def test_collinear_factors_excluded_by_file(monkeypatch, tmp_path):
 def test_collinear_payload_lists_flagged_factors():
     module = _load_script()
     rows = [
-        {"factor_id": "a", "collinear": True},
-        {"factor_id": "b", "collinear": False},
+        {"factor_id": "a", "collinear": True, "samples": 10},
+        {"factor_id": "b", "collinear": False, "samples": 10},
     ]
 
     payload = module.collinear_payload(rows, "2026-12-11", 0.7)
 
     assert payload["collinear"] == ["a"]
     assert payload["threshold"] == 0.7
+
+
+def test_category_filter_applies_to_default_factor_list(monkeypatch):
+    _patch_reader(
+        monkeypatch,
+        ["mom", "pe", "sent"],
+        {
+            "a": {"mom": 1.0, "pe": 5.0, "sent": 2.0},
+        },
+    )
+    monkeypatch.setattr(
+        kl_reader,
+        "factor_catalog",
+        lambda date: {
+            "mom": {"category": "momentum"},
+            "pe": {"category": "valuation"},
+            "sent": {"category": "sentiment"},
+        },
+    )
+
+    result = factor_ctx.build_factor_context(["a"], "2026-12-11")
+
+    assert result["factor_ids"] == ["mom", "sent"]
+    assert set(result["codes"]["a"]) == {"mom", "sent"}
+
+
+def test_explicit_factor_ids_skip_category_filter(monkeypatch):
+    _patch_reader(
+        monkeypatch,
+        ["mom", "pe"],
+        {"a": {"mom": 1.0, "pe": 5.0}},
+    )
+    monkeypatch.setattr(
+        kl_reader,
+        "factor_catalog",
+        lambda date: {
+            "mom": {"category": "momentum"},
+            "pe": {"category": "valuation"},
+        },
+    )
+
+    result = factor_ctx.build_factor_context(
+        ["a"], "2026-12-11", factor_ids=["pe"]
+    )
+
+    assert result["factor_ids"] == ["pe"]
+
+
+def test_small_sample_collinear_is_not_flagged():
+    module = _load_script()
+    structure = {"a": 1.0, "b": 2.0, "c": 3.0, "d": 4.0}
+    factors = {"f": {"a": 2.0, "b": 4.0, "c": 6.0, "d": 8.0}}
+
+    rows = module.correlation_table(factors, structure)
+
+    assert rows[0]["samples"] == 4
+    assert rows[0]["collinear"] is False
+    assert module.collinear_payload(rows, "2026-12-11", 0.7)["collinear"] == []

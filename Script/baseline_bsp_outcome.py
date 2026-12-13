@@ -305,6 +305,9 @@ def render_markdown(cells: list[dict]) -> str:
         "`COUNT(*) FILTER (WHERE hit_stop IS NOT NULL)`。",
         "- 分档边界：`>=80` / `>=60` / `>=40` / `>=20`，其余非空值归 `0-19`；"
         "`grade_score IS NULL` 单独为「未评分」，不并入 `0-19`。",
+        "- 分档取 `signal_event.grade_score`（信号写入时的快照），**不取** "
+        "`bsp_index` 当前值：后者会随重算漂移，基线应固定在当时可见的分数上；"
+        "确认状态才取 `bsp_index.is_sure`（重算后的当前真值）。",
         "- 未确认信号（`is_sure=false`）单独成组并保留，不排除。",
         "- 买入点与卖出点按 `signal_event.direction` 分开统计，不混算胜率。",
         "",

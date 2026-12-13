@@ -116,6 +116,10 @@ def _samples(cell: dict | None) -> int:
     return int(cell.get("samples") or 0) if cell else 0
 
 
+def _dir_known(cell: dict | None) -> int:
+    return int(cell.get("dir_known") or 0) if cell else 0
+
+
 def _gain(high: dict | None, low: dict | None, key: str) -> float | None:
     if not high or not low:
         return None
@@ -147,10 +151,22 @@ def evaluate_gate(
             f"low={_samples(low10)}（要求各 ≥{min_samples}）"
         )
         return {"verdict": "undetermined", "reasons": reasons}
+    if _dir_known(high10) < min_samples or _dir_known(low10) < min_samples:
+        reasons.append(
+            f"T+10 方向已知样本不足：high={_dir_known(high10)}、"
+            f"low={_dir_known(low10)}（要求各 ≥{min_samples}）"
+        )
+        return {"verdict": "undetermined", "reasons": reasons}
     if _samples(high5) < min_samples or _samples(low5) < min_samples:
         reasons.append(
             f"T+5 高/低分组样本不足：high={_samples(high5)}、"
             f"low={_samples(low5)}（要求各 ≥{min_samples}）"
+        )
+        return {"verdict": "undetermined", "reasons": reasons}
+    if _dir_known(high5) < min_samples or _dir_known(low5) < min_samples:
+        reasons.append(
+            f"T+5 方向已知样本不足：high={_dir_known(high5)}、"
+            f"low={_dir_known(low5)}（要求各 ≥{min_samples}）"
         )
         return {"verdict": "undetermined", "reasons": reasons}
 
@@ -227,8 +243,8 @@ def render_markdown(
             [
                 f"## T+{horizon}",
                 "",
-                "| 分组 | 方向 | 样本数 | 胜率(方向) | 平均超额 |",
-                "| --- | --- | ---: | ---: | ---: |",
+                "| 分组 | 方向 | 样本数 | 方向已知 | 胜率(方向) | 平均超额 |",
+                "| --- | --- | ---: | ---: | ---: | ---: |",
             ]
         )
         for direction in ("buy", "sell"):
@@ -236,7 +252,7 @@ def render_markdown(
                 cell = index.get((group, horizon, direction))
                 lines.append(
                     f"| {GRP_LABELS[group]} | {_direction_label(direction)} | "
-                    f"{_samples(cell)} | "
+                    f"{_samples(cell)} | {_dir_known(cell)} | "
                     f"{_fmt_rate(cell.get('win_rate_dir') if cell else None)} | "
                     f"{_fmt_excess(cell.get('avg_excess_pct') if cell else None)} |"
                 )

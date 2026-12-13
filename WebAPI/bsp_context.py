@@ -91,8 +91,12 @@ def _is_missing(data: Any) -> bool:
 
 
 def _missing_fields(data: Mapping, expected: Tuple[str, ...] = ()) -> List[str]:
-    """轴内缺失字段名（值为 None 或键不存在；排序输出保证 JSON 稳定）。"""
-    keys = set(expected) | set(data)
+    """轴内缺失字段名（值为 None 或键不存在；排序输出保证 JSON 稳定）。
+
+    只统计契约声明的 ``expected`` 键；数据里额外的非契约键不进入 ``missing``
+    （避免 ``context_json`` 被无关键污染）。
+    """
+    keys = set(expected) if expected else set(data)
     return sorted(str(k) for k in keys if data.get(k) is None)
 
 

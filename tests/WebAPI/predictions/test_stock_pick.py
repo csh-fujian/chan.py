@@ -30,8 +30,8 @@ def test_persist_requires_stop_and_target(monkeypatch):
     called: list = []
     monkeypatch.setattr(
         prediction_store,
-        "upsert_kind",
-        lambda rows, kind: called.append((rows, kind))
+        "upsert_many",
+        lambda rows, backfilled=False: called.append(rows)
         or {"persisted": True, "added": rows, "updated": 0},
     )
 
@@ -49,8 +49,8 @@ def test_persist_requires_stop_and_target(monkeypatch):
 def test_persist_returns_zero_when_pg_unavailable(monkeypatch):
     monkeypatch.setattr(
         prediction_store,
-        "upsert_kind",
-        lambda rows, kind: {"persisted": False},
+        "upsert_many",
+        lambda rows, backfilled=False: {"persisted": False},
     )
 
     assert stock_pick.persist_stock_picks([_item()], "2026-12-11") == 0
@@ -59,17 +59,15 @@ def test_persist_returns_zero_when_pg_unavailable(monkeypatch):
 def test_persist_writes_expected_row_shape(monkeypatch):
     captured: dict = {}
 
-    def fake_upsert(rows, kind):
+    def fake_upsert(rows, backfilled=False):
         captured["rows"] = rows
-        captured["kind"] = kind
         return {"persisted": True, "added": rows, "updated": 0}
 
-    monkeypatch.setattr(prediction_store, "upsert_kind", fake_upsert)
+    monkeypatch.setattr(prediction_store, "upsert_many", fake_upsert)
 
     count = stock_pick.persist_stock_picks([_item()], "2026-12-11")
 
     assert count == 1
-    assert captured["kind"] == "stock_pick"
     row = captured["rows"][0]
     assert row["target_key"] == "sz.000001"
     assert row["dedup_key"] == "stock_pick:stock:sz.000001:2026-12-11"

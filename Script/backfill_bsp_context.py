@@ -80,39 +80,48 @@ def fetch_rows(conn, limit: int = 0) -> list[tuple]:
 
 
 def build_updates(rows: list[tuple]) -> tuple[list[tuple], int]:
-    """计算每行的 (context_score, context_json)；返回 (参数列表, 非空条数)。"""
-    from WebAPI.incremental_engine import _ContextData, _context_columns
+    """计算每行的 (context_score, context_json)；返回 (参数列表, 非空条数)。
 
-    dates_by_code: dict[str, list[str]] = {}
+    按 code 分组处理：个股缓存用过即释放，市场级数据由进程级
+    ``_MarketSnapshot`` 共享，避免全量回填时把所有 code 的全市场数据同时留在
+    内存里。
+    """
+    from WebAPI.incremental_engine import (
+        _ContextData,
+        _context_columns,
+        _get_market_snapshot,
+    )
+
+    grouped: dict[str, list[tuple]] = {}
     for row in rows:
-        code = str(row[0])
-        dates_by_code.setdefault(code, []).append(str(row[3])[:10])
-    caches = {
-        code: _ContextData(code, dates) for code, dates in dates_by_code.items()
-    }
+        grouped.setdefault(str(row[0]), []).append(row)
 
+    market = _get_market_snapshot()
     updates: list[tuple] = []
     non_null = 0
-    for row in rows:
-        code, kl_type, autype, bsp_date, bsp_type, is_buy, time_key = row
-        score, context = _context_columns(
-            code, str(bsp_date)[:10], bool(is_buy), data=caches[str(code)]
-        )
-        if score is not None:
-            non_null += 1
-        updates.append(
-            (
-                score,
-                json.dumps(context, ensure_ascii=False),
-                code,
-                kl_type,
-                autype,
-                str(bsp_date)[:10],
-                bsp_type,
-                bool(is_buy),
-                time_key,
+    for code, group in grouped.items():
+        dates = [str(row[3])[:10] for row in group]
+        data = _ContextData(code, dates, market=market)
+        for row in group:
+            _, kl_type, autype, bsp_date, bsp_type, is_buy, time_key = row
+            score, context = _context_columns(
+                code, str(bsp_date)[:10], bool(is_buy), data=data
             )
-        )
+            if score is not None:
+                non_null += 1
+            updates.append(
+                (
+                    score,
+                    json.dumps(context, ensure_ascii=False),
+                    code,
+                    kl_type,
+                    autype,
+                    str(bsp_date)[:10],
+                    bsp_type,
+                    bool(is_buy),
+                    time_key,
+                )
+            )
     return updates, non_null
 
 

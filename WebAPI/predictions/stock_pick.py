@@ -107,7 +107,9 @@ def persist_stock_picks(
     if not rows:
         return 0
 
-    result = prediction_store.upsert_kind(rows, KIND)
+    # 用 upsert_many 而不是 upsert_kind：stock_pick 首次批量写入不应被标成
+    # ``backfilled``（否则将来接通知时首日候选会被当历史回填过滤）。
+    result = prediction_store.upsert_many(rows)
     if not result.get("persisted"):
         log.warning("选股候选落库失败（PG 不可用或写入异常）: %d 条", len(rows))
         return 0

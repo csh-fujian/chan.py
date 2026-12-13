@@ -14,7 +14,7 @@ elif [ -x ".venv/bin/python" ]; then
 fi
 
 echo "[1/3] 编译检查: compileall"
-"$PY" -m compileall -q App ChanAnalyse Data WebAPI
+"$PY" -m compileall -q App ChanAnalyse Data WebAPI Script
 
 echo "[2/3] 静态检查: ruff"
 RUFF_TARGETS=()
@@ -24,7 +24,7 @@ for file in WebAPI/llm_client.py WebAPI/llm_usage_store.py WebAPI/llm_store.py W
         RUFF_TARGETS+=("$file")
     fi
 done
-for dir in WebAPI/data WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/screening WebAPI/news WebAPI/portfolio WebAPI/review WebAPI/routers tests; do
+for dir in WebAPI/data WebAPI/signals WebAPI/alerts WebAPI/notify WebAPI/tasks WebAPI/screening WebAPI/news WebAPI/portfolio WebAPI/review WebAPI/routers Script tests; do
     if [ -d "$dir" ]; then
         RUFF_TARGETS+=("$dir")
     fi

@@ -201,6 +201,7 @@ def test_no_fingerprint_bump():
 # ----------------------------------------------------------------------
 
 def _patch_context_sources(monkeypatch, **over):
+    incremental_engine._reset_market_snapshot()
     from WebAPI import sector_structure_store, stock_store
     from WebAPI.predictions import prediction_store
     from WebAPI.signals import kl_reader
@@ -222,12 +223,14 @@ def _patch_context_sources(monkeypatch, **over):
         [
             {
                 "trade_date": "2026-12-01",
+                "sector_type": "concept",
                 "sector_code": "BK1",
                 "sector_name": "甲",
                 "net_inflow": 10.0,
             },
             {
                 "trade_date": "2026-12-01",
+                "sector_type": "concept",
                 "sector_code": "BK2",
                 "sector_name": "乙",
                 "net_inflow": 5.0,
@@ -491,20 +494,33 @@ def test_legacy_rows_stay_null(pg_conn, monkeypatch):
     assert item["context_json"] is None
 
 
-def test_context_write_switch_defaults_on(monkeypatch):
+def test_context_write_switch_defaults_off(monkeypatch):
+    # 守门「无法判定」→ 计划默认不加轴/停写；需要积累时显式开。
     monkeypatch.delenv("BSP_CONTEXT_WRITE", raising=False)
-    assert incremental_engine._context_write_enabled() is True
+    assert incremental_engine._context_write_enabled() is False
 
 
-def test_context_write_switch_disables_live_column(monkeypatch):
-    monkeypatch.setenv("BSP_CONTEXT_WRITE", "0")
+def test_context_write_switch_enables_live_column(monkeypatch):
+    monkeypatch.setenv("BSP_CONTEXT_WRITE", "1")
+    _patch_context_sources(monkeypatch)
+
+    score, ctx = incremental_engine._context_columns_live(
+        CODE, "2026-12-01", True
+    )
+
+    assert score is not None
+    assert ctx["missing"] == []
+
+
+def test_context_write_switch_defaults_to_disabled_column(monkeypatch):
+    monkeypatch.delenv("BSP_CONTEXT_WRITE", raising=False)
 
     score, ctx = incremental_engine._context_columns_live(
         CODE, "2026-12-01", True
     )
 
     assert score is None
-    assert ctx == {"disabled": "BSP_CONTEXT_WRITE=0"}
+    assert ctx["disabled"] == "BSP_CONTEXT_WRITE!=1"
 
 
 def test_context_inputs_does_not_use_future_money_row(monkeypatch):
@@ -536,6 +552,7 @@ def test_context_inputs_does_not_use_future_sector_row(monkeypatch):
         sectors=[
             {
                 "trade_date": "2026-12-02",
+                "sector_type": "concept",
                 "sector_code": "BK1",
                 "sector_name": "甲",
                 "net_inflow": 10.0,
@@ -546,3 +563,12 @@ def test_context_inputs_does_not_use_future_sector_row(monkeypatch):
     _, sector, _ = incremental_engine._context_inputs(CODE, "2026-12-01", True)
 
     assert sector is None
+
+
+def test_grade_boundary_constants_are_pinned():
+    """三道边界字面值不可动（Phase 5 只加独立 context 列）。"""
+    from WebAPI import bsp_grade
+
+    assert bsp_grade._CAP_BLOCKED == 59
+    assert bsp_grade._FLOOR_JUDGED_PASSED == 60
+    assert bsp_grade._CAP_PENDING_CONFIRM == 79
