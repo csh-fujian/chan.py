@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -41,11 +42,22 @@ DEFAULT_THRESHOLD = 15
 GATE_DIRECTION = "buy"
 PG_DOWN_TEXT = "PG 不可用，无法执行守门"
 
+_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def table_name(value: str) -> str:
+    """校验表名（仅标识符），防止 --table 注入。"""
+    name = str(value or "").strip()
+    if not _TABLE_RE.match(name):
+        raise ValueError(f"非法表名: {value!r}")
+    return name
+
+
 SUMMARY_SQL = """
 WITH ctx AS (
     SELECT code, kl_type, bsp_type, time_key,
            MAX(context_score) AS context_score
-      FROM bsp_index
+      FROM {table}
      GROUP BY code, kl_type, bsp_type, time_key
 )
 SELECT CASE WHEN c.context_score IS NULL THEN 'null'
@@ -83,9 +95,13 @@ def _direction_label(value: str) -> str:
     return DIRECTION_LABELS.get(text, "其他")
 
 
-def fetch_cells(conn, threshold: float) -> list[dict]:
+def fetch_cells(
+    conn, threshold: float, table: str = "bsp_index"
+) -> list[dict]:
     with conn.cursor() as cur:
-        cur.execute(SUMMARY_SQL, (threshold,))
+        cur.execute(
+            SUMMARY_SQL.format(table=table_name(table)), (threshold,)
+        )
         rows = list(cur.fetchall())
     cells: list[dict] = []
     for grp, horizon, direction, samples, dir_known, win, excess in rows:
@@ -213,6 +229,8 @@ def render_markdown(
     *,
     baseline_text: str = "",
     threshold: float = DEFAULT_THRESHOLD,
+    table: str = "bsp_index",
+    min_samples: int = MIN_SAMPLES,
 ) -> str:
     index = _index(cells)
     verdict_label = {
@@ -224,12 +242,12 @@ def render_markdown(
     lines = [
         "# Phase 5 买卖点上下文轴守门报告",
         "",
-        f"> 分组阈值：`context_score >= {threshold:g}` 为高分组；"
-        "`NULL` 为未评估。",
+        f"> 数据表：`{table}`；分组阈值：`context_score >= {threshold:g}` "
+        "为高分组；`NULL` 为未评估。",
         f"> 守门方向：{_direction_label(GATE_DIRECTION)}（卖点同表对照）。",
         f"> 判据：T+10/T+5 胜率提升 ≥ {WIN_GAIN_PP * 100:.0f}pp，"
         f"T+10 平均超额提升 ≥ {EXCESS_GAIN_PP:.0f}pp，"
-        f"且高/低组样本各 ≥ {MIN_SAMPLES}。",
+        f"且高/低组样本各 ≥ {min_samples}。",
         "",
         f"## 结论：{verdict_label}",
         "",
@@ -298,7 +316,18 @@ def main(argv: list[str] | None = None) -> int:
         description="买卖点上下文轴回测守门（只读）"
     )
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    parser.add_argument(
+        "--min-samples",
+        type=int,
+        default=MIN_SAMPLES,
+        help="每组最小样本（正式守门 30；功能验证可临时调低）",
+    )
     parser.add_argument("--out", default="", help="markdown 输出路径")
+    parser.add_argument(
+        "--table",
+        default="bsp_index",
+        help="目标表（默认 bsp_index；验证时可指向 bsp_index_verify 副本）",
+    )
     parser.add_argument(
         "--baseline",
         default=str(
@@ -313,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         print(PG_DOWN_TEXT)
         return 0
     try:
-        cells = fetch_cells(conn, args.threshold)
+        cells = fetch_cells(conn, args.threshold, args.table)
     except Exception as exc:  # noqa: BLE001 - 只读报告失败开放
         print(PG_DOWN_TEXT)
         print(f"（查询失败：{type(exc).__name__}: {exc}）", file=sys.stderr)
@@ -321,14 +350,19 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         conn.close()
 
-    verdict = evaluate_gate(cells)
+    verdict = evaluate_gate(cells, min_samples=max(1, args.min_samples))
     baseline_text = ""
     path = Path(args.baseline)
     if path.exists():
         baseline_text = path.read_text(encoding="utf-8")
 
     text = render_markdown(
-        cells, verdict, baseline_text=baseline_text, threshold=args.threshold
+        cells,
+        verdict,
+        baseline_text=baseline_text,
+        threshold=args.threshold,
+        table=table_name(args.table),
+        min_samples=max(1, args.min_samples),
     )
     if args.out:
         out = Path(args.out)

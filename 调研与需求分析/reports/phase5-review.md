@@ -43,9 +43,12 @@ M1 共线剔除默认闭环也已收口。修复后全量门禁 **1505 passed / 
 
 ## 未修/残留
 
-1. **5.6 仍无法判定**：本机 `sector_daily` 只有 2026-12-11 一天，历史 BSP
-   （≤2026-12-10）没有板块轴；需等 `sector_daily` 与情绪/主线日推积累后再跑
+1. **5.6 正式结论仍无法判定**：本机 `sector_daily` 只有 2026-12-11 一天，历史
+   BSP（≤2026-12-10）没有板块轴；需等 `sector_daily` 与情绪/主线日推积累后再跑
    `backfill_bsp_context.py` + `gate_bsp_context.py`。
+   **已做功能验证**：在 DuckDB 副本上用 200 只成分股等权收益派生 77 个板块的
+   `sector_daily`，回填 `bsp_index_verify` 并跑守门（min_samples=10）→ 通过
+   （21/13 组，T+10 +15.38pp）；仅证明链路可用，**不是统计结论**。
 2. **`list_structures` 读路径仍会执行 `_ensure_tables` 的 DDL**：现在每个
    市场快照只调一次，影响已收敛；如后续仍嫌重，可把 ensure 提前到 run 启动。
 3. **5.4 形式化消融回测**（关掉任一轴看胜率变化）未做；需 `stock_pick`

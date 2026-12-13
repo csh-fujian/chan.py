@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -28,8 +29,19 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PG_DOWN_TEXT = "PG 不可用，无法回填 context_score"
 
+_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def table_name(value: str) -> str:
+    """校验表名（仅标识符），防止 --table 注入。"""
+    name = str(value or "").strip()
+    if not _TABLE_RE.match(name):
+        raise ValueError(f"非法表名: {value!r}")
+    return name
+
+
 _UPDATE_SQL = """
-UPDATE bsp_index
+UPDATE {table}
    SET context_score = %s,
        context_json  = %s::jsonb
  WHERE code = %s
@@ -63,11 +75,13 @@ def _connect():
     return conn
 
 
-def fetch_rows(conn, limit: int = 0) -> list[tuple]:
+def fetch_rows(
+    conn, limit: int = 0, table: str = "bsp_index"
+) -> list[tuple]:
     """取需要回填的 bsp_index 行（按 code 排序，便于共享取数缓存）。"""
     sql = (
         "SELECT code, kl_type, autype, bsp_date, bsp_type, is_buy, time_key "
-        "  FROM bsp_index "
+        f"  FROM {table_name(table)} "
         " ORDER BY code, kl_type, autype, bsp_date, bsp_type, time_key"
     )
     if limit and limit > 0:
@@ -132,6 +146,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=0, help="最多处理 N 行")
     parser.add_argument("--dry-run", action="store_true", help="只统计不写库")
     parser.add_argument("--batch", type=int, default=200, help="每批提交行数")
+    parser.add_argument(
+        "--table",
+        default="bsp_index",
+        help="目标表（默认 bsp_index；验证时可指向 bsp_index_verify 副本）",
+    )
     args = parser.parse_args(argv)
 
     conn = _connect()
@@ -140,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        rows = fetch_rows(conn, args.limit)
+        rows = fetch_rows(conn, args.limit, args.table)
         updates, non_null = build_updates(rows)
         print(
             f"待回填 {len(updates)} 行；context 非空 {non_null} 行"
@@ -154,7 +173,10 @@ def main(argv: list[str] | None = None) -> int:
         batch = max(1, int(args.batch or 200))
         with conn.cursor() as cur:
             for start in range(0, len(updates), batch):
-                cur.executemany(_UPDATE_SQL, updates[start:start + batch])
+                cur.executemany(
+                    _UPDATE_SQL.format(table=table_name(args.table)),
+                    updates[start:start + batch],
+                )
                 conn.commit()
                 print(f"  已提交 {min(start + batch, len(updates))}/{len(updates)}")
     except Exception as exc:  # noqa: BLE001 - 补数脚本失败开放
