@@ -102,6 +102,13 @@ _DDL_RAW = (
     CREATE INDEX IF NOT EXISTS idx_notify_delivery_channel_status
         ON notify_delivery (channel, status)
     """,
+    # has_ok_delivery(event_key, today_only=False) 按 event_key 查全部历史
+    # （Phase 4 m1：跨零点重跑不能重复推送）。没有这条索引该查询会退化成全表
+    # 扫描，且是每个事件扫一次；存量库由 ensure_tables 惰性补建。
+    """
+    CREATE INDEX IF NOT EXISTS idx_notify_delivery_event_key
+        ON notify_delivery (event_key, status)
+    """,
     _seed_sql(),
 )
 

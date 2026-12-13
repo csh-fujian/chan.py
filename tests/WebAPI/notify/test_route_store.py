@@ -169,3 +169,22 @@ def test_has_ok_delivery_only_today(pg_conn, monkeypatch):
         )
     assert route_store.has_ok_delivery(key) is False
     assert route_store.has_ok_delivery(key, today_only=False) is True
+
+
+def test_event_key_index_exists_for_all_history_dedup(pg_conn, monkeypatch):
+    """m1：has_ok_delivery(today_only=False) 按 event_key 查全部历史，需要索引。
+
+    没有这条索引该查询会退化成全表扫描，且是每个事件扫一次（Phase 4.5 每天约
+    200 个事件）。
+    """
+    use_pg(monkeypatch, route_store, pg_conn)
+    route_store.ensure_tables()
+
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "SELECT indexname FROM pg_indexes "
+            "WHERE tablename = 'notify_delivery'"
+        )
+        names = {row[0] for row in cur.fetchall()}
+
+    assert "idx_notify_delivery_event_key" in names

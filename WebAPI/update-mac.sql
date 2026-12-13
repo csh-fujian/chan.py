@@ -181,6 +181,9 @@ CREATE INDEX IF NOT EXISTS idx_notify_delivery_created
 CREATE INDEX IF NOT EXISTS idx_notify_delivery_channel_status
     ON notify_delivery (channel, status);
 
+CREATE INDEX IF NOT EXISTS idx_notify_delivery_event_key
+    ON notify_delivery (event_key, status);
+
 INSERT INTO notify_route (event_type, channels, min_role, enabled)
 SELECT v.event_type, v.channels, v.min_role, TRUE
 FROM (VALUES

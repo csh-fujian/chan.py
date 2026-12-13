@@ -164,7 +164,13 @@ def _compute(
     }
 
     output: list[dict] = []
-    skipped = 0
+    #: 未写状态行的板块按原因分类计数（m7：汇总必须覆盖**全部**丢弃路径，
+    #: 否则日志会让读的人以为「只丢了 N 个」）。
+    dropped: dict[str, int] = {}
+
+    def _drop(reason: str) -> None:
+        dropped[reason] = dropped.get(reason, 0) + 1
+
     for key in sorted(set(today_agg) & set(prev_agg)):
         sector_type, code = key
         today = _summary(today_agg[key])
@@ -177,8 +183,10 @@ def _compute(
         today_consistent = _is_consistent(today)
         prev_consistent = _is_consistent(prev)
         if None in (today_divergent, prev_divergent, today_consistent, prev_consistent):
+            _drop("池摘要缺封成比或炸板率")
             continue
         if net_inflow is None:
+            _drop("当日板块行缺净流入")
             continue
 
         seal_today = _num(today.get("seal_ratio_mean"))
@@ -189,6 +197,7 @@ def _compute(
         zbc_prev = _num(prev.get("broken_count"))
         if None in (seal_today, seal_prev, broken_today, broken_prev,
                     zbc_today, zbc_prev):
+            _drop("封成比/炸板率/炸板次数缺失")
             continue
 
         auction_value = _num(auction.get(code))
@@ -239,7 +248,7 @@ def _compute(
             hits = ["today_consistent", "yesterday_consistent", "limit_count_stable"]
             basis = "两日均封成比高、炸板率低、涨停家数稳定"
         else:
-            skipped += 1
+            _drop("无明确规则可套")
             log.info(
                 "分歧判定：%s/%s 无明确规则可套（今日一致=%s 昨日分歧=%s），不写状态行",
                 sector_type,
@@ -301,8 +310,14 @@ def _compute(
                 "evidence_json": evidence_json,
             }
         )
-    if skipped:
-        log.info("分歧判定：%d 个板块无明确规则可套，未写状态行", skipped)
+    if dropped:
+        log.info(
+            "分歧判定：%d 个板块未写状态行（%s）",
+            sum(dropped.values()),
+            "、".join(
+                f"{reason} {count}" for reason, count in sorted(dropped.items())
+            ),
+        )
     return output
 
 

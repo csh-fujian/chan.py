@@ -6,7 +6,12 @@
 🔴 约束：
 
 - 去重：``event_key = f"{event_type}:{sector_code}:{trade_date}"``，发前查
-  ``route_store.has_ok_delivery(event_key, today_only=True)``。
+  ``route_store.has_ok_delivery(event_key, today_only=False)``。
+  **必须查全部历史而不是只看今天**（m1）：``event_key`` 已含 ``trade_date``，
+  「同一事件是否已成功投递过」与投递发生在哪一天无关；``today_only=True`` 会让
+  跨零点重跑（如 00:30 补跑前一交易日）把同一事件**再推一遍**。依赖
+  ``notify_delivery`` 上的 ``idx_notify_delivery_event_key`` 索引，否则每个事件
+  一次全表扫描。
 - **退潮优先**：同一板块同日既有主线又有**退潮预警**时，只发退潮（避免两条互相
   矛盾的推送）。「上涨中继 / 无退潮信号」不是退潮信号，**不得**压掉主线推送。
 - **只推送需要人看的状态**（``NOTIFY_VERDICTS``）：4.1 的预筛保留约八成板块
@@ -258,8 +263,10 @@ def _deliver(events: list[dict], day: str) -> dict:
             continue
         event_key = f"{event_type}:{code}:{day}"
         try:
-            if route_store.has_ok_delivery(event_key, today_only=True):
-                log.info("通知 %s 今日已成功投递，跳过", event_key)
+            # today_only=False：event_key 已含 trade_date，查全部历史才是
+            # 「同一事件是否已投递过」；只看今天会让跨零点重跑重复推送（m1）。
+            if route_store.has_ok_delivery(event_key, today_only=False):
+                log.info("通知 %s 已成功投递过，跳过", event_key)
                 skipped += 1
                 continue
         except Exception as exc:  # noqa: BLE001 - 去重失败继续推送

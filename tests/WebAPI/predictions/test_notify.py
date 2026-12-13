@@ -105,6 +105,29 @@ def test_notify_skips_when_already_delivered_today(monkeypatch):
     assert pn.notify_predictions(DATE) == {"sent": 0, "skipped": 1}
 
 
+def test_dedup_checks_all_history_not_only_today(monkeypatch):
+    """m1：event_key 已含 trade_date，去重必须查全部历史。
+
+    ``today_only=True`` 会让跨零点重跑（如 00:30 补跑前一交易日）把同一事件再推
+    一遍；这里钉住调用参数。
+    """
+    seen: list = []
+
+    def fake_has_ok(key, today_only=True):
+        seen.append((key, today_only))
+        return True
+
+    def boom(msg):
+        raise AssertionError("已投递的事件不得再次发送")
+
+    monkeypatch.setattr(pn, "_events", lambda day: [_event()])
+    monkeypatch.setattr(pn.route_store, "has_ok_delivery", fake_has_ok)
+    monkeypatch.setattr(pn.notifier, "notify", boom)
+
+    assert pn.notify_predictions(DATE) == {"sent": 0, "skipped": 1}
+    assert seen == [("prediction.sector_mainline:BK0995:2026-12-11", False)]
+
+
 def test_ebb_takes_priority_over_mainline(monkeypatch):
     events = [
         _event("sector_mainline", code="BK0995", event_id=1),

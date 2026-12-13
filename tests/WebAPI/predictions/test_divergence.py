@@ -220,7 +220,11 @@ def test_score_is_none_for_divergence_states():
 
 
 def test_unmatched_sector_is_logged(caplog):
-    """m7：无明确规则可套时仍不写行，但日志要能查到丢弃数量。"""
+    """m7：无明确规则可套时仍不写行，且**汇总行**要能查到丢弃数量。
+
+    只断言「无明确规则」不够——逐板块日志在 m7 之前就有同样字样，那样测不出
+    汇总是否新增。这里断言汇总行本身（含分类计数）。
+    """
     yday = _consistent_day(YDAY)
     today = [
         _pool(TODAY, f"sh.60000{i}", seal=60.0) for i in range(4)
@@ -230,4 +234,29 @@ def test_unmatched_sector_is_logged(caplog):
         out = _compute(today, yday)
 
     assert out == []
-    assert any("无明确规则" in record.message for record in caplog.records)
+    summary = [
+        record.message
+        for record in caplog.records
+        if "个板块未写状态行" in record.message
+    ]
+    assert summary, "缺少丢弃汇总日志"
+    assert "无明确规则可套 1" in summary[0]
+
+
+def test_dropped_summary_covers_data_missing_paths(caplog):
+    """m7：数据缺失类丢弃也必须进汇总，不能只统计 else 分支。"""
+    yday = _consistent_day(YDAY)
+    # 今日池行没有封成比 → _is_divergent/_is_consistent 返回 None → 走数据缺失分支
+    today = [_pool(TODAY, "sh.600000", seal=None)]
+
+    with caplog.at_level("INFO", logger="predictions.divergence"):
+        out = _compute(today, yday)
+
+    assert out == []
+    summary = [
+        record.message
+        for record in caplog.records
+        if "个板块未写状态行" in record.message
+    ]
+    assert summary, "数据缺失类丢弃未进汇总"
+    assert "池摘要缺封成比或炸板率 1" in summary[0]
