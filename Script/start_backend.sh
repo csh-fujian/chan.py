@@ -28,6 +28,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
+# 本机私有环境变量（Script/init_mac.sh 生成：PG_DSN / MAIRUI_LICENCE / JWT 密钥等）
+if [ -f "$SCRIPT_DIR/Script/env.local.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$SCRIPT_DIR/Script/env.local.sh"
+fi
+
 # 虚拟环境自动适配：macOS/Linux 为 .venv/bin，Windows(Git Bash) 为 .venv/Scripts
 if [ -x ".venv/bin/python" ]; then
     PY=".venv/bin/python"

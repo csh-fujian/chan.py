@@ -1,0 +1,2020 @@
+{
+ "db_path": "Data/kl_store.duckdb",
+ "source": "mairui",
+ "defaults": {
+  "autype": "QFQ"
+ },
+ "poll_interval_seconds": 60,
+ "trading_sessions": [
+  [
+   "09:30",
+   "11:30"
+  ],
+  [
+   "13:00",
+   "15:00"
+  ]
+ ],
+ "stocks": [
+  {
+   "code": "sh.600000",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600004",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600006",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600007",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600008",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600009",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600010",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600011",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600012",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600015",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600016",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600017",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600018",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600019",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600020",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600021",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600022",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600023",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600025",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600026",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600027",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600028",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600029",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600030",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600031",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600032",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600033",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600035",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600036",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600037",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600038",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600039",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600048",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600050",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600051",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600052",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600054",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600055",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600056",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600057",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600153",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600237",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600333",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600433",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600528",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600612",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600698",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600778",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600860",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.600967",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.601099",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.601360",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.601789",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603002",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603078",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603161",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603231",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603321",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603416",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603601",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603707",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603860",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.603977",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.605166",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.605599",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688001",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688029",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688062",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688093",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688120",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688153",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688182",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688212",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688239",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688276",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688305",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688331",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688363",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688391",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688439",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688501",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688531",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688568",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688597",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688627",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688667",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688699",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688755",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.688798",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sh.689009",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000001",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000037",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000100",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000419",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000519",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000548",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000582",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000626",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000679",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000712",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000753",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000795",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000830",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000886",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000922",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000959",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.000997",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.001225",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.001268",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.001313",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.001360",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.001696",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002022",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002047",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002074",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002101",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002129",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002155",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002181",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002208",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002238",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002264",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002290",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002317",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002345",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002371",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002395",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002421",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002451",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002478",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002510",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002539",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002565",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002591",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002623",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002649",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002676",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002707",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002738",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002771",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002801",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002830",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002858",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002884",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002911",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002939",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002966",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.002992",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.003018",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.003816",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300001",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300035",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300067",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300102",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300136",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300168",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300200",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300233",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300263",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300296",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300331",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300366",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300401",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300432",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300461",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300492",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300522",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300553",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300583",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300612",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300641",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300672",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300700",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300732",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300765",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300792",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300822",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300851",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300880",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300908",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300939",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300969",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.300998",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301027",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301059",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301090",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301122",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301161",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301192",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301223",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301263",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301296",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301326",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301367",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301408",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301505",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301552",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301592",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.301655",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  },
+  {
+   "code": "sz.302132",
+   "kl_types": [
+    "K_WEEK",
+    "K_MON"
+   ],
+   "autypes": [
+    "QFQ"
+   ]
+  }
+ ]
+}

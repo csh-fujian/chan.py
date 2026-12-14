@@ -1,0 +1,82 @@
+{
+ "db_path": "Data/kl_store.duckdb",
+ "source": "mairui",
+ "defaults": {
+  "autype": "NONE"
+ },
+ "poll_interval_seconds": 60,
+ "trading_sessions": [
+  [
+   "09:30",
+   "11:30"
+  ],
+  [
+   "13:00",
+   "15:00"
+  ]
+ ],
+ "stocks": [
+  {
+   "code": "sz.000021",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sz.000027",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sz.000029",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sz.000031",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sz.301123",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  }
+ ],
+ "begin": "20230101",
+ "end": null
+}

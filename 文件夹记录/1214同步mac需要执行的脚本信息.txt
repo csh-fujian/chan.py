@@ -1,0 +1,55 @@
+已完成。给 Mac 用的一键初始化脚本已经写好，并在本机用「全新 PostgreSQL 库」做了端到端验证。
+
+## 新增/修改文件
+
+| 文件 | 作用 |
+|---|---|
+| `Script/init_mac.sh` | **Mac 一键初始化**（幂等，可反复跑）：依赖 → PG 建角色/建库 → 表结构 → DuckDB → 交易日历 → 可选示例行情 → 可选前端/门禁 |
+| `Script/init_db.py` | 跨平台数据库初始化核心：按依赖顺序执行各 store 的惰性 DDL、建 DuckDB 表、拉交易日历、校验关键表 |
+| `.gitignore` | 忽略 `Script/env.local.sh`、`Data/ingest_config.mac*.json` |
+| `Script/start_backend.sh` / `sync_kl.sh` / `sync_stock_meta.sh` | 自动加载 `Script/env.local.sh`（本机 PG_DSN / 证书 / JWT 密钥） |
+
+## Mac 上的用法
+
+代码同步过去后：
+
+```bash
+bash Script/init_mac.sh            # 依赖 + 数据库 + （有证书时）8 只示例日线
+bash Script/init_mac.sh --db-only  # 只建库结构，不联网
+bash Script/init_mac.sh --with-data --source baostock   # 没有麦蕊证书时用免费源
+bash Script/init_mac.sh --full-data                     # 全市场（会二次确认）
+bash Script/init_mac.sh --with-front                     # 额外 npm ci && npm run build
+```
+
+然后：
+
+```bash
+source Script/env.local.sh
+bash Script/start_backend.sh          # http://127.0.0.1:8001/api/health
+cd Front && npm run dev               # http://localhost:5173，admin/admin123
+```
+
+## 初始化顺序（关键设计）
+
+1. 建 PG 角色/库（默认 `chan` / `postgres`，与现有脚本默认 DSN 一致；缺角色时自动创建本地开发用的 `postgres`）；
+2. `WebAPI/init.sql`：RBAC 种子、`chan_stable_prefix`、`chan_user` 等只在该文件里建的表；
+3. 各 store 惰性 DDL：`chan_config`、`strategy_*`、`notify_route`、`push_task` 等；
+4. `update-mac.sql` + `update-win.sql`：Windows 是参考基准库，两侧补列/回填/字典种子都幂等，Mac 新库必须两边都应用；
+5. DuckDB `Data/kl_store.duckdb`（首次自动建库）；
+6. 校验 29 张关键表 + 种子账号 + DuckDB 行数。
+
+排查中发现一个**全新库才会触发的问题**：`monitor_store` 在导入时给 `monitor` 加 `FK → strategy_task`，而 `strategy_task` 由 `strategy_store` 建表。若直接 `import WebAPI.app`，路由导入顺序会先到 `monitor_store`，全新库上报 `relation "strategy_task" does not exist`。脚本已按依赖顺序先导入 `stock_store` / `strategy_store` 再导入 app，规避了这个顺序问题。
+
+## 已验证内容
+
+- 在本地 PG 12 上新建空库，完整跑通：`init.sql` → 34 个惰性建表函数 → `update-mac.sql` → `update-win.sql` → 校验（3 用户 / 3 角色 / 9 权限）；
+- 同一套 SQL/脚本**重跑两遍**均无错误（幂等）；
+- 现有 Windows 库上复跑 `init_db.py --ensure --verify` 正常（DuckDB 1235 万行 / 228 标的可读）；
+- `bash -n` 四个 shell 脚本通过，`ruff`（E4/E7/E9/F）+ compileall 通过。
+
+## 需要你注意
+
+- 这两个新脚本目前**未提交**。要走 git 同步到 Mac，必须先提交/推送（或手动拷贝）。需要我提交的话说一声。
+- `文件夹记录/lisence.md`（麦蕊证书）和 `Data/kl_store.duckdb` 都在 .gitignore 里，**不会随 git 过去**。证书可用 `--licence` 传入或 `export MAIRUI_LICENCE`；想把 Windows 行情带过去，直接拷贝 `Data/kl_store.duckdb` 后重跑脚本即可（会自动补列/建索引）。
+- 仓库索引里 `Front/` 和 `front/` 两种大小写并存；macOS 默认卷不敏感没事，若用大小写敏感卷，脚本会告警，前端构建会缺文件。
+- 脚本里的 brew 安装/启动分支无法在 Windows 上实测（本机验证用的是 Git Bash + 本地 PG 12），Mac 首次建议先跑 `--db-only` 确认库结构，再跑带数据的。

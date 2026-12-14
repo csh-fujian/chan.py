@@ -1,0 +1,262 @@
+{
+ "db_path": "Data/kl_store.duckdb",
+ "source": "mairui",
+ "defaults": {
+  "autype": "NONE"
+ },
+ "poll_interval_seconds": 60,
+ "trading_sessions": [
+  [
+   "09:30",
+   "11:30"
+  ],
+  [
+   "13:00",
+   "15:00"
+  ]
+ ],
+ "stocks": [
+  {
+   "code": "sh.600023",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600025",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600026",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600027",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600028",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600029",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600030",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600031",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600032",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600033",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600035",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600036",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600037",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600038",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600039",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600048",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600050",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600051",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600052",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  },
+  {
+   "code": "sh.600054",
+   "kl_types": [
+    "K_5M",
+    "K_15M",
+    "K_30M",
+    "K_60M"
+   ],
+   "autypes": [
+    "NONE"
+   ]
+  }
+ ],
+ "begin": "20230101",
+ "end": null
+}

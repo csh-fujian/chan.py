@@ -21,6 +21,13 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."          # 固定在仓库根目录执行
+
+# 本机私有环境变量（Script/init_mac.sh 生成：PG_DSN / MAIRUI_LICENCE 等）
+if [ -f "Script/env.local.sh" ]; then
+    # shellcheck disable=SC1091
+    . "Script/env.local.sh"
+fi
+
 export PYTHONPATH=.
 PY=".venv/bin/python"
 LOG_DIR="Log"
