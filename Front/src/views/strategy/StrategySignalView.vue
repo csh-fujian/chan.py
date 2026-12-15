@@ -1213,27 +1213,35 @@ onUnmounted(stopPolling)
 }
 /* ---- 视图 Tab ---- */
 .view-tabs {
-  display: flex;
-  gap: var(--sp-sm);
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
 }
 .tab-btn {
-  padding: 6px 16px;
+  padding: 7px 18px;
   font-size: 13px;
   color: var(--text-secondary);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-base);
-  border-radius: var(--r-md);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
 }
 .tab-btn:hover {
   color: var(--text-primary);
+  background: var(--bg-surface-hover);
 }
 .tab-btn.is-active {
   color: var(--accent-hover);
   background: var(--accent-dim);
   border-color: var(--accent-border);
-  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  font-weight: 600;
 }
 /* ---- 任务列表 ---- */
 .task-view {

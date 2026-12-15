@@ -1525,8 +1525,9 @@ onBeforeUnmount(() => {
 .monitor-page {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2xl);           /* 24px — 统计卡/搜索/表格/图表之间更明确的层级间隔 */
+  gap: var(--sp-lg);
   flex: 1;
+  min-width: 0;
 }
 /* ---- 分组树（monitor-group-change 任务组 4，对齐 WatchlistView 样式模式） ---- */
 .group-create-btn {

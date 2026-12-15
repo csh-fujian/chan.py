@@ -1,8 +1,11 @@
 <template>
-  <div class="seg">
+  <div class="seg" role="tablist">
     <button
       v-for="item in items"
       :key="item.value"
+      type="button"
+      role="tab"
+      :aria-selected="modelValue === item.value"
       class="seg__item"
       :class="{ 'is-active': modelValue === item.value }"
       @click="emit('update:modelValue', item.value)"

@@ -9,15 +9,38 @@ html, body, #app {
 }
 
 #app {
-  min-width: 1200px;
+  width: 100%;
+  min-width: 0;
 }
 
 /* Vue Router 过渡 */
 .router-fade-enter-active,
 .router-fade-leave-active {
-  transition: opacity 0.18s ease;
+  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.router-fade-enter-from,
+.router-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
 .router-fade-leave-to {
   opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* 页面通用头部（需要时在各页内组合使用） */
+.page-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-md);
+  flex-wrap: wrap;
+}
+.page-heading__title {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+.page-heading__sub {
+  font-size: 12px;
+  color: var(--text-muted);
 }

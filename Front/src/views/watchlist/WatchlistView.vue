@@ -62,7 +62,7 @@
     <!-- 右侧主面板 -->
     <div class="main-panel">
       <!-- 工具条 -->
-      <div class="toolbar reveal reveal--2">
+      <div class="toolbar watchlist-toolbar reveal reveal--2">
         <!-- 股票搜索：模糊下拉选 code，点「搜索」才触发查询 -->
         <el-autocomplete
           ref="acRef"
@@ -73,7 +73,7 @@
           placeholder="搜索代码 / 名称 / 拼音"
           :prefix-icon="Search"
           clearable
-          style="width: 240px"
+          style="width: 260px"
           @select="onSelectSuggestion"
         >
           <template #default="{ item }">
@@ -103,7 +103,12 @@
       </div>
 
       <!-- 股票表格 -->
-      <div class="panel reveal reveal--3" v-loading="loading">
+      <div class="panel watchlist-table-panel reveal reveal--3" v-loading="loading">
+        <div class="panel__head">
+          <span>{{ activeFolderName }}</span>
+          <span class="panel__sub">共 {{ folderStocks.length }} 只 · 双击行进入 K 线</span>
+          <span class="spacer"></span>
+        </div>
         <div class="tbl-wrap" ref="tblWrapRef">
           <el-table
             :data="pagedStocks"
@@ -421,6 +426,11 @@ const totalCount = computed(() => {
   const set = new Set<string>()
   folders.value.forEach((f) => f.codes.forEach((c) => set.add(c)))
   return set.size
+})
+
+const activeFolderName = computed(() => {
+  if (activeKey.value === 'all') return '全部自选'
+  return folders.value.find((f) => String(f.id) === activeKey.value)?.name ?? '自选'
 })
 
 async function loadFolders() {
@@ -1059,17 +1069,26 @@ onBeforeUnmount(() => {
 <style scoped>
 .watchlist-layout {
   display: flex;
-  gap: var(--sp-lg);
+  gap: var(--sp-xl);
   align-items: stretch;
   flex: 1;
   min-height: 0;
 }
 .folder-panel {
-  width: 220px;
+  width: 232px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
 }
+
+.watchlist-toolbar {
+  padding: 12px 14px;
+  background: linear-gradient(180deg, var(--bg-surface-2), var(--bg-surface));
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel), var(--shadow-highlight);
+}
+.watchlist-table-panel { min-height: 320px; }
 .folder-panel .tree {
   flex: 1;
   overflow-y: auto;

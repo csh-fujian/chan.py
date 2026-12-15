@@ -57,7 +57,7 @@
     <div class="main-panel">
       <div class="bsp-page">
         <!-- 查询筛选区：股票搜索（模糊下拉选 code）| 周期 | 日期 | 买卖点类型 | 方向 -->
-        <div class="toolbar reveal reveal--1">
+        <div class="toolbar bsp-filter-bar reveal reveal--1">
           <!-- 股票搜索（最前）：输入模糊匹配下拉，选中后锁定精确 code，点「查询」才触发 -->
           <el-autocomplete
             ref="acRef"
@@ -68,7 +68,7 @@
             placeholder="代码 / 名称 / 拼音"
             :prefix-icon="Search"
             clearable
-            style="width: 180px"
+            class="f-section f-code"
             @select="onSelectSuggestion"
             @clear="onKeywordClear"
           >
@@ -84,7 +84,7 @@
               </div>
             </template>
           </el-autocomplete>
-          <el-select v-model="query.kl_type" placeholder="周期" style="width: 110px" @change="onQueryChange">
+          <el-select v-model="query.kl_type" placeholder="周期" class="f-kl" @change="onQueryChange">
             <el-option v-for="kl in klOptions" :key="kl.value" :label="kl.label" :value="kl.value" />
           </el-select>
           <!-- 日期范围条件（D7/D9）：默认最近三个交易日；双端齐备按闭区间过滤，清空后恢复全期 -->
@@ -96,10 +96,10 @@
             end-placeholder="结束日期"
             unlink-panels
             clearable
-            style="width: 220px"
+            class="f-date"
             @change="onQueryChange"
           />
-          <el-select v-model="query.bsp_type" placeholder="买卖点类型" style="width: 130px" @change="onQueryChange">
+          <el-select v-model="query.bsp_type" placeholder="买卖点类型" class="f-type" @change="onQueryChange">
             <el-option label="全部类型" value="" />
             <el-option v-for="t in ALL_BSP_LABELS" :key="t" :label="t" :value="t" />
             <!-- 介入点伪类型（chan-entry-point-candidate 5.3）：值直传后端伪类型参数 -->
@@ -107,41 +107,43 @@
           </el-select>
           <!-- 级别条件（bsp-page-level-filter-and-batch-monitor D2/D3）：确认阶梯级别单选，
                选项按判定顺序 L4 > L3 > L1 > L2；无「未定级」——存量行按 is_sure 兜底后必为 L4 或 L2 -->
-          <el-select v-model="query.ladder" placeholder="级别" style="width: 130px" @change="onQueryChange">
+          <el-select v-model="query.ladder" placeholder="级别" class="f-ladder" @change="onQueryChange">
             <el-option label="全部级别" value="" />
             <el-option v-for="l in ladderOptions" :key="l.value" :label="l.label" :value="l.value" />
           </el-select>
-          <el-select v-model="query.direction" placeholder="方向" style="width: 100px" @change="onQueryChange">
+          <el-select v-model="query.direction" placeholder="方向" class="f-dir" @change="onQueryChange">
             <el-option label="全部方向" value="" />
             <el-option label="买" value="buy" />
             <el-option label="卖" value="sell" />
           </el-select>
           <!-- 确认状态筛选（bsp-sure-annotation D4）：默认全部=不传参数；选择后带 sure 参数请求并重置分页 -->
-          <el-select v-model="query.sure" placeholder="确认状态" style="width: 110px" @change="onQueryChange">
+          <el-select v-model="query.sure" placeholder="确认状态" class="f-sure" @change="onQueryChange">
             <el-option label="全部状态" value="" />
             <el-option label="已确认" value="confirmed" />
             <el-option label="未确认" value="preview" />
           </el-select>
-          <button class="btn btn--primary" @click="onQuery">查询</button>
-          <button class="btn btn--default" @click="onReset">重置</button>
+          <div class="f-actions">
+            <button class="btn btn--primary" @click="onQuery">查询</button>
+            <button class="btn btn--default" @click="onReset">重置</button>
+          </div>
         </div>
 
         <!-- 操作工具条 -->
-        <div class="toolbar reveal reveal--2">
-          <span class="text-secondary" style="font-size: 12px">
+        <div class="toolbar bsp-action-bar reveal reveal--2">
+          <span class="selection-count">
             已选 <span class="num">{{ selectedCount }}</span> 项
           </span>
           <span class="spacer"></span>
-          <button class="btn btn--default" :disabled="!hasSelected" @click="onBatchWatchlist">
+          <button class="btn btn--default btn--sm" :disabled="!hasSelected" @click="onBatchWatchlist">
             批量加入自选
           </button>
-          <button class="btn btn--default" :disabled="!hasSelected" @click="onBatchMonitor">
+          <button class="btn btn--default btn--sm" :disabled="!hasSelected" @click="onBatchMonitor">
             加入监控
           </button>
         </div>
 
         <!-- 结果区 -->
-        <div class="panel reveal reveal--3">
+        <div class="panel bsp-result-panel reveal reveal--3">
           <el-tabs v-model="activeTab" class="bsp-tabs">
             <el-tab-pane label="结果列表" name="list">
               <div class="tbl-wrap" v-loading="loading">
@@ -1649,9 +1651,62 @@ onBeforeUnmount(() => {
 .bsp-page {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-lg);
+  gap: var(--sp-md);
   flex: 1;
+  min-width: 0;
 }
+
+.bsp-filter-bar {
+  padding: 12px 14px;
+  background: linear-gradient(180deg, var(--bg-surface-2), var(--bg-surface));
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel), var(--shadow-highlight);
+  gap: 8px;
+}
+.bsp-filter-bar :deep(.f-code) { width: 184px; }
+.bsp-filter-bar :deep(.f-kl) { width: 98px; }
+.bsp-filter-bar :deep(.f-date) {
+  width: 228px;
+  flex: 0 1 228px;
+}
+.bsp-filter-bar :deep(.f-date.el-date-editor) {
+  min-width: 210px;
+}
+.bsp-filter-bar :deep(.f-type) { width: 126px; }
+.bsp-filter-bar :deep(.f-ladder) { width: 112px; }
+.bsp-filter-bar :deep(.f-dir) { width: 98px; }
+.bsp-filter-bar :deep(.f-sure) { width: 108px; }
+.bsp-filter-bar :deep(.el-input__wrapper),
+.bsp-filter-bar :deep(.el-select__wrapper),
+.bsp-filter-bar :deep(.el-range-editor.el-input__wrapper) {
+  background: var(--bg-input) !important;
+  border-radius: var(--r-md);
+}
+.f-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.bsp-action-bar {
+  padding: 0 4px;
+  min-height: 28px;
+}
+.selection-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  border-radius: var(--r-full);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.selection-count .num { color: var(--accent-hover); font-weight: 600; }
+
+.bsp-result-panel { min-width: 0; }
+.bsp-result-panel :deep(.el-tabs__header) { margin-bottom: 0; }
+.bsp-result-panel :deep(.el-tabs__content) { padding: 0; }
 
 /* ---- 证据强度列（chan-bsp-grading）------------------------------------
    表格里给「85 较强」这种两段式缩写：数字供横向比较，定性供快速分档。

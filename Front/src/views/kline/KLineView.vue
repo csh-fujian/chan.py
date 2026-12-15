@@ -679,38 +679,37 @@ onBeforeUnmount(() => {
 .kline-page {
   display: flex;
   flex-direction: column;
-  /* AppShell content 区有 topnav(52px) + content padding(24px*2)，填满剩余视口 */
-  height: calc(100vh - var(--topnav-h) - var(--sp-2xl) * 2);
-  min-height: 520px;
+  height: calc(100vh - var(--topnav-h) - var(--sp-xl) - var(--sp-3xl));
+  min-height: 560px;
   gap: var(--sp-sm);
 }
 
 .topbar {
   display: flex;
   align-items: center;
-  gap: var(--sp-md);
-  height: var(--topbar-h);
-  padding: 0 var(--sp-lg);
-  border-bottom: 1px solid var(--border-base);
-  background: var(--bg-surface);
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: var(--topbar-h);
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: linear-gradient(180deg, var(--bg-surface-2), var(--bg-surface));
+  box-shadow: var(--shadow-panel), var(--shadow-highlight);
   flex-shrink: 0;
   position: relative;
   z-index: 20;
 }
-.topbar .topbar__spacer { flex: 1; }
+.topbar .topbar__spacer { flex: 1; min-width: 8px; }
 
 .code-field {
-  width: 220px;
+  width: 200px;
 }
 .code-field :deep(.el-autocomplete) {
   width: 100%;
 }
 .code-field :deep(.el-input__wrapper) {
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 1px var(--border-base) inset;
-}
-.code-field :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px var(--accent-base) inset, 0 0 14px var(--accent-glow);
+  background: var(--bg-input);
+  border-radius: var(--r-md);
 }
 .code-field :deep(.el-input__inner) {
   font-family: var(--font-mono);
@@ -746,26 +745,12 @@ onBeforeUnmount(() => {
 }
 
 .period-select {
-  width: 110px;
-}
-.period-select :deep(.el-select__wrapper) {
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 1px var(--border-base) inset;
-}
-.period-select :deep(.el-select__wrapper.is-focused) {
-  box-shadow: 0 0 0 1px var(--accent-base) inset, 0 0 14px var(--accent-glow);
+  width: 102px;
 }
 
 /* 日期定位选择器（顶栏） */
 .range-picker {
-  width: 170px;
-}
-.range-picker :deep(.el-input__wrapper) {
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 1px var(--border-base) inset;
-}
-.range-picker :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px var(--accent-base) inset, 0 0 14px var(--accent-glow);
+  width: 152px;
 }
 .range-picker :deep(.el-input__inner) {
   font-family: var(--font-mono);
@@ -778,19 +763,21 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
-  background: var(--bg-surface);
+  background: var(--bg-input);
   border: 1px solid var(--border-base);
   border-radius: var(--r-md);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 12.5px;
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease,
+    color var(--dur-fast) ease;
   white-space: nowrap;
 }
 .indicator-trigger:hover {
   border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
 }
 .indicator-trigger__label {
   color: var(--text-secondary);
@@ -798,15 +785,15 @@ onBeforeUnmount(() => {
 .indicator-trigger__val {
   color: var(--accent-hover);
   font-family: var(--font-mono);
-  font-size: 12px;
-  max-width: 96px;
+  font-size: 11.5px;
+  max-width: 88px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .indicator-trigger__chev {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   color: var(--text-disabled);
 }
 
@@ -927,15 +914,16 @@ onBeforeUnmount(() => {
 }
 
 .kline-side {
-  width: 320px;
+  width: 300px;
   flex-shrink: 0;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-base);
-  border-radius: var(--r-md);
+  background: linear-gradient(180deg, var(--bg-surface-2), var(--bg-surface) 80px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel), var(--shadow-highlight);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.24s ease;
+  transition: width 0.24s var(--ease-out), border-color 0.24s ease;
 }
 .kline-side.is-collapsed {
   width: 0;
@@ -945,7 +933,7 @@ onBeforeUnmount(() => {
 .kline-side__tabs {
   display: flex;
   gap: 2px;
-  border-bottom: 1px solid var(--border-base);
+  border-bottom: 1px solid var(--border-subtle);
   padding: 0 var(--sp-sm);
   flex-shrink: 0;
 }
@@ -971,6 +959,9 @@ onBeforeUnmount(() => {
   min-height: 320px;
   position: relative;
   overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel);
 }
 .chart__tag {
   position: absolute;
