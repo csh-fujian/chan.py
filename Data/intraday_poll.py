@@ -20,9 +20,11 @@
 
 import argparse
 import logging
+import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import pandas as pd
@@ -35,6 +37,12 @@ from ChanAnalyse.DataAPI.RecomputeCursor import MemoryCursor, RecomputeCursor
 log = logging.getLogger("intraday_poll")
 
 BACKOFF_BASE = 2.0  # 指数退避基数（秒），封顶 64 * BASE
+
+#: 麦蕊盘中轮询的默认并发。MairuiClient 另行统一限速（默认 90 QPS）；
+#: akshare 备份源保持串行（requests/akshare 调用不保证线程安全）。
+DEFAULT_MAIRUI_WORKERS = 64
+MAX_MAIRUI_WORKERS = 256
+MAIRUI_WORKERS_ENV = "MAIRUI_WORKERS"
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +111,7 @@ class CMairuiToday:
         if period is None:
             raise ValueError(f"MairuiAPI 不支持该级别：{self.k_type}")
 
-        # 与 CMairui 共用证书与限速客户端：同一进程内顺序请求共享最小间隔。
+        # 与 CMairui 共用证书与限速客户端：并发请求共享线程安全限速器。
         mcode = to_mairui_code(self.code)
         licence = CMairui._licence()
         client = CMairui._client_for()
@@ -147,11 +155,11 @@ class CMairuiToday:
 
     # ------------------------------------------------------------------ 生命周期
     @classmethod
-    def do_init(cls):
+    def do_init(cls, max_qps=None):
         """启动期校验证书并建立共享客户端（委托 ``CMairui``；缺证书抛 ``RuntimeError``）。"""
         from ChanAnalyse.DataAPI.MairuiAPI import CMairui
 
-        CMairui.do_init()
+        CMairui.do_init(max_qps=max_qps)
 
     @classmethod
     def do_close(cls):
@@ -274,14 +282,84 @@ def exclude_st_codes_from_cfg(cfg: dict, pg_dsn: str) -> list[str]:
     return st_codes
 
 
+def _resolve_workers(cfg, source, workers=None) -> int:
+    """解析盘中轮询并发数；只有麦蕊路径允许并发，akshare 固定串行。"""
+    if source != "mairui":
+        return 1
+    if workers is None:
+        workers = cfg.get("workers")
+    if workers is None:
+        workers = os.environ.get(MAIRUI_WORKERS_ENV, DEFAULT_MAIRUI_WORKERS)
+    try:
+        workers = int(workers)
+    except (TypeError, ValueError):
+        log.warning("workers 不是整数（%r），回退默认 %d", workers, DEFAULT_MAIRUI_WORKERS)
+        return DEFAULT_MAIRUI_WORKERS
+    if workers > MAX_MAIRUI_WORKERS:
+        log.warning("workers=%d 超过上限 %d，按上限执行", workers, MAX_MAIRUI_WORKERS)
+        workers = MAX_MAIRUI_WORKERS
+    return max(1, workers)
+
+
 def run_once(cfg, store, minute_cls, cursor, recompute_fn, now, backoff=None, begin=None,
-             source=None):
+             source=None, workers=None):
     """一轮拉取：对每只股票拉取已收盘 bar、落库、推进重算游标。
 
     单股失败不影响其余（隔离），并按指数退避延后重试。
+    麦蕊路径用线程池并发发起 HTTP 拉取（默认 64 个任务；请求速率由
+    ``MairuiClient`` 的全局限速器控制），落库/游标/重算仍在主线程串行执行，
+    避免 CChan 重算与游标共享状态出现并发问题。
     返回更新后的 backoff 状态字典。
     """
     backoff = backoff if backoff is not None else {}
+    workers = _resolve_workers(cfg, source, workers)
+    if workers > 1:
+        ready = []
+        for job in iter_intraday_jobs(cfg, minute_cls):
+            code, kt, au = job
+            key = (code, kt.name, au.name)
+            bf = backoff.get(key)
+            if bf and time.time() < bf["next_retry"]:
+                continue  # 仍在退避窗口内，本轮跳过
+            ready.append(job)
+        if not ready:
+            return backoff
+
+        def _fetch(job):
+            code, kt, au = job
+            try:
+                return job, poll_once(
+                    minute_cls, code, kt, au, store, now, begin=begin, source=source
+                ), None
+            except Exception as exc:  # noqa: BLE001 - 单股失败隔离
+                return job, None, exc
+
+        with ThreadPoolExecutor(
+            max_workers=min(workers, len(ready)), thread_name_prefix="mairui-poll"
+        ) as pool:
+            futures = [pool.submit(_fetch, job) for job in ready]
+            for future in as_completed(futures):
+                job, wm, exc = future.result()
+                code, kt, au = job
+                key = (code, kt.name, au.name)
+                if exc is not None:
+                    log.error("[%s/%s/%s] 盘中拉取失败：%s", code, kt.name, au.name, exc)
+                    bf = backoff.get(key, {"failures": 0, "next_retry": 0.0})
+                    bf["failures"] += 1
+                    bf["next_retry"] = (
+                        time.time() + BACKOFF_BASE * (2 ** min(bf["failures"] - 1, 6))
+                    )
+                    backoff[key] = bf
+                    continue
+                backoff.pop(key, None)  # 成功即重置
+                if wm is not None:
+                    last = cursor.get(code, kt.name, au.name)
+                    if last is None or wm > last:
+                        if recompute_fn is not None:
+                            recompute_fn(code, kt, au)
+                        cursor.set(code, kt.name, au.name, wm)
+        return backoff
+
     for code, kt, au in iter_intraday_jobs(cfg, minute_cls):
         key = (code, kt.name, au.name)
         bf = backoff.get(key)
@@ -341,7 +419,8 @@ def resolve_minute_source(source: str):
 
 
 def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *, source=None,
-             poll_interval=None, sessions=None, max_iterations=None, sleep_fn=time.sleep):
+             poll_interval=None, sessions=None, max_iterations=None, sleep_fn=time.sleep,
+             workers=None):
     """盘中轮询主循环：交易时段内反复 run_once，间隔 poll_interval 秒。"""
     poll_interval = poll_interval or cfg.get("poll_interval_seconds", 60)
     sessions = sessions or cfg.get("trading_sessions", [["09:30", "11:30"], ["13:00", "15:00"]])
@@ -352,7 +431,7 @@ def run_loop(cfg, store, minute_cls, cursor, recompute_fn=None, *, source=None,
         now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         if is_in_session(now_dt, sessions):
             backoff = run_once(cfg, store, minute_cls, cursor, recompute_fn, now,
-                               backoff=backoff, source=source)
+                               backoff=backoff, source=source, workers=workers)
         else:
             log.debug("非交易时段，跳过本轮")
         i += 1
@@ -368,6 +447,12 @@ def build_arg_parser():
     p.add_argument("--pg-dsn", default=None, help="PostgreSQL 连接串；用于排除 ST 股票（必需），缺省/不可达则失败关闭")
     p.add_argument("--source", choices=("mairui", "akshare"), default="mairui",
                    help="分钟数据源：mairui=麦蕊当日分钟增量（默认，一次拿全当日 bar），akshare=东财分钟线")
+    p.add_argument("--workers", type=int, default=None,
+                   help="麦蕊分钟拉取并发任务数（默认 %d；akshare 强制串行；"
+                        "也可用环境变量 %s）" % (DEFAULT_MAIRUI_WORKERS, MAIRUI_WORKERS_ENV))
+    p.add_argument("--max-qps", type=float, default=None,
+                   help="麦蕊请求速率上限（次/秒；默认 90 = 5400/分钟；0=不限；"
+                        "也可用 MAIRUI_MAX_QPS）")
     p.add_argument("--once", action="store_true", help="只跑一轮后退出（而非常驻循环）")
     p.add_argument("--no-recompute", action="store_true", help="仅落库不触发重算")
     p.add_argument("--verbose", action="store_true", help="打印 DEBUG 日志")
@@ -397,7 +482,10 @@ def main(argv=None):
     # 启动期校验（失败关闭）：缺证书/配置错误直接非零退出，避免每只股票每轮
     # 打一条 ERROR、无限退避、零落库而 --once 仍返回 0。akshare 的 do_init 为空操作。
     try:
-        minute_cls.do_init()
+        if args.source == "mairui" and args.max_qps is not None:
+            minute_cls.do_init(max_qps=args.max_qps)
+        else:
+            minute_cls.do_init()
     except RuntimeError as e:
         log.error("分钟数据源初始化失败：%s", e)
         return 1
@@ -409,11 +497,12 @@ def main(argv=None):
         if args.once:
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             run_once(cfg, store, minute_cls, cursor, recompute_fn, now,
-                     source=args.source)
+                     source=args.source, workers=args.workers)
         else:
             run_loop(cfg, store, minute_cls, cursor, recompute_fn,
                      source=args.source,
-                     poll_interval=cfg.get("poll_interval_seconds", 60))
+                     poll_interval=cfg.get("poll_interval_seconds", 60),
+                     workers=args.workers)
     return 0
 
 

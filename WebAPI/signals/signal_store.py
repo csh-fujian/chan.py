@@ -946,5 +946,13 @@ def _round(value, digits: int) -> float | None:
 
 def _json(payload) -> str:
     import json
+    from decimal import Decimal
 
-    return json.dumps(payload or {}, ensure_ascii=False)
+    def _default(value):
+        # PG NUMERIC（如由 WebAPI/init.sql 预建的 bsp_index.price / monitor.entry_price）
+        # 读回是 Decimal，标准 json 不认；写入 JSONB 前统一转 float。
+        if isinstance(value, Decimal):
+            return float(value)
+        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+    return json.dumps(payload or {}, ensure_ascii=False, default=_default)

@@ -138,6 +138,15 @@ def _ensure_tables():
                 )
                 """
             )
+            # 由 WebAPI/init.sql 预建（或历史库遗留）的 bsp_index 没有这两列：
+            # 只靠上面的 CREATE TABLE IF NOT EXISTS 补不上，首次 catch-up 写
+            # is_sure 会报 "column is_sure does not exist"。这里惰性补列。
+            cur.execute(
+                "ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS is_sure BOOLEAN NOT NULL DEFAULT TRUE"
+            )
+            cur.execute(
+                "ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS ladder VARCHAR(32)"
+            )
             # 介入点候选三列（chan-entry-point-candidate）：惰性补列，幂等。
             # `entry_point` 标记介入点成立（暂存时点语义，随重算可翻转），
             # `entry_method`（'qjt' 区间套 / 'aux' 辅助确认）、`entry_level`

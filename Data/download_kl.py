@@ -28,7 +28,9 @@ import argparse
 import logging
 import os
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 
 import pandas as pd
@@ -62,6 +64,15 @@ log = logging.getLogger("download_kl")
 # BaoStock 免费接口默认请求间隔（秒）。全量灌数每股一次请求，串行 sleep 避免触发限频。
 # 0.5s（≈2 QPS）为稳妥值；更保守可 --sleep 1.0。
 DEFAULT_REQUEST_INTERVAL = 0.5
+
+# ---- 麦蕊并发（钻石版 6000 次/分钟）----
+# 一个任务 = 一个 (code, kl_type, autype) 拉取。网络 I/O 由线程池并发，
+# MairuiClient 内部再用线程安全的全局均匀限速器控制总请求速率。
+# 默认 64 个在途任务 + 90 QPS（5400/分钟，留 10% 余量）；可用 --workers /
+# --max-qps 或 MAIRUI_WORKERS / MAIRUI_MAX_QPS 覆盖。BaoStock 备份源保持串行。
+DEFAULT_MAIRUI_WORKERS = 64
+MAX_MAIRUI_WORKERS = 256
+MAIRUI_WORKERS_ENV = "MAIRUI_WORKERS"
 
 # ---- 失败退避 / 重试 / 会话重连 ----
 # 背景：2026-09-21 批量灌数在 21:16:03 被 BaoStock 掐断连接后，脚本对剩余
@@ -153,11 +164,11 @@ def _source_api_class(source):
 MAIRUI_INNER_RETRIES = 0
 
 
-def init_source(source):
+def init_source(source, *, max_qps=None):
     """按数据源初始化（麦蕊把内层重试设为 0，统一交给外层）。"""
     api_cls = _source_api_class(source)
     if normalize_source(source) == "mairui":
-        api_cls.do_init(retries=MAIRUI_INNER_RETRIES)
+        api_cls.do_init(retries=MAIRUI_INNER_RETRIES, max_qps=max_qps)
     else:
         api_cls.do_init()
     return api_cls
@@ -542,14 +553,133 @@ def ingest(code, k_type, autype, store: KLineStore, *, begin=None, end=None,
 # ---------------------------------------------------------------------------
 # 配置驱动批量灌数 + 可观测
 # ---------------------------------------------------------------------------
+def _resolve_mairui_workers(cfg: dict, src: str) -> int:
+    """解析批量并发数；BaoStock 备份源强制串行（会话/限频不适合并发）。"""
+    if normalize_source(src) != "mairui":
+        return 1
+    raw = cfg.get("workers")
+    if raw is None:
+        raw = os.environ.get(MAIRUI_WORKERS_ENV, DEFAULT_MAIRUI_WORKERS)
+    try:
+        workers = int(raw)
+    except (TypeError, ValueError):
+        log.warning("workers 不是整数（%r），回退默认 %d", raw, DEFAULT_MAIRUI_WORKERS)
+        return DEFAULT_MAIRUI_WORKERS
+    if workers > MAX_MAIRUI_WORKERS:
+        log.warning("workers=%d 超过上限 %d，按上限执行", workers, MAX_MAIRUI_WORKERS)
+        workers = MAX_MAIRUI_WORKERS
+    return max(1, workers)
+
+
+class _IngestBatchState:
+    """并发/串行共享的批量状态：结果、连续失败退避、中止信号。"""
+
+    def __init__(self, results: dict, abort_after: int, src: str):
+        self.results = results
+        self.abort_after = abort_after
+        self.src = src
+        self.lock = threading.Lock()
+        self.fail_streak = 0
+        self.backoff_level = 0
+        self.abort = threading.Event()
+
+    def on_success(self, key, result):
+        with self.lock:
+            self.results[key] = result
+            self.fail_streak = 0
+            self.backoff_level = 0
+
+    def on_failure(self, key, code, kt, au, exc):
+        with self.lock:
+            self.results[key] = {"status": "failed", "error": str(exc)}
+            self.fail_streak += 1
+            self.backoff_level += 1
+            fail_streak = self.fail_streak
+            backoff_level = self.backoff_level
+        log.error("[%s/%s/%s] 失败：%s", code, kt.name, au.name, exc)
+        # 失败也要退避：连接失效时剩余任务会以千级 QPS 秒失败
+        wait = min(
+            BACKOFF_BASE_SECONDS * (2 ** (backoff_level - 1)),
+            BACKOFF_MAX_SECONDS,
+        )
+        log.warning("连续失败 %d 次，退避 %.0fs 后继续", fail_streak, wait)
+        time.sleep(wait)
+        if backoff_level >= SESSION_RESET_AFTER:
+            try:
+                relogin_for(self.src, "连续失败 %d 次" % fail_streak)
+                with self.lock:
+                    self.backoff_level = 0
+            except Exception as re_err:
+                log.error("重连数据源失败：%s", re_err)
+        if fail_streak >= self.abort_after:
+            self.abort.set()
+
+
+def _ingest_one_job(code, kt, au, *, cfg, src, db_path, cal, sleep, retries,
+                    skip_fresh, bar_lag_minutes):
+    """处理单个 (code, kl_type, autype) 任务；返回 (key, result)。"""
+    key = (code, kt.name, au.name)
+    job_stats = {}
+    # 每个任务单独开合连接：DuckDB 的读写锁是「读写互斥」（read_only
+    # 连接也一样打不开），整批持锁会让后端在整个灌数期间读不到数据。
+    with KLineStore(db_path) as store:
+        n = ingest(
+            code, kt, au, store,
+            begin=cfg.get("begin"), end=cfg.get("end"),
+            full=cfg.get("full", False),
+            chunk_days=cfg.get("chunk_days"),
+            cal=cal,
+            check_gaps=cfg.get("check_gaps", False),
+            sleep=sleep,
+            manage_auth=False,
+            retries=retries,
+            skip_fresh=skip_fresh,
+            bar_lag_minutes=bar_lag_minutes,
+            stats=job_stats,
+            source=src,
+        )
+    if job_stats.get("skipped"):
+        # 已是最新：不算失败（本身就没发请求）
+        result = {"status": "skipped", "rows": 0}
+    else:
+        result = {"status": "ok", "rows": n}
+        log.info("[%s] 完成，写入 %d 行", code, n)
+    # 新增/更新的标的同步进 PG stock 表，K 线页搜索下拉才能搜到。
+    # 失败不影响灌数结果（PG 只是交互层的索引，DuckDB 才是数据本体）。
+    sync_pg_stock_master(code, kt.name, au.name)
+    return key, result
+
+
+def _process_job(job, *, state, cfg, src, db_path, cal, sleep, retries,
+                 skip_fresh, bar_lag_minutes):
+    if state.abort.is_set():
+        return
+    code, kt, au = job
+    key = (code, kt.name, au.name)
+    try:
+        key, result = _ingest_one_job(
+            code, kt, au, cfg=cfg, src=src, db_path=db_path, cal=cal, sleep=sleep,
+            retries=retries, skip_fresh=skip_fresh, bar_lag_minutes=bar_lag_minutes,
+        )
+    except Exception as exc:  # noqa: BLE001 - 每条目失败隔离
+        state.on_failure(key, code, kt, au, exc)
+        return
+    state.on_success(key, result)
+
+
 def ingest_from_config(cfg: dict) -> dict:
     """按配置文件批量灌数，逐条目失败隔离，返回每条目结果。
 
     数据源取 ``cfg["source"]``（mairui/baostock）；未给时沿用 LEGACY_SOURCE
     （BaoStock）以兼容既有调用，命令行入口会先补上缺省源（mairui）。
 
-    登录/登出只做一次（复用数据源的类级会话/客户端），每股之间按
-    request_interval_seconds 限频 sleep，避免全量跑触发数据源限频。
+    麦蕊并发模型（2026-12 起，适配钻石版 6000 次/分钟）：
+    - 一个任务 = 一个 ``(code, kl_type, autype)``；默认 64 个在途任务；
+    - HTTP 层由 ``MairuiClient`` 的线程安全均匀限速器控制（默认 90 QPS）；
+    - 任务之间不再逐个 ``request_interval_seconds`` sleep；该字段仅对
+      BaoStock 生效（免费源仍需串行限频）；
+    - ``workers``/``max_qps`` 可来自配置或命令行；BaoStock 强制串行；
+    - DuckDB 写由 ``KLineStore`` 的进程内锁串行化，网络拉取仍是并发的。
 
     失败处理（针对 2026-09-21 被掐断连接后 11 秒秒失败 2 万条的事故）：
     - 任务失败同样指数退避，禁止零等待连打；
@@ -562,80 +692,60 @@ def ingest_from_config(cfg: dict) -> dict:
 
     db_path = cfg.get("db_path", DEFAULT_DB_PATH)
     cal = get_calendar()
-    sleep = cfg.get("request_interval_seconds", DEFAULT_REQUEST_INTERVAL)
+    # 麦蕊的节奏由客户端限速器统一控制；旧配置里的 request_interval_seconds
+    # 只保留给 BaoStock（0.5s ≈ 2 QPS 的免费源限频）。
+    sleep = (
+        0.0
+        if normalize_source(src) == "mairui"
+        else cfg.get("request_interval_seconds", DEFAULT_REQUEST_INTERVAL)
+    )
     retries = cfg.get("retry_attempts", DEFAULT_RETRY_ATTEMPTS)
     abort_after = cfg.get("max_consecutive_failures", ABORT_AFTER)
     skip_fresh = cfg.get("skip_fresh", True)
     bar_lag_minutes = cfg.get("bar_lag_minutes", DEFAULT_BAR_LAG_MINUTES)
-    results = {}
-    fail_streak = 0   # 连续失败任务数：只有成功才清零，达到阈值中止批量
-    backoff_level = 0  # 退避档位：成功或重连数据源成功后清零
-    init_source(src)
+    workers = _resolve_mairui_workers(cfg, src)
+    max_qps = cfg.get("max_qps")
+    results: dict = {}
+    state = _IngestBatchState(results, abort_after, src)
+    init_source(src, max_qps=max_qps)
     try:
-        for code, kt, au in iter_ingest_jobs(cfg, source=src):
-            key = (code, kt.name, au.name)
-            try:
-                # 每个任务单独开合连接：DuckDB 的读写锁是「读写互斥」（read_only
-                # 连接也一样打不开），整批持锁会让后端在整个灌数期间读不到数据。
-                # 按任务开合把独占锁窗口压缩到秒级，读方（KLineStore 锁重试）可穿插进来。
-                job_stats = {}
-                with KLineStore(db_path) as store:
-                    n = ingest(
-                        code, kt, au, store,
-                        begin=cfg.get("begin"), end=cfg.get("end"),
-                        full=cfg.get("full", False),
-                        chunk_days=cfg.get("chunk_days"),
-                        cal=cal,
-                        check_gaps=cfg.get("check_gaps", False),
-                        sleep=sleep,
-                        manage_auth=False,
-                        retries=retries,
-                        skip_fresh=skip_fresh,
-                        bar_lag_minutes=bar_lag_minutes,
-                        stats=job_stats,
-                        source=src,
-                    )
-                if job_stats.get("skipped"):
-                    # 已是最新：既不算失败也不重置退避档位（本身就没发请求）
-                    results[key] = {"status": "skipped", "rows": 0}
-                else:
-                    results[key] = {"status": "ok", "rows": n}
-                    log.info("[%s] 完成，写入 %d 行", code, n)
-                # 新增/更新的标的同步进 PG stock 表，K 线页搜索下拉才能搜到。
-                # 失败不影响灌数结果（PG 只是交互层的索引，DuckDB 才是数据本体）。
-                sync_pg_stock_master(code, kt.name, au.name)
-                fail_streak = 0
-                backoff_level = 0
-            except Exception as e:
-                results[key] = {"status": "failed", "error": str(e)}
-                fail_streak += 1
-                backoff_level += 1
-                log.error("[%s/%s/%s] 失败：%s", code, kt.name, au.name, e)
-
-                # 失败也要退避：连接失效时剩余任务会以千级 QPS 秒失败
-                wait = min(
-                    BACKOFF_BASE_SECONDS * (2 ** (backoff_level - 1)),
-                    BACKOFF_MAX_SECONDS,
+        jobs = iter_ingest_jobs(cfg, source=src)
+        if workers <= 1:
+            for job in jobs:
+                _process_job(
+                    job, state=state, cfg=cfg, src=src, db_path=db_path, cal=cal,
+                    sleep=sleep, retries=retries, skip_fresh=skip_fresh,
+                    bar_lag_minutes=bar_lag_minutes,
                 )
-                log.warning(
-                    "连续失败 %d 次，退避 %.0fs 后继续", fail_streak, wait
+                if state.abort.is_set():
+                    break
+        else:
+            job_list = list(jobs)
+            if job_list:
+                log.info(
+                    "麦蕊并发批量灌数：%d 个任务，workers=%d，max_qps=%s",
+                    len(job_list), min(workers, len(job_list)),
+                    max_qps if max_qps is not None else "默认/环境变量",
                 )
-                time.sleep(wait)
-
-                if backoff_level >= SESSION_RESET_AFTER:
-                    try:
-                        relogin_for(src, "连续失败 %d 次" % fail_streak)
-                        backoff_level = 0
-                    except Exception as re_err:
-                        log.error("重连数据源失败：%s", re_err)
-
-                if fail_streak >= abort_after:
-                    raise BatchAborted(
-                        "连续失败 %d 次（阈值 %d），中止批量；"
-                        "已入库数据有效，重跑同一条命令可从断点续传"
-                        % (fail_streak, abort_after),
-                        results,
-                    )
+            with ThreadPoolExecutor(
+                max_workers=max(1, min(workers, len(job_list) or 1)),
+                thread_name_prefix="mairui-ingest",
+            ) as pool:
+                list(pool.map(
+                    lambda job: _process_job(
+                        job, state=state, cfg=cfg, src=src, db_path=db_path,
+                        cal=cal, sleep=sleep, retries=retries,
+                        skip_fresh=skip_fresh, bar_lag_minutes=bar_lag_minutes,
+                    ),
+                    job_list,
+                ))
+        if state.abort.is_set():
+            raise BatchAborted(
+                "连续失败 %d 次（阈值 %d），中止批量；"
+                "已入库数据有效，重跑同一条命令可从断点续传"
+                % (state.fail_streak, abort_after),
+                results,
+            )
     finally:
         try:
             api_cls.do_close()
@@ -707,7 +817,14 @@ def main(argv=None):
     p.add_argument("--status", action="store_true", help="打印每股票数据水位后退出")
     p.add_argument("--check-stale", action="store_true", help="检查停更并告警后退出")
     p.add_argument("--sleep", type=float, default=None,
-                   help="接口请求间隔秒数（限频保护，默认 %.1f）" % DEFAULT_REQUEST_INTERVAL)
+                   help="接口请求间隔秒数（仅 BaoStock 生效，默认 %.1f）；"
+                        "麦蕊由 --max-qps 统一限速" % DEFAULT_REQUEST_INTERVAL)
+    p.add_argument("--workers", type=int, default=None,
+                   help="麦蕊批量灌数并发任务数（默认 %d；baostock 强制串行；"
+                        "也可用环境变量 %s）" % (DEFAULT_MAIRUI_WORKERS, MAIRUI_WORKERS_ENV))
+    p.add_argument("--max-qps", type=float, default=None,
+                   help="麦蕊请求速率上限（次/秒；默认 90 = 5400/分钟，"
+                        "低于钻石版 6000/分钟；0=不限；也可用 MAIRUI_MAX_QPS）")
     p.add_argument("--retries", type=int, default=None,
                    help="单次拉取失败的重试次数（指数退避+重登会话，默认 %d）" % DEFAULT_RETRY_ATTEMPTS)
     p.add_argument("--abort-after", type=int, default=None,
@@ -763,6 +880,10 @@ def main(argv=None):
             cfg["code_prefix"] = args.code_prefix
         if args.sleep is not None:
             cfg["request_interval_seconds"] = args.sleep
+        if args.workers is not None:
+            cfg["workers"] = args.workers
+        if args.max_qps is not None:
+            cfg["max_qps"] = args.max_qps
         if args.retries is not None:
             cfg["retry_attempts"] = args.retries
         if args.abort_after is not None:
@@ -794,6 +915,9 @@ def main(argv=None):
     k_type = parse_kl_type(args.kl_type)
     autype = parse_autype(args.autype) if args.autype else autype_for(k_type)
     cal = get_calendar()
+    if args.max_qps is not None and normalize_source(source) == "mairui":
+        # 先把限速写入共享客户端；ingest() 内部的 init_source(retries=0) 会保留它。
+        init_source(source, max_qps=args.max_qps)
 
     # 指数分钟线：BaoStock 没有（必抛「指数是没有分钟级别数据的」），麦蕊支持（实测）。
     # 这里对不支持的数据源前置判定并正常退出 0：批量脚本（Script/sync_kl.bat）按退出码
@@ -809,7 +933,12 @@ def main(argv=None):
             args.code, k_type, autype, store,
             begin=args.begin, end=args.end, full=args.full,
             chunk_days=args.chunk_days, cal=cal, check_gaps=args.check_gaps,
-            sleep=args.sleep if args.sleep is not None else DEFAULT_REQUEST_INTERVAL,
+            sleep=(
+                args.sleep
+                if args.sleep is not None
+                else (0.0 if normalize_source(source) == "mairui"
+                      else DEFAULT_REQUEST_INTERVAL)
+            ),
             retries=args.retries if args.retries is not None else DEFAULT_RETRY_ATTEMPTS,
             skip_fresh=not args.force,
             bar_lag_minutes=(args.bar_lag_minutes if args.bar_lag_minutes is not None

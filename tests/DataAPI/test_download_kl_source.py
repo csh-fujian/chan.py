@@ -16,6 +16,7 @@ import importlib.util
 import json
 import logging
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -566,3 +567,88 @@ def test_include_index_intraday_override():
     assert [
         kt.name for _, kt, _ in iter_ingest_jobs(mai_cfg, include_index_intraday=False)
     ] == ["K_DAY"]
+
+
+# ---------------------------------------------------------------- 并发批量拉取
+def test_ingest_from_config_mairui_runs_jobs_concurrently(dk, monkeypatch):
+    """workers>1 时多个（股票×级别×复权）任务必须同时在拉取，而不是串行排队。"""
+    job_count = 4
+    barrier = threading.Barrier(job_count, timeout=1)
+
+    monkeypatch.setattr(dk, "init_source", lambda *a, **kw: None)
+    monkeypatch.setattr(dk, "time", types.SimpleNamespace(sleep=lambda s: None))
+
+    def fake_ingest(code, kt, au, store, **kw):
+        barrier.wait()
+        return 1
+
+    monkeypatch.setattr(dk, "ingest", fake_ingest)
+    cfg = {
+        "source": "mairui",
+        "workers": job_count,
+        "max_consecutive_failures": 100,
+        "stocks": [
+            {"code": f"sz.{i:06d}", "kl_types": ["K_DAY"]}
+            for i in range(1, job_count + 1)
+        ],
+    }
+
+    results = dk.ingest_from_config(cfg)
+
+    assert len(results) == job_count
+    assert {r["status"] for r in results.values()} == {"ok"}
+
+
+def test_mairui_config_ignores_per_job_request_interval(dk, monkeypatch):
+    """麦蕊由客户端统一限速，不再给每个任务额外 sleep（否则并发吞吐被腰斩）。"""
+    seen: list = []
+    monkeypatch.setattr(dk, "init_source", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        dk, "ingest", lambda code, kt, au, store, **kw: seen.append(kw.get("sleep")) or 0
+    )
+    cfg = {
+        "source": "mairui",
+        "workers": 1,
+        "request_interval_seconds": 0.5,
+        "stocks": [{"code": "sz.000001", "kl_types": ["K_DAY"]}],
+    }
+
+    dk.ingest_from_config(cfg)
+
+    assert seen == [0.0]
+
+
+def test_init_source_passes_max_qps_to_shared_client(dk, monkeypatch):
+    """CLI/配置的 max_qps 必须真正传到 CMairui 共享客户端。"""
+    monkeypatch.setenv("MAIRUI_LICENCE", LICENCE)
+    CMairui.do_close()
+    try:
+        dk.init_source("mairui", max_qps=12.5)
+        assert CMairui._client_for().max_qps == 12.5
+    finally:
+        CMairui.do_close()
+
+
+def test_cli_workers_and_max_qps_override(dk, monkeypatch, tmp_path):
+    seen: list = []
+    monkeypatch.setattr(
+        dk, "ingest_from_config", lambda cfg: seen.append(cfg) or {}
+    )
+    path = tmp_path / "ingest.json"
+    path.write_text(
+        json.dumps(
+            {
+                "source": "mairui",
+                "workers": 2,
+                "max_qps": 10,
+                "stocks": [{"code": "sz.000001", "kl_types": ["K_DAY"]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert dk.main(
+        ["--config", str(path), "--workers", "8", "--max-qps", "50"]
+    ) == 0
+    assert seen[-1]["workers"] == 8
+    assert seen[-1]["max_qps"] == pytest.approx(50.0)

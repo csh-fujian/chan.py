@@ -192,7 +192,7 @@ def main() -> int:
         real_store, real_iter = dk.KLineStore, dk.iter_ingest_jobs
         # 水位远在未来 → 任何 now 下都判为「已是最新」，测试与运行日期无关
         dk.KLineStore = lambda *a, **k: FakeStore("2999-01-01 00:00:00")
-        dk.iter_ingest_jobs = lambda cfg: iter([
+        dk.iter_ingest_jobs = lambda cfg, source=None: iter([
             ("sz.000001", KL_TYPE.K_DAY, AUTYPE.QFQ),
             ("sz.000002", KL_TYPE.K_WEEK, AUTYPE.QFQ),
         ])

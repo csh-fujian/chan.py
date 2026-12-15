@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 
 import pandas as pd
 import pytest
@@ -276,6 +277,34 @@ def test_mairui_source_keeps_index_minute_jobs():
     assert [(code, kt.name, au.name) for code, kt, au in jobs] == [
         ("sh.000001", "K_5M", "QFQ")
     ]
+
+
+def test_run_once_mairui_runs_poll_once_concurrently(monkeypatch):
+    """盘中轮询的分钟拉取也必须并发；否则 5000 只 × 4 级别仍会被串行拖死。"""
+    barrier = threading.Barrier(2, timeout=1)
+
+    def fake_poll_once(minute_cls, code, kt, au, store, now, begin=None, source=None):
+        barrier.wait()
+        return "2026-12-11 09:35:00"
+
+    monkeypatch.setattr(ip, "poll_once", fake_poll_once)
+    cfg = {
+        "workers": 2,
+        "stocks": [
+            {"code": "sz.000001", "kl_types": ["K_5M"], "autypes": ["QFQ"]},
+            {"code": "sz.000002", "kl_types": ["K_5M"], "autypes": ["QFQ"]},
+        ],
+    }
+    cursor = MemoryCursor()
+    with KLineStore(":memory:") as store:
+        backoff = ip.run_once(
+            cfg, store, ip.CMairuiToday, cursor, None, "2026-12-11 09:36:00",
+            source="mairui", workers=2,
+        )
+
+    assert backoff == {}
+    assert cursor.get("sz.000001", "K_5M", "QFQ") == "2026-12-11 09:35:00"
+    assert cursor.get("sz.000002", "K_5M", "QFQ") == "2026-12-11 09:35:00"
 
 
 def test_akshare_source_drops_index_minute_jobs():

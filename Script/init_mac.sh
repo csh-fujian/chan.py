@@ -113,10 +113,10 @@ done
 
 case "$SOURCE" in
     auto|mairui|baostock) ;;
-    *) die "--source 只支持 auto / mairui / baostock（收到：$SOURCE）" ;;
+    *) die "--source 只支持 auto / mairui / baostock（收到：${SOURCE}）" ;;
 esac
 case "$SAMPLE" in
-    ''|*[!0-9]*) die "--sample 必须是正整数（收到：$SAMPLE）" ;;
+    ''|*[!0-9]*) die "--sample 必须是正整数（收到：${SAMPLE}）" ;;
 esac
 [ "$SAMPLE" -gt 0 ] || die "--sample 必须大于 0"
 
@@ -255,7 +255,7 @@ if [ "$DO_DEPS" = 1 ]; then
     [ -n "$PY_BOOT" ] || die "未找到 Python ≥3.11。请安装：brew install python@3.12，或从 python.org 安装后重跑"
 
     if [ ! -x ".venv/bin/python" ] && [ ! -x ".venv/Scripts/python.exe" ]; then
-        say "创建虚拟环境 .venv（$PY_BOOT）"
+        say "创建虚拟环境 .venv（${PY_BOOT}）"
         "$PY_BOOT" -m venv .venv
     else
         say "复用已有虚拟环境 .venv"
@@ -370,7 +370,7 @@ if [ "$DO_DB" = 1 ]; then
 
         if [ "$(psql -w -d "$ADMIN_DSN" -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" | tr -d '[:space:]')" != "1" ]; then
             if role_exists "$DB_USER"; then
-                say "创建数据库 $DB_NAME（OWNER $DB_USER）"
+                say "创建数据库 ${DB_NAME}（OWNER ${DB_USER}）"
                 psql -w -d "$ADMIN_DSN" -v ON_ERROR_STOP=1 -q \
                     -c "CREATE DATABASE \"$DB_NAME\" OWNER $DB_USER"
             else
@@ -473,12 +473,12 @@ if [ "$DO_DATA" = 1 ]; then
 
     GEN_OK=0
     if [ "$FULL_DATA" = 1 ]; then
-        if run_data_step "生成全 A 灌数配置（$POOL_CFG）" \
+        if run_data_step "生成全 A 灌数配置（${POOL_CFG}）" \
             "$PY" Data/gen_stock_list.py --source "$SOURCE" --output "$POOL_CFG"; then
             GEN_OK=1
         fi
     else
-        if run_data_step "生成示例灌数配置（$SAMPLE 只 → $POOL_CFG）" \
+        if run_data_step "生成示例灌数配置（${SAMPLE} 只 → ${POOL_CFG}）" \
             "$PY" Data/gen_stock_list.py --source "$SOURCE" --limit "$SAMPLE" --output "$POOL_CFG"; then
             GEN_OK=1
         fi
@@ -491,8 +491,26 @@ if [ "$DO_DATA" = 1 ]; then
         run_data_step "PG stock 主数据（名称/上市日/涨跌停）" \
             "$PY" Data/sync_stock_master.py --source "$SOURCE" || true
 
-        run_data_step "买卖点索引首算（bsp_index / chan_snapshot）" \
-            "$PY" -m WebAPI.incremental_engine --catch-up --limit 0 || true
+        # 示例模式只补算本次灌数的标的：若本机已带一份大 DuckDB（例如从 Windows
+        # 拷贝过来）而 PG 是新库，--limit 0 会把全库所有键一次性补算，耗时不可控。
+        if [ "$FULL_DATA" = 1 ]; then
+            run_data_step "买卖点索引首算（bsp_index / chan_snapshot，全量）" \
+                "$PY" -m WebAPI.incremental_engine --catch-up --limit 0 || true
+        else
+            CATCHUP_CODES="$("$PY" - "$POOL_CFG" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    cfg = json.load(fh)
+print(",".join(sorted({s["code"] for s in cfg.get("stocks", [])})))
+PY
+)"
+            if [ -n "$CATCHUP_CODES" ]; then
+                run_data_step "买卖点索引首算（bsp_index / chan_snapshot，示例标的）" \
+                    "$PY" -m WebAPI.incremental_engine --catch-up --codes "$CATCHUP_CODES" || true
+            else
+                warn "灌数配置里没有股票代码：跳过买卖点首算"
+            fi
+        fi
 
         if [ "$WITH_META" = 1 ]; then
             META_ARGS=""
@@ -533,7 +551,7 @@ PY
                         "$PY" Data/sync_sector_map.py --kind reverse --codes-file "$CODES_FILE" || true
                 fi
             else
-                warn "--with-sectors 需要麦蕊证书（板块接口），当前数据源 $SOURCE，已跳过"
+                warn "--with-sectors 需要麦蕊证书（板块接口），当前数据源 ${SOURCE}，已跳过"
             fi
         fi
     else

@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import logging
+import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import requests
@@ -305,3 +307,40 @@ def test_dependency_debug_loggers_suppressed():
     """urllib3 的 DEBUG 会打印含 licence 的完整 URL，必须在模块导入时压到 INFO。"""
     for name in ("urllib3", "urllib3.connectionpool", "urllib3.util.retry"):
         assert logging.getLogger(name).level == logging.INFO
+
+
+def test_concurrent_requests_are_not_serialized_by_a_global_lock(monkeypatch):
+    """多个线程必须能同时进入 HTTP 调用；否则并发拉取会被客户端锁退化成串行。"""
+    client = MairuiClient(LICENCE, min_interval=0.0)
+    barrier = threading.Barrier(4, timeout=3)
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+
+    class BarrierSession:
+        def get(self, url, **kwargs):
+            with calls_lock:
+                calls.append(url)
+            barrier.wait()
+            return FakeResponse(200, json_data=[])
+
+    monkeypatch.setattr(client, "_session", BarrierSession())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(
+                lambda _: client.get("/hsstock/latest/000001.SZ/d/n/" + LICENCE),
+                range(4),
+            )
+        )
+
+    assert results == [[], [], [], []]
+    assert len(calls) == 4
+
+
+def test_default_max_qps_can_be_configured_by_env(monkeypatch):
+    """默认 90 QPS（钻石版 6000/分钟留余量）；MAIRUI_MAX_QPS 可覆盖。"""
+    monkeypatch.delenv("MAIRUI_MAX_QPS", raising=False)
+    assert MairuiClient(LICENCE).max_qps == pytest.approx(90.0)
+
+    monkeypatch.setenv("MAIRUI_MAX_QPS", "12.5")
+    assert MairuiClient(LICENCE).max_qps == pytest.approx(12.5)

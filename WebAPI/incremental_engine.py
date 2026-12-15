@@ -32,6 +32,7 @@ import os
 import sys
 import tempfile
 import time
+import zlib
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
@@ -134,6 +135,20 @@ def source_watermark(code: str, kl_type_db: str, autype: str | None = None) -> s
 # ----------------------------------------------------------------------
 # pickle 快照 <-> BYTEA（复用 CChan.chan_dump_pickle/chan_load_pickle，经临时文件）
 # ----------------------------------------------------------------------
+SNAPSHOT_MAGIC = b"CHANZ1\x00"
+
+
+def _encode_snapshot(raw: bytes) -> bytes:
+    """压缩快照。全市场 5m 单键 pickle 约 40MB，不压缩会让 PG 增长到数百 GB。"""
+    return SNAPSHOT_MAGIC + zlib.compress(raw, 1)
+
+
+def _decode_snapshot(data: bytes) -> bytes:
+    """兼容旧库未压缩 pickle；新写入的快照带 magic 前缀。"""
+    if data.startswith(SNAPSHOT_MAGIC):
+        return zlib.decompress(data[len(SNAPSHOT_MAGIC):])
+    return data
+
 
 def _dump_pickle_bytes(chan: CChan) -> bytes:
     fd, path = tempfile.mkstemp(suffix=".chanpkl")
@@ -141,12 +156,13 @@ def _dump_pickle_bytes(chan: CChan) -> bytes:
     try:
         chan.chan_dump_pickle(path)
         with open(path, "rb") as f:
-            return f.read()
+            return _encode_snapshot(f.read())
     finally:
         os.remove(path)
 
 
 def _load_pickle_chan(data: bytes) -> CChan:
+    data = _decode_snapshot(data)
     fd, path = tempfile.mkstemp(suffix=".chanpkl")
     try:
         with os.fdopen(fd, "wb") as f:

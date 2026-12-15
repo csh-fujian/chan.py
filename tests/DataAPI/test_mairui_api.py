@@ -94,6 +94,18 @@ def test_dividend_mapping_and_minute_forced_to_n(api_calls):
             assert calls[-1]["path"].split("/")[5] == "n"
 
 
+def test_index_history_uses_hsindex_endpoint(api_calls):
+    """指数必须走 /hsindex/history（不带除权参数），避免误拿同号股票行情。"""
+    calls, _ = api_calls
+
+    consume(CMairui("sh.000300", k_type=KL_TYPE.K_DAY))
+    assert calls[-1]["path"] == f"/hsindex/history/000300.SH/d/{LICENCE}"
+
+    consume(CMairui("sz.399001", k_type=KL_TYPE.K_5M))
+    assert calls[-1]["path"] == f"/hsindex/history/399001.SZ/5/{LICENCE}"
+    assert consume(CMairui("sh.000001", k_type=KL_TYPE.K_DAY)) == []
+
+
 # ------------------------------------------------------------ 升序 / 字段
 def test_get_kl_data_yields_ascending(api_calls):
     _, response = api_calls

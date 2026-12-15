@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from ChanAnalyse.DataAPI import KLineStore as kline_store_module
 from ChanAnalyse.DataAPI.KLineStore import KLineStore
 
 CODE = "sz.000001"
@@ -246,3 +247,26 @@ def test_lazy_ddl_is_idempotent_across_write_opens(tmp_db_path):
         "2024-01-02 00:00:00",
         "2024-01-03 00:00:00",
     ]
+
+
+def test_persistent_mode_reuses_shared_connection(tmp_path, monkeypatch):
+    """批量灌数可选模式：同进程复用一条写连接，显式清理后可只读重开。"""
+    monkeypatch.setattr(kline_store_module, "_PERSISTENT_MODE", True)
+    kline_store_module.close_persistent_connections()
+    db_path = str(tmp_path / "persistent.duckdb")
+    try:
+        with KLineStore(db_path) as store:
+            store.upsert(_frame([_bar("2024-01-02 00:00:00", 11.0)]))
+        with KLineStore(db_path) as store:
+            store.upsert(_frame([_bar("2024-01-03 00:00:00", 11.1)]))
+            got = store.query(CODE, KL_TYPE, AUTYPE)
+
+        assert len(got) == 2
+        assert len(kline_store_module._PERSISTENT_CONNS) == 1
+
+        kline_store_module.close_persistent_connections()
+        assert kline_store_module._PERSISTENT_CONNS == {}
+        with KLineStore(db_path, read_only=True) as store:
+            assert len(store.query(CODE, KL_TYPE, AUTYPE)) == 2
+    finally:
+        kline_store_module.close_persistent_connections()

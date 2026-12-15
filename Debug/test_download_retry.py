@@ -122,7 +122,7 @@ def main() -> int:
         def __exit__(self, *a):
             return False
 
-    def fake_iter(cfg):
+    def fake_iter(cfg, source=None):
         for i in range(50):
             yield ("sz.%06d" % i, KL_TYPE.K_5M, AUTYPE.QFQ)
 

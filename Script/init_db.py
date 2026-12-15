@@ -260,7 +260,7 @@ def ensure_calendar() -> bool:
             "运行期会回退 exchange_calendars（功能不受阻，但 --check-gaps 范围变窄）"
         )
         return False
-    sessions = list(cal.sessions())
+    sessions = list(cal.sessions)
     if not sessions:
         _warn("交易日历为空")
         return False

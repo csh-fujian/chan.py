@@ -46,7 +46,7 @@ class _ProbeClient(MairuiClient):
 
     1. 记录最近一次响应的真实 HTTP 状态码（``last_status``）；
     2. 提供 ``post_json``——MairuiClient 目前只有 GET，而 ``/factor/batch``
-       与 ``/factor/screen`` 是 POST。POST 复用本客户端的串行锁、限速、
+      与 ``/factor/screen`` 是 POST。POST 复用本客户端的限速、
        响应解析与 licence 脱敏；**不做退避重试**（探针每个端点只打一次，
        失败即记录，便于观察真实错误码）。
     """
@@ -63,23 +63,22 @@ class _ProbeClient(MairuiClient):
         base_url = self._pro_base_url if pro else self._base_url
         url = f"{base_url}/{path.lstrip('/')}"
         safe_path = self._sanitize(path)
-        with self._lock:
-            self._throttle()
-            try:
-                response = self._session.post(
-                    url,
-                    json=payload,
-                    timeout=_POST_TIMEOUT_SECONDS,
-                    allow_redirects=False,
-                )
-            except requests.RequestException as exc:
-                raise MairuiError(
-                    f"麦蕊请求网络异常：path={safe_path} "
-                    f"({type(exc).__name__})",
-                    code=None,
-                    retryable=False,
-                ) from exc
-            return self._parse_response(response, safe_path)
+        self._throttle()
+        try:
+            response = self._session.post(
+                url,
+                json=payload,
+                timeout=_POST_TIMEOUT_SECONDS,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise MairuiError(
+                f"麦蕊请求网络异常：path={safe_path} "
+                f"({type(exc).__name__})",
+                code=None,
+                retryable=False,
+            ) from exc
+        return self._parse_response(response, safe_path)
 
 
 def _sanitize_value(value, licence: str):

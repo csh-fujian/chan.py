@@ -33,6 +33,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import threading
 
 from ChanAnalyse.Common.CEnum import AUTYPE, DATA_FIELD, KL_TYPE
 from ChanAnalyse.Common.CTime import CTime
@@ -491,6 +492,21 @@ def _dividend_for(k_type: KL_TYPE, autype: AUTYPE) -> str:
     return _DIVIDEND_MAP[autype]
 
 
+def _is_index_code(code: str) -> bool:
+    """沪市 000xxx / 深市 399xxx 属于指数，历史行情必须走 ``/hsindex``。
+
+    ``/hsstock/history`` 对这些代码会返回六位数字相同的**股票**数据（例如
+    ``sh.000001`` 会拿到平安银行的行情），不能用来补齐指数。
+    """
+    try:
+        number, market = to_mairui_code(code).split(".")
+    except Exception:
+        return False
+    return (market == "SH" and number.startswith("000")) or (
+        market == "SZ" and number.startswith("399")
+    )
+
+
 def _create_item_dict(row: dict, code: str, *, k_type: KL_TYPE) -> dict | None:
     """麦蕊一行 K 线 → ``CKLine_Unit`` 构造字典（pc/sf 不映射）。
 
@@ -536,11 +552,15 @@ def _create_item_dict(row: dict, code: str, *, k_type: KL_TYPE) -> dict | None:
 class CMairui(CCommonStockApi):
     """麦蕊历史 K 线数据源（``/hsstock/history``）。"""
 
-    #: 类级共享的 HTTP 客户端：多个级别的顺序请求共用同一限速状态。
+    #: 类级共享的 HTTP 客户端：并发请求共用同一限速器。
     _client: MairuiClient | None = None
     _client_licence: str | None = None
     #: 共享客户端的内层重试次数；灌数侧 do_init(retries=0) 统一交给外层退避。
     _client_retries: int = _DEFAULT_CLIENT_RETRIES
+    #: 共享客户端的 QPS 上限（None = 用 MairuiClient 默认/环境变量）。
+    _client_max_qps: float | None = None
+    #: 客户端创建/替换串行化，避免多线程首次并发请求各建一个限速器。
+    _client_lock = threading.RLock()
 
     def __init__(
         self,
@@ -575,6 +595,7 @@ class CMairui(CCommonStockApi):
             raise ValueError(f"MairuiAPI 不支持该级别：{self.k_type}")
 
         mcode = to_mairui_code(self.code)
+        is_index = _is_index_code(self.code)
         dividend = _dividend_for(self.k_type, self.autype)
         licence = self._licence()
         client = self._client_for()
@@ -587,7 +608,12 @@ class CMairui(CCommonStockApi):
         if end is not None:
             params["et"] = end
 
-        path = f"/hsstock/history/{mcode}/{period}/{dividend}/{licence}"
+        if is_index:
+            # 指数历史接口不带除权方式；指数本身也不复权。hsstock 对指数
+            # 代码会按同号股票返回行情（sh.000001 → 平安银行），必须分流。
+            path = f"/hsindex/history/{mcode}/{period}/{licence}"
+        else:
+            path = f"/hsstock/history/{mcode}/{period}/{dividend}/{licence}"
         try:
             rows = client.get(path, params)
         except MairuiError as exc:
@@ -655,15 +681,20 @@ class CMairui(CCommonStockApi):
 
     # ------------------------------------------------------------------ 生命周期
     @classmethod
-    def do_init(cls, retries: int | None = None):
+    def do_init(cls, retries: int | None = None, max_qps: float | None = None):
         """从环境变量读取证书并建立共享客户端；缺失时抛清晰错误。
 
         ``retries``：内层重试次数（不含首次）。灌数侧传 0，只保留
         ``download_kl.fetch_with_retry`` 的外层退避与连续失败统计，避免内外
         两层叠成 4×4=16 次请求（I-5）。缺省保持 3。
+
+        ``max_qps``：并发拉取时的全局限速；None 保持当前设置（首次则用
+        ``MairuiClient`` 默认值 90 QPS 或 ``MAIRUI_MAX_QPS``）。
         """
         if retries is not None:
             cls._client_retries = max(0, int(retries))
+        if max_qps is not None:
+            cls._client_max_qps = max(0.0, float(max_qps))
         cls._client_for()
 
     @classmethod
@@ -675,6 +706,7 @@ class CMairui(CCommonStockApi):
             client is not None
             and cls._client_licence == licence
             and client.retries == cls._client_retries
+            and client.configured_max_qps == cls._client_max_qps
         ):
             return False
         cls._client = None
@@ -685,9 +717,11 @@ class CMairui(CCommonStockApi):
     @classmethod
     def do_close(cls):
         """释放共享客户端（requests.Session 无需显式登出），恢复默认重试次数。"""
-        cls._client = None
-        cls._client_licence = None
-        cls._client_retries = _DEFAULT_CLIENT_RETRIES
+        with cls._client_lock:
+            cls._client = None
+            cls._client_licence = None
+            cls._client_retries = _DEFAULT_CLIENT_RETRIES
+            cls._client_max_qps = None
 
     # ------------------------------------------------------------------ 证书
     @classmethod
@@ -702,13 +736,19 @@ class CMairui(CCommonStockApi):
     @classmethod
     def _client_for(cls) -> MairuiClient:
         licence = cls._licence()
-        client = cls._client
-        if (
-            client is None
-            or cls._client_licence != licence
-            or client.retries != cls._client_retries
-        ):
-            client = MairuiClient(licence, retries=cls._client_retries)
-            cls._client = client
-            cls._client_licence = licence
-        return client
+        with cls._client_lock:
+            client = cls._client
+            if (
+                client is None
+                or cls._client_licence != licence
+                or client.retries != cls._client_retries
+                or client.configured_max_qps != cls._client_max_qps
+            ):
+                client = MairuiClient(
+                    licence,
+                    retries=cls._client_retries,
+                    max_qps=cls._client_max_qps,
+                )
+                cls._client = client
+                cls._client_licence = licence
+            return client

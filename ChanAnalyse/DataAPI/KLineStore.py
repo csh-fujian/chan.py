@@ -16,9 +16,11 @@ Data/download_kl.py）与回读（回读见 DataAPI/DuckDBAPI.py 的 CDuckDB 适
   存量库在没有该列时由惰性 DDL 补列（见 _LAZY_DDL）。
 """
 
+import atexit
 import logging
 import os
 import random
+import threading
 import time
 from contextlib import contextmanager
 
@@ -180,6 +182,49 @@ _LOCK_ERROR_PATTERNS = (
 )
 
 
+# 进程内按数据库路径共享的可重入锁：并发灌数时多个线程各自使用 KLineStore
+# 会不断争夺 DuckDB 的文件排他锁；先在这里串行化本进程的“打开→执行→关闭”
+# 临界区，避免自旋重试风暴。跨进程仍由 DuckDB 文件锁 + _connect 重试处理。
+_PROCESS_LOCKS: dict = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+#: 批量灌数可选加速：``KLINE_PERSISTENT_CONN=1`` 时，同一进程内所有写连接
+#: 复用一条长连接（仍需停掉后端，否则其他进程打不开库）。默认关闭，保持
+#: 「短连接 + 读写交替」的线上行为。
+_PERSISTENT_ENV = "KLINE_PERSISTENT_CONN"
+_PERSISTENT_MODE = os.environ.get(_PERSISTENT_ENV, "").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+_PERSISTENT_CONNS: dict = {}
+_PERSISTENT_SCHEMA_READY: set = set()
+
+
+def close_persistent_connections() -> None:
+    """关闭本进程缓存的持久连接（批量脚本退出/测试清理时使用）。"""
+    with _PROCESS_LOCKS_GUARD:
+        conns = list(_PERSISTENT_CONNS.values())
+        _PERSISTENT_CONNS.clear()
+        _PERSISTENT_SCHEMA_READY.clear()
+    for conn in conns:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_persistent_connections)
+
+
+def _process_lock_for(db_path: str):
+    key = ":memory:" if db_path == ":memory:" else os.path.abspath(db_path)
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROCESS_LOCKS[key] = lock
+        return lock
+
+
 def _is_lock_conflict(err: Exception) -> bool:
     """判断异常是否为 DuckDB 文件锁冲突（按错误文案特征，跨平台）。"""
     msg = str(err)
@@ -196,6 +241,9 @@ class KLineStore:
     网络拉取/限频 sleep 期间不持锁；再配合 _connect 的锁冲突自旋重试（随机抖动），
     读写两端可互相穿插。":memory:" 无法重开，保持单条长连接。
 
+    进程内并发（如 download_kl 的线程池批量灌数）另由按路径共享的进程锁串行化
+    连接开合，避免多个线程互相争抢 DuckDB 文件排他锁；网络拉取不在锁内。
+
     read_only=True（查询路径用）：不建库、不建表、不可写；文件不存在时回退为
     读写连接（等价旧的自动建库行为）。
     """
@@ -208,6 +256,10 @@ class KLineStore:
             read_only = False
         self._db_path = db_path
         self._read_only = read_only
+        self._process_lock = _process_lock_for(db_path)
+        self._persistent = (
+            _PERSISTENT_MODE and not read_only and db_path != ":memory:"
+        )
         if db_path == ":memory:":
             # 内存库不能重开，只能长连接持有
             self._conn = self._connect(db_path, read_only)
@@ -215,7 +267,17 @@ class KLineStore:
                 _ensure_schema(self._conn)
         else:
             self._conn = None
-            if not read_only:
+            if self._persistent:
+                # 整批批量灌数：每条语句都重建连接会成为本地瓶颈（实测单次
+                # open+query 约 0.09s，复用连接约 0.0025s）。同进程共享一条
+                # 写连接；要求调用期间没有其他进程读写该库。
+                key = os.path.abspath(db_path)
+                with self._process_lock:
+                    if key not in _PERSISTENT_SCHEMA_READY:
+                        with self._open() as conn:
+                            _ensure_schema(conn)
+                        _PERSISTENT_SCHEMA_READY.add(key)
+            elif not read_only:
                 # 文件库只在写模式下建表；读模式首次查询时自然校验表存在
                 with self._open() as conn:
                     _ensure_schema(conn)
@@ -245,14 +307,25 @@ class KLineStore:
     @contextmanager
     def _open(self):
         """按操作开合短连接（:memory: 复用长连接）。"""
-        if self._conn is not None:
-            yield self._conn
-            return
-        conn = self._connect(self._db_path, self._read_only)
-        try:
-            yield conn
-        finally:
-            conn.close()
+        with self._process_lock:
+            if self._persistent:
+                key = os.path.abspath(self._db_path)
+                with _PROCESS_LOCKS_GUARD:
+                    conn = _PERSISTENT_CONNS.get(key)
+                if conn is None:
+                    conn = self._connect(self._db_path, False)
+                    with _PROCESS_LOCKS_GUARD:
+                        _PERSISTENT_CONNS[key] = conn
+                yield conn
+                return
+            if self._conn is not None:
+                yield self._conn
+                return
+            conn = self._connect(self._db_path, self._read_only)
+            try:
+                yield conn
+            finally:
+                conn.close()
 
     def close(self):
         if self._conn is not None:

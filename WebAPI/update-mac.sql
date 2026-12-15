@@ -528,3 +528,10 @@ CREATE TABLE IF NOT EXISTS trade_calendar_fetch (
     fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (exchange, year)
 );
+
+-- 2026-12-14 Mac 首次初始化：bsp_index 由 WebAPI/init.sql 预建时缺 is_sure / ladder，
+-- 而 bsp_store._ensure_tables() 的 CREATE TABLE IF NOT EXISTS 不会补列，导致首次
+-- catch-up 写 bsp_index 报 "column is_sure does not exist"。实际补列在惰性 DDL，
+-- 这里仅留变更记录（幂等）。
+ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS is_sure BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS ladder  VARCHAR(32);
