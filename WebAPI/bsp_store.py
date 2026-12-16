@@ -684,6 +684,7 @@ def get_industries_for_codes(codes: list[str], limit: int = 3) -> dict[str, list
     """按页批量获取股票行业名（rank 升序取前 limit 个，bsp-page-change 2.4）。
 
     单条 SQL 替代逐行 N+1 查询；返回 {code: [industry_name, ...]}，未命中行业不出现。
+    优先取旧 akshare 行（sector_type IS NULL）；某股票无旧行时回退麦蕊行业短名（sw1/sw2/csrc）。
     """
     if not codes:
         return {}
@@ -702,12 +703,36 @@ def get_industries_for_codes(codes: list[str], limit: int = 3) -> dict[str, list
                 (codes, limit),
             )
             rows = cur.fetchall()
+            result: dict[str, list[str]] = {}
+            for code_val, name in rows:
+                result.setdefault(code_val, []).append(name)
+
+            missing = [c for c in codes if c not in result]
+            if missing:
+                from .stock_store import sector_short_name
+
+                cur.execute(
+                    """
+                    SELECT code, industry_name, short_name, sector_type
+                    FROM stock_industry
+                    WHERE code = ANY(%s) AND sector_type IN ('sw1', 'sw2', 'csrc')
+                    ORDER BY code,
+                             CASE sector_type WHEN 'sw1' THEN 1 WHEN 'sw2' THEN 2 ELSE 3 END,
+                             rank,
+                             industry_name
+                    """,
+                    (missing,),
+                )
+                for code_val, full_name, short_name, stype in cur.fetchall():
+                    label = (short_name or "").strip() or sector_short_name(full_name, stype)
+                    if not label:
+                        continue
+                    bucket = result.setdefault(code_val, [])
+                    if label not in bucket and len(bucket) < limit:
+                        bucket.append(label)
     finally:
         conn.close()
 
-    result: dict[str, list[str]] = {}
-    for code_val, name in rows:
-        result.setdefault(code_val, []).append(name)
     return result
 
 

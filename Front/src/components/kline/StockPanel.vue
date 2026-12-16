@@ -22,19 +22,25 @@
       <div class="sp-group">
         <span class="sp-label">行业</span>
         <div class="sp-tags">
-          <span v-for="i in profile.industries" :key="i" class="badge badge--default">{{ i }}</span>
+          <template v-if="profile.industries.length">
+            <span v-for="i in profile.industries" :key="i" class="badge badge--default">{{ i }}</span>
+          </template>
+          <span v-else class="badge badge--default">--</span>
         </div>
       </div>
       <div class="sp-group">
         <span class="sp-label">地区</span>
         <div class="sp-tags">
-          <span class="badge badge--accent">{{ profile.region }}</span>
+          <span class="badge badge--accent">{{ profile.region || '--' }}</span>
         </div>
       </div>
       <div class="sp-group">
         <span class="sp-label">概念</span>
         <div class="sp-tags">
-          <span v-for="c in profile.concepts" :key="c" class="badge badge--info">{{ c }}</span>
+          <template v-if="profile.concepts.length">
+            <span v-for="c in profile.concepts" :key="c" class="badge badge--info">{{ c }}</span>
+          </template>
+          <span v-else class="badge badge--info">--</span>
         </div>
       </div>
     </div>

@@ -1,0 +1,565 @@
+# -*- coding: utf-8 -*-
+"""
+缠论走势监测后台调度器。
+
+在 A 股交易时段（北京时间 09:30 - 15:00）：
+- 5m：每 5 分钟收盘后分析一次
+- 15m：每 15 分钟收盘后分析一次
+- 30m：每 30 分钟收盘后分析一次
+并将命中信号去重后通过 ``notifier.notify(..., event_type="alert.triggered")`` 推给对应用户（默认路由含企微私聊）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from ..disclaimer import DISCLAIMER
+from ..notify import notifier
+from . import analyzer, syncer, watch_store
+
+log = logging.getLogger("chan_watch.scheduler")
+
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+CHAN_WATCH_ENABLED = os.environ.get("CHAN_WATCH_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "off",
+    "no",
+)
+CHAN_WATCH_EOD_REST_ENABLED = os.environ.get(
+    "CHAN_WATCH_EOD_REST_ENABLED", "1"
+).strip().lower() not in (
+    "0",
+    "false",
+    "off",
+    "no",
+)
+CHAN_WATCH_EOD_REST_AT = os.environ.get("CHAN_WATCH_EOD_REST_AT", "15:45").strip() or "15:45"
+try:
+    CHAN_WATCH_TICK_SECONDS = max(10, int(os.environ.get("CHAN_WATCH_TICK_SECONDS", "30")))
+except ValueError:
+    CHAN_WATCH_TICK_SECONDS = 30
+
+# period -> 周期分钟数
+_PERIOD_MINUTES: dict[str, int] = {"5m": 5, "15m": 15, "30m": 30}
+
+# 记录已执行过的 (period, slot_key)，防止 30s 轮询在同一根 K 线窗内重复计算
+_LAST_EXECUTED_SLOTS: dict[str, str] = {}
+# 记录已完成「收盘后其余股票灌数」的自然日 YYYY-MM-DD
+_LAST_EOD_REST_DATE: Optional[str] = None
+
+
+def _now_bj() -> datetime:
+    return datetime.now(_BEIJING_TZ)
+
+
+def is_trading_window(now: Optional[datetime] = None) -> bool:
+    """判断当前是否处于 A 股盘中分析窗口（周一至周五 09:35-11:32 及 13:05-15:02）。"""
+    dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    if dt.weekday() >= 5:
+        return False
+    hm = dt.hour * 60 + dt.minute
+    morning = (9 * 60 + 35) <= hm <= (11 * 60 + 32)
+    afternoon = (13 * 60 + 5) <= hm <= (15 * 60 + 2)
+    return morning or afternoon
+
+
+def _slot_key(dt: datetime, period_min: int) -> str:
+    floored_min = (dt.minute // period_min) * period_min
+    return dt.replace(minute=floored_min, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M")
+
+
+def due_periods(
+    now: Optional[datetime] = None,
+    *,
+    respect_slots: bool = True,
+) -> list[str]:
+    """返回当前时刻应执行的分析周期列表（如 ['5m', '15m']）。"""
+    dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    if not is_trading_window(dt):
+        return []
+    hm = dt.hour * 60 + dt.minute
+    # 在周期边界后的 [0, 2] 分钟窗口内触发一次
+    due: list[str] = []
+    for period, mins in _PERIOD_MINUTES.items():
+        # 下午开盘 13:00 的 bar 未收盘；首根有效在 13:05 / 13:15 / 13:30
+        # 午休结束点 11:30、尾盘收盘点 15:00 都容许 2 分钟延迟触发
+        slot = _slot_key(dt, mins)
+        slot_dt = datetime.strptime(slot, "%Y-%m-%d %H:%M").replace(tzinfo=_BEIJING_TZ)
+        elapsed_min = (dt - slot_dt).total_seconds() / 60.0
+        # slot_hm 必须是实际有收盘 bar 的时刻（排除 09:30 与 13:00）
+        slot_hm = slot_dt.hour * 60 + slot_dt.minute
+        if slot_hm in (9 * 60 + 30, 13 * 60):
+            continue
+        if not (0 <= elapsed_min < 2.0):
+            continue
+        if hm > 11 * 60 + 32 and slot_hm <= 11 * 60 + 30:
+            continue
+        if respect_slots and _LAST_EXECUTED_SLOTS.get(period) == slot:
+            continue
+        due.append(period)
+    return due
+
+
+def mark_slot_executed(period: str, now: Optional[datetime] = None) -> None:
+    dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    mins = _PERIOD_MINUTES.get(period)
+    if mins:
+        _LAST_EXECUTED_SLOTS[period] = _slot_key(dt, mins)
+
+
+_PERIOD_ORDER: dict[str, int] = {"5m": 0, "15m": 1, "30m": 2}
+_MAX_CHUNK_BYTES = 3500
+
+
+def _infer_direction(ev: dict[str, Any]) -> str:
+    d = ev.get("direction")
+    if d in ("bull", "bear", "neutral"):
+        return d
+    text = f"{ev.get('title', '')} {ev.get('summary', '')}"
+    if any(k in text for k in ("底背驰", "买", "上涨", "急涨", "向上突破")):
+        return "bull"
+    if any(k in text for k in ("顶背驰", "卖", "下跌", "急跌", "向下跌破")):
+        return "bear"
+    return "neutral"
+
+
+def _direction_style(direction: str) -> tuple[str, str, str]:
+    """返回 (图标, WeCom font color, 方向中文)。A 股惯例：暖红/橙多、绿空、灰中性。"""
+    if direction == "bull":
+        return ("🔺", "warning", "看多")
+    if direction == "bear":
+        return ("🔻", "info", "看空")
+    return ("🔄", "comment", "中性")
+
+
+def _analyze_target_resonance(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """识别单标的多周期同向共振或同向复合信号（如 5m/15m/30m 顶背驰 + 卖点）。"""
+    by_dir: dict[str, list[dict[str, Any]]] = {"bull": [], "bear": []}
+    for ev in events:
+        d = _infer_direction(ev)
+        if d in by_dir:
+            by_dir[d].append(ev)
+
+    resonant_dirs: set[str] = set()
+    highlights: list[str] = []
+    for d, items in by_dir.items():
+        if not items:
+            continue
+        periods = sorted(
+            {str(it.get("period") or "5m") for it in items},
+            key=lambda p: _PERIOD_ORDER.get(p, 99),
+        )
+        labels = list(
+            dict.fromkeys(
+                str(it.get("category_label") or it.get("event_type") or "") for it in items
+            )
+        )
+        if len(periods) >= 2 or len(items) >= 2:
+            resonant_dirs.add(d)
+            icon, color, dir_cn = _direction_style(d)
+            scope = "/".join(periods) + ("多周期" if len(periods) >= 2 else "同周期复合")
+            highlights.append(
+                f"{icon} **<font color=\"{color}\">{scope}{dir_cn}共振（{' + '.join(labels)}）</font>**"
+            )
+    return {
+        "resonant_dirs": resonant_dirs,
+        "highlights": highlights,
+    }
+
+
+def _render_target_block(target: dict[str, Any]) -> str:
+    """将单标的同一时间窗口（含 5m/15m/30m）全部异动整合成结构化多行块。"""
+    events = sorted(
+        target["events"],
+        key=lambda e: (
+            _PERIOD_ORDER.get(str(e.get("period") or ""), 99),
+            str(e.get("event_type") or ""),
+        ),
+    )
+    name = target["name"]
+    code = target["code"]
+    target_type_cn = "指数" if target["target_type"] == "index" else "个股"
+    target_icon = "🏛️" if target["target_type"] == "index" else "📈"
+
+    periods = sorted(
+        {str(ev.get("period") or "") for ev in events if ev.get("period")},
+        key=lambda p: _PERIOD_ORDER.get(p, 99),
+    )
+    times = sorted({str(ev.get("bar_time") or "") for ev in events if ev.get("bar_time")})
+    latest_time = times[-1] if times else "-"
+
+    resonance = _analyze_target_resonance(events)
+    resonant_dirs = resonance["resonant_dirs"]
+
+    # 汇总预警类型（按去重标签展示；若存在同向共振则加粗+颜色强调）
+    cat_parts: list[str] = []
+    seen_cats: set[str] = set()
+    for ev in events:
+        cat = str(ev.get("category_label") or ev.get("event_type") or "")
+        if cat and cat not in seen_cats:
+            seen_cats.add(cat)
+            d = _infer_direction(ev)
+            icon, color, _ = _direction_style(d)
+            part = f"{icon} <font color=\"{color}\">{cat}</font>"
+            if d in resonant_dirs:
+                part = f"**{part}**"
+            cat_parts.append(part)
+
+    lines = [
+        f"{target_icon} **{name}** (`{code}`)  ",
+        f"**类型**：{target_type_cn}  ",
+        f"**名称**：{name}  ",
+        f"**时间**：{latest_time}（周期：{'/'.join(periods) or '-'}）  ",
+        f"**预警类型**：{' ｜ '.join(cat_parts)}  ",
+    ]
+    if resonance["highlights"]:
+        lines.append(f"🔥 **共振强调**：{'；'.join(resonance['highlights'])}  ")
+    lines.append("**预警正文**：")
+
+    for ev in events:
+        period = str(ev.get("period") or "")
+        d = _infer_direction(ev)
+        icon, color, _ = _direction_style(d)
+        cat = str(ev.get("category_label") or ev.get("title") or "")
+        detail = str(ev.get("detail") or ev.get("summary") or "")
+        prefix = f"[{period}] " if period else ""
+        is_emph = d in resonant_dirs
+        head = f"{prefix}{cat}"
+        if is_emph:
+            lines.append(
+                f"- {icon} **<font color=\"{color}\">{head}</font>**：**{detail}**"
+            )
+        else:
+            lines.append(
+                f"- {icon} <font color=\"{color}\">{head}</font>：{detail}"
+            )
+    return "\n".join(lines)
+
+
+def _format_consolidated_alerts(
+    dt: datetime,
+    active_periods: list[str],
+    targets: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """将单用户本轮命中的所有指数与个股（含 5m/15m/30m）整合为结构化分组消息，按需切片防止超企微 4096 字节限制。"""
+    sorted_periods = sorted(active_periods, key=lambda p: _PERIOD_ORDER.get(p, 99))
+    hhmm = dt.strftime("%H:%M")
+    period_str = "/".join(sorted_periods)
+    title = f"📊 缠论走势监测汇总（{hhmm}｜{period_str}）"
+
+    indices = [t for t in targets if t["target_type"] == "index"]
+    stocks = [t for t in targets if t["target_type"] != "index"]
+
+    ordered_sections: list[tuple[str, str]] = []
+    for t in indices:
+        ordered_sections.append(("🏛️ 指数监测", _render_target_block(t)))
+    for t in stocks:
+        ordered_sections.append(("📈 个股监测", _render_target_block(t)))
+
+    footer = f"> 监测时间：{dt.strftime('%Y-%m-%d %H:%M')} ｜ 周期：{period_str} ｜ {DISCLAIMER}。"
+
+    chunks: list[dict[str, Any]] = []
+    cur_lines: list[str] = []
+    cur_header: Optional[str] = None
+    cur_first_key = str(targets[0]["events"][0]["event_key"])
+
+    def _flush() -> None:
+        if not cur_lines:
+            return
+        body = "\n\n".join(cur_lines) + f"\n\n{footer}"
+        chunks.append({"title": title, "body": body, "event_key": cur_first_key})
+
+    for section_title, block in ordered_sections:
+        addition_lines = [f"### {section_title}", block] if cur_header != section_title else [block]
+        candidate = "\n\n".join(cur_lines + addition_lines) + f"\n\n{footer}"
+        if cur_lines and len(candidate.encode("utf-8")) > _MAX_CHUNK_BYTES:
+            _flush()
+            cur_lines = [f"### {section_title}", block]
+            cur_header = section_title
+        else:
+            cur_lines.extend(addition_lines)
+            cur_header = section_title
+    _flush()
+
+    if len(chunks) > 1:
+        total_parts = len(chunks)
+        for idx, ch in enumerate(chunks, start=1):
+            ch["title"] = f"{title} ({idx}/{total_parts})"
+    return title, chunks
+
+
+def run_once(
+    periods: Optional[list[str]] = None,
+    *,
+    dry_run: bool = False,
+    sync_kline: bool = True,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """执行一轮缠论走势监测：先同步 K 线到 DuckDB，再内存计算缠论并将同一时点全部标的/周期整合推企微。"""
+    dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    active_periods = sorted(
+        list(periods) if periods is not None else due_periods(dt),
+        key=lambda p: _PERIOD_ORDER.get(p, 99),
+    )
+    if not active_periods:
+        return {
+            "periods": [],
+            "targets": 0,
+            "synced_jobs": 0,
+            "synced_rows": 0,
+            "events": 0,
+            "messages_sent": 0,
+            "sent": 0,
+        }
+
+    # 为所有绑定企微的活跃用户确保存在默认三大指数监测
+    for uid in watch_store.list_active_owner_ids():
+        watch_store.ensure_default_indices(uid)
+
+    subs = watch_store.list_subscriptions(user_id=None, enabled_only=True)
+    if not subs:
+        return {
+            "periods": active_periods,
+            "targets": 0,
+            "synced_jobs": 0,
+            "synced_rows": 0,
+            "events": 0,
+            "messages_sent": 0,
+            "sent": 0,
+        }
+
+    # 按 (code, period) 缓存 K 线和 CChan 结果，避免多用户重复同步/计算
+    chan_cache: dict[tuple[str, str], tuple[list[Any], Any, Optional[float]]] = {}
+    should_sync = bool(sync_kline and not dry_run)
+    synced_jobs = 0
+    synced_rows = 0
+    total_events = 0
+    messages_sent = 0
+    processed_codes: set[str] = set()
+
+    # user_id -> {code -> {"code", "name", "target_type", "events": [...]}}
+    user_batches: dict[int, dict[str, dict[str, Any]]] = {}
+
+    for sub in subs:
+        code = sub["code"]
+        name = sub["name"]
+        user_id = int(sub["user_id"])
+        target_type = sub["target_type"]
+        pct_threshold = float(sub["pct_threshold"])
+        sub_periods = set(sub.get("periods") or watch_store.DEFAULT_PERIODS)
+        for period in active_periods:
+            if period not in sub_periods:
+                continue
+            processed_codes.add(code)
+            cache_key = (code, period)
+            if cache_key not in chan_cache:
+                if should_sync:
+                    sync_res = syncer.sync_target_period(code, period, now=dt)
+                    synced_jobs += 1
+                    synced_rows += int(sync_res.get("synced_rows") or 0)
+                try:
+                    klus, prev_close, _ = analyzer.load_intraday_klus(
+                        code,
+                        period,
+                        target_type=target_type,
+                        now=dt,
+                        fetch_live=not should_sync,
+                    )
+                    chan = analyzer.run_chan_in_memory(code, period, klus)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("缠论监测计算失败 code=%s period=%s: %s", code, period, exc)
+                    klus, chan, prev_close = [], None, None
+                chan_cache[cache_key] = (klus, chan, prev_close)
+            else:
+                klus, chan, prev_close = chan_cache[cache_key]
+
+            if chan is None or not klus:
+                continue
+
+            events = analyzer.evaluate_events(
+                code=code,
+                name=name,
+                target_type=target_type,
+                period=period,
+                klus=klus,
+                chan=chan,
+                prev_close=prev_close,
+                pct_threshold=pct_threshold,
+            )
+            if not events:
+                continue
+
+            for ev in events:
+                ev.setdefault("period", period)
+                total_events += 1
+                is_new = True
+                if not dry_run:
+                    is_new = watch_store.record_alert_if_new(
+                        user_id=user_id,
+                        code=code,
+                        period=period,
+                        event_type=ev["event_type"],
+                        event_key=ev["event_key"],
+                        bar_time=ev["bar_time"],
+                        summary=ev["summary"],
+                    )
+                if is_new:
+                    u_map = user_batches.setdefault(user_id, {})
+                    t_entry = u_map.setdefault(
+                        code,
+                        {
+                            "code": code,
+                            "name": name,
+                            "target_type": target_type,
+                            "events": [],
+                        },
+                    )
+                    t_entry["events"].append(ev)
+
+    if not dry_run:
+        hhmm = dt.strftime("%H:%M")
+        for uid, target_map in user_batches.items():
+            targets = list(target_map.values())
+            if not targets:
+                continue
+            _, chunks = _format_consolidated_alerts(dt, active_periods, targets)
+            for chunk in chunks:
+                notifier.notify(
+                    notifier.Message(
+                        event_type="alert.triggered",
+                        title=chunk["title"],
+                        body=chunk["body"],
+                        ref_type="chan_watch",
+                        ref_id=f"batch:{hhmm}",
+                        owner_user_id=uid,
+                        context={
+                            "event_key": chunk["event_key"],
+                            "periods": active_periods,
+                            "targets": [t["code"] for t in targets],
+                            "format": "markdown",
+                        },
+                    )
+                )
+                messages_sent += 1
+        for p in active_periods:
+            mark_slot_executed(p, dt)
+
+    return {
+        "periods": active_periods,
+        "targets": len(processed_codes),
+        "synced_jobs": synced_jobs,
+        "synced_rows": synced_rows,
+        "events": total_events,
+        "messages_sent": messages_sent,
+        "sent": total_events if dry_run else messages_sent,
+    }
+
+
+def _parse_hhmm(raw: str) -> tuple[int, int]:
+    try:
+        h, m = (int(x) for x in str(raw).split(":", 1))
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h, m
+    except (TypeError, ValueError):
+        pass
+    return 15, 45
+
+
+def is_eod_rest_due(now: Optional[datetime] = None) -> bool:
+    """判定当前是否到点执行「收盘后其余股票 K 线同步」（每个交易日一次）。"""
+    if not CHAN_WATCH_EOD_REST_ENABLED:
+        return False
+    dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    if dt.weekday() >= 5:
+        return False
+    today = dt.strftime("%Y-%m-%d")
+    if _LAST_EOD_REST_DATE == today:
+        return False
+    hh, mm = _parse_hhmm(CHAN_WATCH_EOD_REST_AT)
+    return (dt.hour, dt.minute) >= (hh, mm)
+
+
+def _has_active_eod_ingest() -> bool:
+    from ..tasks import task_store
+
+    for kind in ("kl_ingest", "kl_ingest_eod_rest"):
+        for status in ("queued", "running"):
+            try:
+                if task_store.list_runs(kind, status, 1):
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
+def run_eod_rest_sync_if_due(now: Optional[datetime] = None) -> dict[str, Any]:
+    """收盘后同步其余股票 K 线（及已监测标的的高级别/60m）；每交易日只跑一次。"""
+    global _LAST_EOD_REST_DATE
+
+    dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    if not is_eod_rest_due(dt):
+        return {"ran": False, "reason": "not_due"}
+
+    today = dt.strftime("%Y-%m-%d")
+    from ..tasks import eod, task_manager
+
+    if eod._has_succeeded_on_date("kl_ingest_eod_rest", today):
+        _LAST_EOD_REST_DATE = today
+        return {"ran": False, "reason": "already_succeeded"}
+
+    if _has_active_eod_ingest():
+        return {"ran": False, "reason": "active_ingest"}
+
+    for uid in watch_store.list_active_owner_ids():
+        watch_store.ensure_default_indices(uid)
+    monitored = {
+        s["code"] for s in watch_store.list_subscriptions(user_id=None, enabled_only=True)
+    }
+
+    try:
+        run = task_manager.record(
+            "kl_ingest_eod_rest",
+            lambda rid: syncer.run_eod_rest_kl_ingest(rid, monitored_codes=monitored),
+            {"target_date": today, "trigger": "chan_watch_eod"},
+        )
+        _LAST_EOD_REST_DATE = today
+        return {"ran": True, "target_date": today, "run": run}
+    except Exception as exc:  # noqa: BLE001
+        log.exception("收盘后其余股票 K 线同步失败: %s", exc)
+        eod._notify_failure("kl_ingest_eod_rest", exc)
+        return {"ran": False, "reason": "failed", "error": str(exc)}
+
+
+async def watch_loop() -> None:
+    """盘中缠论走势监测后台常驻循环（由 watchdog 托管）。"""
+    log.info("chan_watch 后台循环已启动（tick=%ss）", CHAN_WATCH_TICK_SECONDS)
+    while True:
+        try:
+            due = due_periods()
+            if due:
+                res = await asyncio.to_thread(run_once, due)
+                log.info(
+                    "chan_watch 完成一轮扫描 periods=%s targets=%s synced=%s/%s events=%s sent=%s",
+                    res["periods"],
+                    res["targets"],
+                    res.get("synced_jobs", 0),
+                    res.get("synced_rows", 0),
+                    res["events"],
+                    res["sent"],
+                )
+            elif is_eod_rest_due():
+                eod_res = await asyncio.to_thread(run_eod_rest_sync_if_due)
+                if eod_res.get("ran"):
+                    log.info("chan_watch 收盘其余股票同步完成: %s", eod_res.get("target_date"))
+        except asyncio.CancelledError:
+            log.info("chan_watch 循环收到取消信号，准备退出")
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("chan_watch 调度异常: %s", exc)
+        await asyncio.sleep(CHAN_WATCH_TICK_SECONDS)

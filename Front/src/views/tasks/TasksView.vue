@@ -186,9 +186,14 @@ const STATUS_OPTIONS = [
 
 const KIND_OPTIONS = [
   { value: 'kl_ingest', label: 'K线入库' },
+  { value: 'bsp_eod', label: '买卖点日终' },
+  { value: 'strategy_eod', label: '策略日终' },
   { value: 'signal_sync', label: '信号同步' },
   { value: 'outcome_eval', label: '结果评估' },
+  { value: 'prediction_eval', label: '预测评估' },
   { value: 'alert_eod', label: '收盘预警' },
+  { value: 'market_review', label: '大盘复盘' },
+  { value: 'news_fetch', label: '新闻采集' },
   { value: 'eod_post', label: '日终链' },
   { value: 'screening', label: '选股' },
 ]

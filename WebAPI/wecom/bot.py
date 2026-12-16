@@ -292,7 +292,7 @@ class WeComBot:
             raise RuntimeError("wecom bot not started")
         future = asyncio.run_coroutine_threadsafe(
             client.send_message(
-                chat_id, {"msgtype": "text", "text": {"content": content}}
+                chat_id, {"msgtype": "markdown", "markdown": {"content": content}}
             ),
             loop,
         )

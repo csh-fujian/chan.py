@@ -22,6 +22,10 @@ log = logging.getLogger("tasks.manager")
 
 PER_KIND_CONCURRENCY: dict[str, int] = {
     "kl_ingest": 1,
+    "kl_ingest_eod_rest": 1,
+    "bsp_eod": 1,
+    "strategy_eod": 1,
+    "news_fetch": 1,
     "signal_sync": 1,
     "outcome_eval": 1,
     # Phase 3 Task 3.2：预测 T+N 评估（与信号结果评估同样串行）。

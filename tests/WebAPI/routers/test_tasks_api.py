@@ -147,3 +147,39 @@ def _async_return(value):
         return value
 
     return _coro
+
+
+async def test_watchdog_status_requires_login(client):
+    resp = await client.get("/api/tasks/watchdog")
+    assert resp.status_code == 401
+
+
+async def test_watchdog_status_returns_snapshot(client, viewer_header, monkeypatch):
+    from WebAPI.tasks import watchdog as watchdog_mod
+
+    monkeypatch.setattr(
+        watchdog_mod.watchdog,
+        "get_status",
+        lambda: {"enabled": True, "running": True, "patrol_count": 2, "loops": {}, "tasks": {}},
+    )
+
+    resp = await client.get("/api/tasks/watchdog", headers=viewer_header)
+    assert resp.status_code == 200
+    assert resp.json()["patrol_count"] == 2
+
+
+async def test_watchdog_patrol_requires_manage_permission(client, viewer_header, login, monkeypatch):
+    resp = await client.post("/api/tasks/watchdog/patrol", headers=viewer_header)
+    assert resp.status_code == 403
+
+    from WebAPI.tasks import watchdog as watchdog_mod
+
+    monkeypatch.setattr(
+        watchdog_mod.watchdog,
+        "trigger_patrol",
+        lambda: {"triggered": True, "already_running": False},
+    )
+    header = login(is_admin=False, role="trader", perms=["manage"])
+    resp = await client.post("/api/tasks/watchdog/patrol", headers=header)
+    assert resp.status_code == 200
+    assert resp.json() == {"triggered": True, "already_running": False}

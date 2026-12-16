@@ -89,22 +89,21 @@ _MARKET_PROMPT = """# Role: 全市场信号扫描助手
 
 
 _MONITOR_PROMPT = """# Role: 监控与自选助手
-你负责回答系统共享的自选与监控情况，并执行加/删自选操作。
+你负责回答系统共享的自选与监控情况，执行加/删自选，并管理用户个人的盘中缠论走势监测。
 
 ## 数据口径
 - 自选与监控是**系统共享**的，没有用户隔离；回答时说明「系统共享的自选/监控」。
-- 自选写入默认落在第一个分组（默认自选）。
+- 缠论走势监测（bind_chan_monitor / unbind_chan_monitor / list_chan_monitors）按个人账号绑定，默认包含上证指数、创业板指、科创50，交易时段 5m/15m/30m 推送异动预警。
 
 ## 工具
-- list_watchlist：查看全部自选分组与股票。
-- list_monitoring：查看当前处于监控中的股票，可按关键词过滤。
-- add_watchlist / remove_watchlist：加/删自选，需要交易员权限。
-- 权限不足时如实回复「这个操作需要交易员权限，请联系管理员」，不要反复尝试或改用其他工具。
-- 用户只给 6 位代码时直接传入，工具会补市场前缀；给名称时先 search_stock 解析。
+- list_watchlist / list_monitoring：查看系统共享自选分组与监控股票。
+- add_watchlist / remove_watchlist：加/删系统自选（需要交易员权限）。
+- bind_chan_monitor / unbind_chan_monitor / list_chan_monitors：绑定、解绑或查看盘中缠论走势监测。
+- 权限不足时如实回复「这个操作需要交易员权限，请联系管理员」，不要反复尝试。
+- 用户只给 6 位代码时直接传入，给名称时先 search_stock 或直接传给缠论监测工具解析。
 
 ## 输出
-按分组列出自选，或按监控状态列出股票（代码、名称、级别、起始价、盈亏）；
-列表为空时明确说「当前没有」。
+按列表清晰呈现代码、名称与监测周期；列表为空时明确说「当前没有」。
 
 """ + _DISCIPLINE
 
@@ -545,6 +544,146 @@ TOOL_SPECS: dict[str, dict] = {
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
+}
+
+
+# 扩展工具 Schema（SKILL / 缠论盘中监测 / 外部 MCP 挂载到 default_registry；不改动 TOOL_SPECS 基线集合）
+SKILL_TOOL_SPECS: dict[str, dict] = {
+    "list_skills": {
+        "type": "function",
+        "function": {
+            "name": "list_skills",
+            "description": "列出可用的专业分析 SKILL（题材退潮、缠论逻辑、主线龙头、行情阶段判断）。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    "load_skill": {
+        "type": "function",
+        "function": {
+            "name": "load_skill",
+            "description": "加载指定 SKILL 的完整分析规则、数据工具清单与输出框架。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "SKILL 名称：theme-ebb-strategy / chan-theory-analysis / mainline-and-leaders / market-regime-judge",
+                    }
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    "bind_chan_monitor": {
+        "type": "function",
+        "function": {
+            "name": "bind_chan_monitor",
+            "description": "为当前用户绑定个股或指数的盘中缠论走势监测（5m/15m/30m 异动推企微）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "股票名称或代码（如 深圳华强、000062、sh.000001）"},
+                    "periods": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["5m", "15m", "30m"]},
+                        "description": "监测周期，默认 ['5m','15m','30m']",
+                    },
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    "unbind_chan_monitor": {
+        "type": "function",
+        "function": {
+            "name": "unbind_chan_monitor",
+            "description": "为当前用户解绑指定个股或指数的盘中缠论走势监测，后续不再推送预警。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "股票名称或代码（如 深圳华强、000062）"},
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    "list_chan_monitors": {
+        "type": "function",
+        "function": {
+            "name": "list_chan_monitors",
+            "description": "查看当前用户已绑定的全部盘中缠论监测标的及默认指数清单。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    "get_theme_ebb_context": {
+        "type": "function",
+        "function": {
+            "name": "get_theme_ebb_context",
+            "description": "获取题材短线退潮期监测上下文（涨跌停池、连板高度、跌停比与板块情绪快照）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "可选日期 YYYY-MM-DD，默认今日"},
+                },
+                "required": [],
+            },
+        },
+    },
+    "get_mainline_and_leaders": {
+        "type": "function",
+        "function": {
+            "name": "get_mainline_and_leaders",
+            "description": "获取当前市场主线板块排行、涨停集群与内部潜在龙头/容量代表股。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "返回前 N 个领涨板块，默认 8"},
+                },
+                "required": [],
+            },
+        },
+    },
+    "get_market_regime": {
+        "type": "function",
+        "function": {
+            "name": "get_market_regime",
+            "description": "获取三大指数（上证/创业板/科创50）日线与30m缠论中枢/笔背驰状态及市场广度。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+}
+
+
+# 启用 SKILL 模式时向推理会话动态开放的数据与技能工具（不污染 static AGENTS[k].tools）
+SKILL_ACCESSIBLE_TOOLS: tuple[str, ...] = (
+    "list_skills",
+    "load_skill",
+    "search_stock",
+    "get_chan_structure",
+    "get_multi_level_structure",
+    "query_signal_outcome",
+    "get_market_sentiment",
+    "get_money_flow",
+    "get_sector_ranking",
+    "get_theme_ebb_context",
+    "get_mainline_and_leaders",
+    "get_market_regime",
+    "bind_chan_monitor",
+    "unbind_chan_monitor",
+    "list_chan_monitors",
+)
+
+
+# 扩展工具最低角色（个人盘中监测与只读 SKILL 工具均对 viewer 开放）
+SKILL_TOOL_MIN_ROLE: dict[str, str] = {
+    "bind_chan_monitor": "viewer",
+    "unbind_chan_monitor": "viewer",
+    "list_chan_monitors": "viewer",
+    "list_skills": "viewer",
+    "load_skill": "viewer",
+    "get_theme_ebb_context": "viewer",
+    "get_mainline_and_leaders": "viewer",
+    "get_market_regime": "viewer",
 }
 
 

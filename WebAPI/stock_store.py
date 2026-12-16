@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import threading
 
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -184,14 +185,15 @@ def _backfill_name_py(conn) -> None:
         log.exception("name_py 存量回填失败（稍后重试）")
 
 
-def _ensure_tables():
+def _ensure_tables() -> bool:
     """惰性建表 + 幂等演进（CREATE IF NOT EXISTS + ALTER ADD COLUMN IF NOT EXISTS）。
 
     与 WebAPI/init.sql 保持一致：新库直建全列，存量库自动补齐缺失列/子表。
+    返回 True 表示已连通 PG 并完成建表/补列，False 表示 PG 不可用。
     """
     conn = _get_pg_conn()
     if conn is None:
-        return
+        return False
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -204,6 +206,7 @@ def _ensure_tables():
                     ipo_date        DATE,
                     board           VARCHAR NOT NULL DEFAULT '',
                     industry_l1     VARCHAR NOT NULL DEFAULT '',
+                    region          VARCHAR NOT NULL DEFAULT '',
                     enabled         BOOLEAN NOT NULL DEFAULT TRUE,
                     kl_types        VARCHAR[] NOT NULL DEFAULT '{}',
                     autypes         VARCHAR[] NOT NULL DEFAULT '{}',
@@ -257,6 +260,9 @@ def _ensure_tables():
             cur.execute(_SI_SECTOR_MAP_DDL)
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_si_type ON stock_industry (sector_type, sector_code)"
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_si_code_type ON stock_industry (code, sector_type, rank)"
             )
             cur.execute(
                 """
@@ -349,8 +355,30 @@ def _ensure_tables():
         conn.commit()
         # 存量 name_py 一次性回填（进程级 flag，条件幂等）
         _backfill_name_py(conn)
+        return True
     finally:
         conn.close()
+
+
+_tables_ensured_lock = threading.Lock()
+_tables_ensured_key: Optional[tuple] = None
+
+
+def _ensure_tables_once() -> None:
+    """运行期仅执行一次幂等 DDL，避免高频 DAO 调用反复对 stock 表申请排他锁。
+
+    key 绑定 (_get_pg_conn, _ensure_tables, PG_DSN)，既兼容测试 monkeypatch，
+    也能在 PG 断线恢复后（_ensure_tables 返回 False 时不写入 key）自动重试。
+    """
+    global _tables_ensured_key
+    key = (_get_pg_conn, _ensure_tables, PG_DSN)
+    if _tables_ensured_key == key:
+        return
+    with _tables_ensured_lock:
+        if _tables_ensured_key == key:
+            return
+        if _ensure_tables():
+            _tables_ensured_key = key
 
 
 # stock 表幂等补列（顺序与 init.sql 一致）
@@ -364,6 +392,7 @@ _STOCK_COLUMN_ALTERS = [
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS ipo_date DATE",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS board VARCHAR NOT NULL DEFAULT ''",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS industry_l1 VARCHAR NOT NULL DEFAULT ''",
+    "ALTER TABLE stock ADD COLUMN IF NOT EXISTS region VARCHAR NOT NULL DEFAULT ''",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS full_name VARCHAR NOT NULL DEFAULT ''",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS en_name VARCHAR NOT NULL DEFAULT ''",
     "ALTER TABLE stock ADD COLUMN IF NOT EXISTS former_names TEXT NOT NULL DEFAULT ''",
@@ -410,6 +439,7 @@ _SI_COLUMN_ALTERS = [
     "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS sector_code VARCHAR",
     "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS source VARCHAR",
     "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ",
+    "ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS short_name VARCHAR",
 ]
 
 
@@ -420,6 +450,7 @@ _SI_CREATE_DDL = """
 CREATE TABLE IF NOT EXISTS stock_industry (
     code          VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,
     industry_name VARCHAR NOT NULL,
+    short_name    VARCHAR,
     rank          INT NOT NULL DEFAULT 0,
     is_primary    BOOLEAN NOT NULL DEFAULT FALSE,
     sector_type   VARCHAR,
@@ -480,7 +511,7 @@ def upsert_stock(
     notes: str = "",
 ) -> dict:
     """INSERT ON CONFLICT UPDATE，返回写入后的 dict。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return _fallback_stock(code, name, exchange, enabled)
@@ -528,7 +559,7 @@ def list_stocks(
     page_size: int = 20,
 ) -> dict:
     """筛选分页查询股票列表，返回 {items, total, page, page_size}。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         # 无名称来源即无法排除 ST：失败关闭，不返回未过滤列表（spec: 名称来源不可用 → 503）
@@ -550,12 +581,15 @@ def list_stocks(
     where_clause = ""
     join_clause = ""
     if industry:
-        # 只看 akshare 旧行：sector_map 的「银行」与 akshare 的「银行」同名不同型，
-        # 不加条件会让同一只股在 JOIN 后重复出现、COUNT(*) 虚高导致分页错乱。
-        join_clause = "JOIN stock_industry si ON s.code = si.code"
-        conditions.append("si.industry_name = %s")
-        conditions.append("si.sector_type IS NULL")
-        params.append(industry)
+        # 兼容旧 akshare 行（sector_type IS NULL）与麦蕊板块行（sw1/sw2/csrc 短名/全名），
+        # 用 EXISTS 避免 JOIN 多行导致 COUNT(*) 虚高或分页重复。
+        conditions.append(
+            "EXISTS (SELECT 1 FROM stock_industry si WHERE si.code = s.code AND ("
+            "(si.sector_type IS NULL AND si.industry_name = %s) OR "
+            "(si.sector_type IN ('sw1', 'sw2', 'csrc') AND (si.short_name = %s OR si.industry_name = %s))"
+            "))"
+        )
+        params.extend([industry, industry, industry])
         where_clause = "WHERE " + " AND ".join(conditions)
     elif conditions:
         where_clause = "WHERE " + " AND ".join(conditions)
@@ -681,21 +715,38 @@ def get_codes_by_industry_names(
 
 
 def _get_industries_for_code(code: str) -> list[dict]:
-    """获取指定股票的行业列表。"""
+    """获取指定股票的行业列表（优先旧 akshare 行，无则回退麦蕊行业短名）。"""
     conn = _get_pg_conn()
     if conn is None:
         return []
     try:
         with conn.cursor() as cur:
             cur.execute(
-                # 只取 akshare 旧行（sector_type IS NULL）。Phase 2 起
-                # sector_map 会写入 sw1/sw2/gn/csrc/region 多类型归属，
-                # 不过滤会让单股行业列表膨胀到 30+ 条并污染下游。
+                # 优先取 akshare 旧行（sector_type IS NULL），新旧共存时不混入导致列表膨胀。
                 "SELECT industry_name, rank, is_primary FROM stock_industry "
                 "WHERE code=%s AND sector_type IS NULL ORDER BY rank",
                 (code,),
             )
             rows = cur.fetchall()
+            if not rows:
+                cur.execute(
+                    "SELECT industry_name, short_name, rank, is_primary, sector_type "
+                    "FROM stock_industry "
+                    "WHERE code=%s AND sector_type IN ('sw1', 'sw2', 'csrc') "
+                    "ORDER BY CASE sector_type WHEN 'sw1' THEN 1 WHEN 'sw2' THEN 2 ELSE 3 END, "
+                    "rank, industry_name",
+                    (code,),
+                )
+                mairui_rows = cur.fetchall()
+                seen: set[str] = set()
+                out: list[dict] = []
+                for full_name, short_name, rank, is_primary, stype in mairui_rows:
+                    label = (short_name or "").strip() or sector_short_name(full_name, stype)
+                    if not label or label in seen:
+                        continue
+                    seen.add(label)
+                    out.append({"name": label, "rank": rank, "is_primary": is_primary})
+                return out
     finally:
         conn.close()
     return [{"name": r[0], "rank": r[1], "is_primary": r[2]} for r in rows]
@@ -703,7 +754,7 @@ def _get_industries_for_code(code: str) -> list[dict]:
 
 def get_stock(code: str) -> Optional[dict]:
     """获取单条股票 + 行业列表。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return _fallback_stock(code, code)
@@ -773,7 +824,7 @@ def get_stock_meta(code: str) -> Optional[dict]:
 
     键恒定存在：无值时字符串 ""、数值 None、序列为 []；股票不存在返回 None。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return None
@@ -892,7 +943,7 @@ def get_stock_meta(code: str) -> Optional[dict]:
 
 def delete_stock(code: str) -> bool:
     """删除股票，返回是否成功删除。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return False
@@ -914,7 +965,7 @@ def upsert_industries(code: str, industries: list[dict]) -> None:
     「整 code 替换」。删除条件收窄到 ``sector_type IS NULL``，因此不会误删
     ``upsert_sector_map`` 写入的申万/概念/证监会等行业归属行。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return
@@ -953,7 +1004,7 @@ def upsert_industries(code: str, industries: list[dict]) -> None:
 
 
 def get_top_industries(code: str, limit: int = 3) -> list[dict]:
-    """取 rank 最小的 N 个行业。"""
+    """取 rank 最小的 N 个行业（优先旧 akshare 行，无则回退麦蕊行业短名）。"""
     conn = _get_pg_conn()
     if conn is None:
         return []
@@ -966,6 +1017,27 @@ def get_top_industries(code: str, limit: int = 3) -> list[dict]:
                 (code, limit),
             )
             rows = cur.fetchall()
+            if not rows:
+                cur.execute(
+                    "SELECT industry_name, short_name, rank, is_primary, sector_type "
+                    "FROM stock_industry "
+                    "WHERE code=%s AND sector_type IN ('sw1', 'sw2', 'csrc') "
+                    "ORDER BY CASE sector_type WHEN 'sw1' THEN 1 WHEN 'sw2' THEN 2 ELSE 3 END, "
+                    "rank, industry_name",
+                    (code,),
+                )
+                mairui_rows = cur.fetchall()
+                seen: set[str] = set()
+                out: list[dict] = []
+                for full_name, short_name, rank, is_primary, stype in mairui_rows:
+                    label = (short_name or "").strip() or sector_short_name(full_name, stype)
+                    if not label or label in seen:
+                        continue
+                    seen.add(label)
+                    out.append({"name": label, "rank": rank, "is_primary": is_primary})
+                    if len(out) >= limit:
+                        break
+                return out
     finally:
         conn.close()
     return [{"name": r[0], "rank": r[1], "is_primary": r[2]} for r in rows]
@@ -1046,18 +1118,150 @@ def list_stock_codes(codes: Optional[list[str]] = None) -> list[str]:
 #: 板块类型取值域（与 Data/sync_sector_map.py 的前缀映射一致）
 SECTOR_TYPES = ("sw1", "sw2", "gn", "csrc", "region")
 
+_SECTOR_NAME_PREFIXES: tuple[str, ...] = (
+    "A股-申万行业-",
+    "A股-申万二级-",
+    "A股-地域板块-",
+    "A股-热门概念-",
+    "A股-概念板块-",
+)
+_INDUSTRY_SECTOR_TYPES = ("sw1", "sw2", "csrc")
+
+
+def sector_short_name(full_name: str, sector_type: str | None = None) -> str:
+    """把麦蕊板块全路径名归一化为展示短名（如 ``A股-地域板块-广东省`` → ``广东省``）。
+
+    先剥离已知前缀，避免概念名自带 ``-``（如 ``AI-PC``）被误截断；
+    证监会多层路径（``A股-证监会行业-金融业-货币金融服务``）取末段叶子名。
+    """
+    text = str(full_name or "").strip()
+    if not text:
+        return ""
+    for prefix in _SECTOR_NAME_PREFIXES:
+        if text.startswith(prefix):
+            return text[len(prefix) :].strip() or text
+    if "-" in text and (sector_type == "csrc" or text.startswith("A股-")):
+        tail = text.rsplit("-", 1)[-1].strip()
+        if tail:
+            return tail
+    return text
+
+
+def get_stock_sectors_batch(
+    codes: list[str],
+    *,
+    fallback_meta: Optional[dict[str, dict]] = None,
+) -> dict[str, dict]:
+    """批量读取股票的完整板块信息：``{code: {"industries": [...], "region": "...", "concepts": [...]}}``。
+
+    - ``industries``：优先取麦蕊行业（``sw1 -> sw2 -> csrc`` 短名去重），无则回退旧行
+      （``sector_type IS NULL``），再空回退 ``stock.industry_l1``；
+    - ``region``：取 ``sector_type == 'region'`` 短名，无则回退 ``stock.region``，仍空返回 ``"--"``；
+    - ``concepts``：取 ``sector_type == 'gn'`` 短名并去重保序（自动合并 ``chgn_*`` 与 ``gn_*``）。
+    """
+    unique = [str(c) for c in (codes or []) if c]
+    if not unique:
+        return {}
+
+    rows: list[tuple] = []
+    conn = _get_pg_conn()
+    if conn is not None:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT code, sector_type, industry_name, short_name
+                      FROM stock_industry
+                     WHERE code = ANY(%s)
+                     ORDER BY code,
+                              CASE sector_type
+                                  WHEN 'sw1' THEN 1
+                                  WHEN 'sw2' THEN 2
+                                  WHEN 'csrc' THEN 3
+                                  WHEN 'region' THEN 4
+                                  WHEN 'gn' THEN 5
+                                  ELSE 6
+                              END,
+                              rank,
+                              industry_name
+                    """,
+                    (unique,),
+                )
+                rows = cur.fetchall()
+        except Exception as e:
+            log.warning("批量读取股票板块失败（按空处理）: %s", e)
+            rows = []
+        finally:
+            conn.close()
+
+    buckets: dict[str, dict] = {
+        code: {
+            "mairui_industries": [],
+            "legacy_industries": [],
+            "region": "",
+            "concepts": [],
+            "_seen_ind": set(),
+            "_seen_legacy": set(),
+            "_seen_concepts": set(),
+        }
+        for code in unique
+    }
+
+    for code_val, stype, full_name, short_name in rows:
+        b = buckets.get(str(code_val))
+        if b is None:
+            continue
+        label = (short_name or "").strip() or sector_short_name(full_name, stype)
+        if not label:
+            continue
+        if stype in _INDUSTRY_SECTOR_TYPES:
+            if label not in b["_seen_ind"]:
+                b["_seen_ind"].add(label)
+                b["mairui_industries"].append(label)
+        elif stype == "region":
+            if not b["region"]:
+                b["region"] = label
+        elif stype == "gn":
+            if label not in b["_seen_concepts"]:
+                b["_seen_concepts"].add(label)
+                b["concepts"].append(label)
+        elif stype is None:
+            if label not in b["_seen_legacy"]:
+                b["_seen_legacy"].add(label)
+                b["legacy_industries"].append(label)
+
+    out: dict[str, dict] = {}
+    fb_map = fallback_meta or {}
+    for code in unique:
+        b = buckets[code]
+        fb = fb_map.get(code) or {}
+        industries = b["mairui_industries"] or b["legacy_industries"]
+        if not industries:
+            fb_ind = str(fb.get("industry_l1") or "").strip()
+            if fb_ind:
+                industries = [fb_ind]
+        region = b["region"] or str(fb.get("region") or "").strip() or "--"
+        out[code] = {
+            "industries": industries,
+            "region": region,
+            "concepts": b["concepts"],
+        }
+    return out
+
 
 def upsert_sector_map(rows: list[dict], *, ensure: bool = True) -> int:
     """按 ``(code, sector_type, industry_name)`` 幂等写入板块归属，返回写入行数。
 
     与 ``upsert_industries`` 的区别：**不整 code 删除**，同一条股票可以同时保留
     申万一级/二级、概念、证监会行业、地域等多类型归属行；重复写入同一键只更新
-    ``sector_code/source/rank/is_primary/updated_at``。
+    ``short_name/sector_code/source/rank/is_primary/updated_at``，并同步回填
+    ``stock.industry_l1``（取 ``sw1`` 短名）与 ``stock.region``（取 ``region`` 短名）。
 
     行字段（缺省值见括号）：
     - ``code``（必填）：项目格式股票代码，如 ``sz.000001``；
     - ``sector_type``（必填）：``sw1``/``sw2``/``gn``/``csrc``/``region``；
     - ``industry_name``（必填）：板块名称，也接受 ``name`` 别名；
+    - ``short_name``（自动从 ``industry_name`` 剥离前缀）：展示短名；
     - ``sector_code``（""）：麦蕊板块码，如 ``sw_yh``/``gn_bzsy``；
     - ``source``（"mairui"）：数据来源标记；
     - ``rank``（0）/ ``is_primary``（False）：展示排序与主行业标记。
@@ -1072,28 +1276,39 @@ def upsert_sector_map(rows: list[dict], *, ensure: bool = True) -> int:
     if not rows:
         return 0
     if ensure:
-        _ensure_tables()
+        _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return 0
 
     deduped: dict[tuple[str, str, str], tuple] = {}
+    sw1_updates: dict[str, str] = {}
+    region_updates: dict[str, str] = {}
     for row in rows:
         code = row.get("code", "")
         sector_type = row.get("sector_type", "")
         industry_name = row.get("industry_name", row.get("name", ""))
         if not code or not sector_type or not industry_name:
             continue
+        short_name = (
+            str(row.get("short_name") or "").strip()
+            or sector_short_name(industry_name, sector_type)
+        )
         key = (code, sector_type, industry_name)
         deduped[key] = (
             code,
             sector_type,
             industry_name,
+            short_name,
             row.get("sector_code", ""),
             row.get("source", "mairui"),
             row.get("rank", 0),
             row.get("is_primary", False),
         )
+        if sector_type == "sw1" and short_name:
+            sw1_updates[code] = short_name
+        elif sector_type == "region" and short_name:
+            region_updates[code] = short_name
     if not deduped:
         return 0
 
@@ -1101,10 +1316,11 @@ def upsert_sector_map(rows: list[dict], *, ensure: bool = True) -> int:
         with conn.cursor() as cur:
             cur.executemany(
                 """INSERT INTO stock_industry
-                       (code, sector_type, industry_name, sector_code, source,
-                        rank, is_primary, updated_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                       (code, sector_type, industry_name, short_name, sector_code,
+                        source, rank, is_primary, updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
                    ON CONFLICT (code, sector_type, industry_name) DO UPDATE SET
+                     short_name = EXCLUDED.short_name,
                      sector_code = EXCLUDED.sector_code,
                      source = EXCLUDED.source,
                      rank = EXCLUDED.rank,
@@ -1112,6 +1328,18 @@ def upsert_sector_map(rows: list[dict], *, ensure: bool = True) -> int:
                      updated_at = NOW()""",
                 list(deduped.values()),
             )
+            if sw1_updates:
+                cur.executemany(
+                    "UPDATE stock SET industry_l1 = %s "
+                    "WHERE code = %s AND industry_l1 IS DISTINCT FROM %s",
+                    [(name, c, name) for c, name in sw1_updates.items()],
+                )
+            if region_updates:
+                cur.executemany(
+                    "UPDATE stock SET region = %s "
+                    "WHERE code = %s AND region IS DISTINCT FROM %s",
+                    [(name, c, name) for c, name in region_updates.items()],
+                )
         conn.commit()
         return len(deduped)
     finally:
@@ -1160,7 +1388,7 @@ def list_pool_codes(
     留在池里只会让逐股元数据域稳定失败，也会被选股器当成标的扫描。
     指数**仍**存在于 stock 表并出现在搜索下拉（list_stocks 不过滤指数）。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return []
@@ -1201,7 +1429,7 @@ def apply_identity(
     - in_list=True 且行不存在：INSERT（用户列取默认值）；
     - in_list=True 且行存在：UPDATE 身份列；ipo_date 为静态字段，仅当目标列为 NULL 时写。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return "unchanged"
@@ -1275,7 +1503,7 @@ def ensure_stock_row(
 
     返回 'created' | 'exists' | 'no-pg'。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return "no-pg"
@@ -1319,7 +1547,7 @@ def sync_kl_types(code: str, kl_types: list[str], autypes: list[str]) -> bool:
     否则「已有哪些级别」的信息会随最后一次灌数丢失。
     行不存在则不动（应先 ensure_stock_row）。返回是否发生变更。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return False
@@ -1368,7 +1596,7 @@ def apply_profile(
 
     found_date 为静态字段，仅当目标列为 NULL 时写。行不存在返回 False（档案不建档）。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return False
@@ -1434,7 +1662,7 @@ def apply_snapshot(
     snapshot_at=None,
 ) -> bool:
     """快照域写入：仅 SET 快照 8 列（整行覆盖语义）。行不存在返回 False。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return False
@@ -1482,7 +1710,7 @@ def apply_instrument(
 
     行不存在返回 False（基础信息不建档）。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return False
@@ -1541,7 +1769,7 @@ def upsert_financial(
 
     股票池边界：code 不在 stock 表 → 返回 False 不写（新档案只从名单建档）。
     """
-    _ensure_tables()
+    _ensure_tables_once()
     if not code_exists(code):
         return False
     conn = _get_pg_conn()
@@ -1590,7 +1818,7 @@ def upsert_holder_num(
     total_share=None,
 ) -> bool:
     """股东户数 upsert（复合主键 code+stat_date）。股票池边界同 upsert_financial。"""
-    _ensure_tables()
+    _ensure_tables_once()
     if not code_exists(code):
         return False
     conn = _get_pg_conn()
@@ -1642,19 +1870,27 @@ def upsert_holder_num(
 
 def set_watermark(code: str, domain: str) -> None:
     """单元成功后立即持久化完成水位。"""
-    _ensure_tables()
+    set_watermarks_batch([code], domain)
+
+
+def set_watermarks_batch(codes: list[str], domain: str) -> None:
+    """批量持久化完成水位（单连接单事务，避免逐股跑 _ensure_tables）。"""
+    unique = [str(c) for c in (codes or []) if c]
+    if not unique:
+        return
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return
     try:
         with conn.cursor() as cur:
-            cur.execute(
+            cur.executemany(
                 """
                 INSERT INTO sync_watermark (code, domain, synced_at)
                 VALUES (%s, %s, NOW())
                 ON CONFLICT (code, domain) DO UPDATE SET synced_at = NOW()
                 """,
-                (code, domain),
+                [(c, domain) for c in unique],
             )
         conn.commit()
     finally:
@@ -1665,7 +1901,7 @@ def get_watermarks(codes: list[str], domain: str) -> dict[str, datetime]:
     """批量取 (code, domain) 水位：{code: synced_at}。"""
     if not codes:
         return {}
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return {}
@@ -1699,7 +1935,7 @@ def create_sync_job(
     force: bool = True,
 ) -> int:
     """创建任务记录（status=running），返回 job id。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return 0
@@ -1724,7 +1960,7 @@ def finish_sync_job(job_id: int, status: str, summary: Optional[dict] = None) ->
     """结束任务：status ∈ running/interrupted/done/failed，汇总持久化。"""
     if not job_id:
         return
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return
@@ -1747,7 +1983,7 @@ def finish_sync_job(job_id: int, status: str, summary: Optional[dict] = None) ->
 
 def get_last_sync_job(domains: Optional[list[str]] = None) -> Optional[dict]:
     """取最近一次任务记录；domains 给定时仅返回 domains 集合相同的任务。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return None
@@ -1792,7 +2028,7 @@ def get_last_sync_job(domains: Optional[list[str]] = None) -> Optional[dict]:
 
 def mark_orphan_jobs_interrupted(keep_id: Optional[int] = None) -> int:
     """把 status=running 且非当前任务（keep_id）的孤儿任务置为 interrupted。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return 0
@@ -1824,7 +2060,7 @@ def mark_orphan_jobs_interrupted(keep_id: Optional[int] = None) -> int:
 
 def import_stocks(all_stocks: list[dict]) -> dict:
     """全市场批量导入，返回 {imported, skipped}。"""
-    _ensure_tables()
+    _ensure_tables_once()
     conn = _get_pg_conn()
     if conn is None:
         return {"imported": 0, "skipped": len(all_stocks)}
@@ -1869,7 +2105,7 @@ def import_stocks(all_stocks: list[dict]) -> dict:
 
 
 def get_stocks_with_daily_close(codes: list[str]) -> list[dict]:
-    """根据代码列表获取股票信息并附带 DuckDB 最新收盘价。"""
+    """根据代码列表获取股票信息（含完整行业/地区/概念）并附带 DuckDB 最新收盘价。"""
     stocks_by_code: dict[str, dict] = {}
 
     conn = _get_pg_conn()
@@ -1877,32 +2113,40 @@ def get_stocks_with_daily_close(codes: list[str]) -> list[dict]:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT code, name, exchange FROM stock WHERE code = ANY(%s)",
+                    "SELECT code, name, exchange, industry_l1, region "
+                    "FROM stock WHERE code = ANY(%s)",
                     (codes,),
                 )
                 for row in cur.fetchall():
-                    stocks_by_code[row[0]] = {"code": row[0], "name": row[1] or row[0], "exchange": row[2] or ""}
+                    stocks_by_code[row[0]] = {
+                        "code": row[0],
+                        "name": row[1] or row[0],
+                        "exchange": row[2] or "",
+                        "industry_l1": row[3] or "",
+                        "region": row[4] or "",
+                    }
         finally:
             conn.close()
 
-    # 补充 DuckDB 内最新的收盘价
+    # 补充 DuckDB 内最新的收盘价 + 批量读取板块归属（行业/地区/概念）
     latest_prices = _get_latest_close_from_duckdb(codes)
+    sectors_map = get_stock_sectors_batch(codes, fallback_meta=stocks_by_code)
 
     result = []
     for code in codes:
         stock = stocks_by_code.get(code, {"code": code, "name": code, "exchange": ""})
-        industries = get_top_industries(code, 3)
+        sec = sectors_map.get(code) or {"industries": [], "region": "--", "concepts": []}
         price_info = latest_prices.get(code, {})
         result.append(
             {
                 "code": stock["code"],
                 "name": stock["name"],
                 "exchange": stock.get("exchange", ""),
-                "industries": [i["name"] for i in industries],
+                "industries": sec["industries"],
                 "price": price_info.get("close", 0),
                 "change_pct": price_info.get("change_pct", 0),
-                "region": "--",
-                "concepts": [],
+                "region": sec["region"],
+                "concepts": sec["concepts"],
             }
         )
     return result
@@ -1970,4 +2214,4 @@ def _fallback_stock(code: str, name: str = "", exchange: str = "", enabled: bool
 
 
 # 模块加载时自动建表
-_ensure_tables()
+_ensure_tables_once()

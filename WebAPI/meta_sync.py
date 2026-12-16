@@ -30,6 +30,7 @@ import math
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional
@@ -47,13 +48,13 @@ log = logging.getLogger("meta_sync")
 # 域定义与频率矩阵（D8）
 # ---------------------------------------------------------------------------
 
-# 执行顺序：快的市场级域在前，逐股慢域在后；identity 必须最先（新码建档供后续域入池）
+# 执行顺序：快的市场级域（identity/industry/snapshot）在前，逐股慢域在后
 DOMAIN_ORDER: tuple[str, ...] = (
     "identity",
-    "instrument",
-    "profile",
     "industry",
     "snapshot",
+    "instrument",
+    "profile",
     "financial",
     "holders",
 )
@@ -730,6 +731,15 @@ class _SyncCtx:
         cache = self._wm_cache.setdefault(domain, {})
         cache[code] = self.now
 
+    def mark_done_batch(self, codes: list[str], domain: str) -> None:
+        """批量标记单元成功（避免全市场数千股逐条开连接/跑 DDL）。"""
+        if not codes:
+            return
+        stock_store.set_watermarks_batch(codes, domain)
+        cache = self._wm_cache.setdefault(domain, {})
+        for code in codes:
+            cache[code] = self.now
+
     def pool_codes(self, enabled_only: bool, exclude_st: bool = False) -> list[str]:
         """单元目标池：给定 targets 则为其，否则 identity=全部行 / 其余=enabled=true。
 
@@ -1029,13 +1039,200 @@ def _fetch_board_cons(ak, board_name: str) -> list[str]:
     return codes
 
 
+_MAIRUI_SECTOR_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("sw2_", "sw2"),
+    ("sw_", "sw1"),
+    ("chgn_", "gn"),
+    ("gn_", "gn"),
+    ("hangye_", "csrc"),
+    ("diyu_", "region"),
+)
+_MAIRUI_SECTOR_WORKERS = 24
+_MAIRUI_SECTOR_BATCH_SIZE = 5000
+_MAIRUI_SMALL_BATCH_THRESHOLD = 50
+
+
+def _mairui_sector_type(sector_code: str) -> Optional[str]:
+    code = str(sector_code or "").strip()
+    for prefix, stype in _MAIRUI_SECTOR_PREFIXES:
+        if code.startswith(prefix):
+            return stype
+    return None
+
+
+def _mairui_is_leaf(node: dict) -> bool:
+    val = node.get("isleaf", 0)
+    if isinstance(val, str):
+        return val.strip() in ("1", "true", "True")
+    return bool(val)
+
+
+def _sync_industry_mairui(ctx: _SyncCtx, targets_due: list[str]) -> bool:
+    """主路径：走麦蕊 ``/hszg/*`` 同步申万行业/证监会行业/地域/概念到 ``stock_industry``。
+
+    返回 True 表示已由麦蕊处理完成；返回 False 表示证书缺失或接口大面积不可用，
+    由调用方降级到 AkShare 东财 / 巨潮路径。
+    """
+    try:
+        client, licence = _get_mairui_client()
+    except Exception as e:
+        log.info("麦蕊客户端不可用，industry 域回退既有路径: %s", e)
+        return False
+
+    # 小批量（如单股刷新）：直接按股查 /hszg/zg/{6位代码}/{licence}
+    if len(targets_due) <= _MAIRUI_SMALL_BATCH_THRESHOLD:
+        for code in targets_due:
+            bare = code.split(".", 1)[1] if "." in code else code
+            if not bare.isdigit() or len(bare) != 6:
+                ctx.skip()
+                ctx.mark_done(code, "industry")
+                continue
+            try:
+                items = client.get(f"/hszg/zg/{bare}/{licence}")
+                rows: list[dict] = []
+                for item in items if isinstance(items, list) else []:
+                    sector_code = str(item.get("code") or "").strip()
+                    stype = _mairui_sector_type(sector_code)
+                    if stype is None:
+                        continue
+                    sector_name = str(item.get("name") or sector_code).strip()
+                    rows.append({
+                        "code": code,
+                        "sector_type": stype,
+                        "industry_name": sector_name,
+                        "short_name": stock_store.sector_short_name(sector_name, stype),
+                        "sector_code": sector_code,
+                        "source": "mairui",
+                        "rank": 0,
+                        "is_primary": stype == "sw1",
+                    })
+                if rows:
+                    written = stock_store.upsert_sector_map(rows)
+                    if written > 0:
+                        ctx.count("updated")
+                    else:
+                        ctx.skip()
+                else:
+                    ctx.skip()
+                ctx.mark_done(code, "industry")
+            except Exception as e:
+                ctx.fail(code, "industry", e)
+        return True
+
+    # 全市场/大批量：/hszg/list 拉板块树 → 并发 /hszg/gg 拉叶子成分股 → 批量 upsert_sector_map
+    try:
+        nodes = client.get(f"/hszg/list/{licence}")
+    except Exception as e:
+        log.warning("麦蕊 /hszg/list 拉取失败，降级东财/巨潮: %s", e)
+        return False
+
+    leaves = [
+        node
+        for node in (nodes if isinstance(nodes, list) else [])
+        if _mairui_is_leaf(node) and _mairui_sector_type(node.get("code", "")) is not None
+    ]
+    if not leaves:
+        log.warning("麦蕊板块树为空或无已知叶子节点，降级东财/巨潮")
+        return False
+
+    known_codes = set(stock_store.list_stock_codes())
+    target_set = set(targets_due)
+    allowed_codes = (known_codes & target_set) if ctx.targets is not None else known_codes
+
+    def _fetch_leaf(node: dict) -> tuple[str, str, str, list]:
+        scode = str(node.get("code") or "").strip()
+        stype = _mairui_sector_type(scode) or ""
+        sname = str(node.get("name") or scode).strip()
+        items = client.get(f"/hszg/gg/{scode}/{licence}")
+        return scode, stype, sname, (items if isinstance(items, list) else [])
+
+    failed_nodes = 0
+    leaf_results: list[tuple[str, str, str, list]] = []
+    with ThreadPoolExecutor(max_workers=min(_MAIRUI_SECTOR_WORKERS, len(leaves))) as pool:
+        futures = {pool.submit(_fetch_leaf, node): node for node in leaves}
+        for fut in as_completed(futures):
+            node = futures[fut]
+            try:
+                leaf_results.append(fut.result())
+            except Exception as e:
+                failed_nodes += 1
+                log.warning(
+                    "麦蕊板块 %s(%s) 成分股拉取失败: %s",
+                    node.get("code"),
+                    node.get("name"),
+                    e,
+                )
+
+    if failed_nodes > len(leaves) / 2:
+        log.warning(
+            "麦蕊板块成分股失败过多 (%d/%d)，降级东财/巨潮",
+            failed_nodes,
+            len(leaves),
+        )
+        return False
+
+    batch: list[dict] = []
+    first_write = True
+    updated_codes: set[str] = set()
+
+    def _flush() -> None:
+        nonlocal batch, first_write
+        if not batch:
+            return
+        stock_store.upsert_sector_map(batch, ensure=first_write)
+        first_write = False
+        batch = []
+
+    for scode, stype, sname, items in leaf_results:
+        short_name = stock_store.sector_short_name(sname, stype)
+        for item in items:
+            dm = str(item.get("dm") or "").strip()
+            jys = str(item.get("jys") or "").strip().lower()
+            raw_code = f"{jys}.{dm}" if (jys and "." not in dm) else dm
+            code = normalize_code(raw_code)
+            if not code or code not in allowed_codes:
+                continue
+            updated_codes.add(code)
+            batch.append({
+                "code": code,
+                "sector_type": stype,
+                "industry_name": sname,
+                "short_name": short_name,
+                "sector_code": scode,
+                "source": "mairui",
+                "rank": 0,
+                "is_primary": stype == "sw1",
+            })
+            if len(batch) >= _MAIRUI_SECTOR_BATCH_SIZE:
+                _flush()
+    _flush()
+
+    if hasattr(ctx, "mark_done_batch"):
+        ctx.mark_done_batch(targets_due, "industry")
+    else:
+        for code in targets_due:
+            ctx.mark_done(code, "industry")
+
+    for code in targets_due:
+        if code in updated_codes:
+            ctx.count("updated")
+        else:
+            ctx.skip()
+    return True
+
+
 def _sync_industry(ctx: _SyncCtx, ak) -> None:
     pool = ctx.pool_codes(enabled_only=True, exclude_st=True)
+    if pool:
+        ctx.watermarks("industry", pool)
     targets_due = [c for c in pool if ctx.unit_due(c, "industry")]
     for _ in range(len(pool) - len(targets_due)):
         ctx.skip()
     if not targets_due:
         return  # 未到期：不发起任何数据源请求（含 push2 探测）
+
+    if _sync_industry_mairui(ctx, targets_due):
+        return
 
     ok, boards = _probe_push2(ctx, ak)
 

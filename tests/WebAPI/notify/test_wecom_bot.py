@@ -41,7 +41,7 @@ class _FakeClient:
     async def send_message(self, chatid, body):
         loop = asyncio.get_running_loop()
         assert loop is self.expected_loop, "send_message 必须运行在 bot 的 loop 上"
-        if self.slow_content is not None and body["text"]["content"] == self.slow_content:
+        if self.slow_content is not None and body["markdown"]["content"] == self.slow_content:
             await asyncio.sleep(5)
         self.loops.append(loop)
         self.sent.append((chatid, body))
@@ -81,7 +81,7 @@ def test_send_text_runs_on_bot_loop(running_bot):
     running_bot["bot"].send_text("chat-1", "hello")
 
     assert running_bot["client"].sent == [
-        ("chat-1", {"msgtype": "text", "text": {"content": "hello"}})
+        ("chat-1", {"msgtype": "markdown", "markdown": {"content": "hello"}})
     ]
     assert running_bot["client"].loops == [running_bot["loop"]]
 

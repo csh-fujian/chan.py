@@ -58,16 +58,27 @@ def build_messages(
     spec: AgentSpec,
     today: str,
     user_role: str,
+    *,
+    include_skills: bool = False,
 ) -> list[dict]:
     """
     构造业务 agent 的 messages。
 
-    - system：agent 默认提示词 + 日期/角色/输出风格约束；
+    - system：agent 默认提示词 + （可选）渐进披露 SKILL 目录 + 日期/角色/输出风格约束；
     - history：最近 max_history_turns 轮 user/assistant 对；
     - 末尾追加当前用户问题。
     """
+    _ = session
+    skill_block = ""
+    if include_skills and spec.key != "helper":
+        from . import skill_loader
+
+        catalog = skill_loader.render_skill_catalog()
+        if catalog:
+            skill_block = f"\n\n{catalog}"
     system = (
-        f"{spec.default_prompt}\n\n"
+        f"{spec.default_prompt}"
+        f"{skill_block}\n\n"
         f"今天是 {today}，当前用户角色 {user_role}。{_STYLE_SUFFIX}"
     )
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}]

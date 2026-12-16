@@ -40,7 +40,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from ChanAnalyse.Common.func_util import is_index_code
+from ChanAnalyse.Common.func_util import INDEX_NAME_ALIAS, is_index_code
 from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
 from ChanAnalyse.DataAPI.sector_code import exclude_sectors_sql
 from ChanAnalyse.DataAPI.mairui_basics import (
@@ -88,24 +88,8 @@ def board_of(code: str) -> str:
 # 正则模糊删除：后缀形态是有限的已知集合，模糊删会误伤真实基金/B股名称里的括号。
 _INDEX_NAME_SUFFIXES = ("(价格)", "（价格）", "(全收益)", "（全收益）")
 
-# 交易所口径的简称 → 搜索友好的名称（BaoStock 全称太长，用户实际按简称搜）
-_INDEX_NAME_ALIAS = {
-    "sh.000001": "上证指数",
-    "sh.000010": "上证180",
-    "sh.000016": "上证50",
-    "sh.000300": "沪深300",
-    "sh.000852": "中证1000",
-    "sh.000905": "中证500",
-    "sh.000688": "科创50",
-    "sh.000015": "上证红利",
-    "sz.399001": "深证成指",
-    "sz.399006": "创业板指",
-    "sz.399005": "中小100",
-    "sz.399004": "深证100",
-    "sz.399008": "中小300",
-    "sz.399673": "创业板50",
-    "bj.899050": "北证50",
-}
+# 交易所口径的简称 → 搜索友好的名称（真源在 ChanAnalyse/Common/func_util.INDEX_NAME_ALIAS）
+_INDEX_NAME_ALIAS = INDEX_NAME_ALIAS
 
 
 def normalize_index_name(code: str, name: str) -> str:
@@ -152,13 +136,18 @@ def fetch_mairui_basics(
     """
     if not codes:
         return {}
+    # 麦蕊 /hsstock/instrument 是个股接口，对上证指数（000001.SH/000688.SH/000905.SH）
+    # 会忽略后缀并返回同号深市个股（平安银行/国城矿业/厦门港务），故此处直接过滤指数。
+    stock_codes = [c for c in codes if not is_index_code(c)]
+    if not stock_codes:
+        return {}
     try:
-        basics = fetch_instruments(codes, client=client, licence=licence)
+        basics = fetch_instruments(stock_codes, client=client, licence=licence)
     except RuntimeError as e:
         log.warning("麦蕊基础信息不可用（名称/涨跌停/停牌留空）：%s", e)
         return {}
-    for code, info in basics.items():
-        info["is_index"] = is_index_code(code)
+    for info in basics.values():
+        info["is_index"] = False
     return basics
 
 
@@ -259,15 +248,16 @@ def sync_one(
         if outcome in ("created", "exists"):
             # 已是「存在」时也要并集更新级别：先灌 K_DAY 后灌 K_5M 不应丢掉前者
             stock_store.sync_kl_types(code, sorted(kl_types), sorted(autypes))
-            instrument = {
-                key: info[key] for key in INSTRUMENT_WRITE_FIELDS if key in info
-            }
-            if instrument:
-                stock_store.apply_instrument(
-                    code,
-                    instrument_at=datetime.now(timezone.utc),
-                    **instrument,
-                )
+            if not is_index:
+                instrument = {
+                    key: info[key] for key in INSTRUMENT_WRITE_FIELDS if key in info
+                }
+                if instrument:
+                    stock_store.apply_instrument(
+                        code,
+                        instrument_at=datetime.now(timezone.utc),
+                        **instrument,
+                    )
         return outcome
     except Exception as e:
         log.error("[%s] 写 PG 失败：%s", code, e)

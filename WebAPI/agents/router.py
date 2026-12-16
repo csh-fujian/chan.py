@@ -217,11 +217,11 @@ _ROUTE_SYSTEM = """# Role: 企业微信股票问答主路由器
 只做路由，不回答业务问题。
 
 ## 可选 agent
-- structure：单只股票/指数的缠论结构、走势位置、笔/线段/中枢/买卖点分析；
+- structure：单只股票/指数的缠论结构、走势位置、笔/线段/中枢/买卖点分析，以及缠论理论逻辑与计算规则问答；
 - analysis：单只股票的**综合分析**（结构 + 多级别 + 资金 + 板块 + 情绪 + 因子 +
   历史胜率，证据链与分轴结论）；用户要「综合分析/全面分析/深挖/证据链」时选它；
-- market：全市场近期新出现的买卖点或形态信号、今天/最近有哪些信号；
-- monitor：系统共享的自选与监控列表、添加/移除自选；
+- market：全市场近期新出现的买卖点或形态信号、当前市场行情阶段（上升/震荡轮动/筑底/下跌）、主线板块与龙头、题材退潮期判断与应对；
+- monitor：自选股管理与**个人盘中缠论走势监测**（绑定/解绑/查看监测个股或指数）；
 - helper：系统怎么用、命令、能力与推送时点；
 - fallback：与上述无关的通用问题。
 
@@ -234,10 +234,10 @@ _ROUTE_SYSTEM = """# Role: 企业微信股票问答主路由器
 - reply_if_unclear：把握低时给用户的一句反问，否则留空。
 
 ## 判定要点
-- 问某只股票「现在什么结构/处在什么位置/有没有买点」→ structure；
+- 问某只股票「现在什么结构/处在什么位置/有没有买点」或缠论理论规则（中枢/背驰/买卖点）→ structure；
 - 问某只股票「综合分析/全面分析/值不值得/证据链/把资金板块因子都看一遍」→ analysis；
-- 问「今天/最近全市场有哪些新信号」→ market；
-- 问「自选/监控里有什么、加自选」→ monitor；
+- 问「今天/最近全市场有哪些新信号」或「当前市场行情阶段/主线板块与龙头/题材退潮期怎么应对」→ market；
+- 问「自选/监控里有什么、加自选」或「绑定/解绑/查看XX的缠论监测」→ monitor；
 - 问「怎么用/有哪些命令/推送时间」→ helper；
 - 其他闲聊或无法归类 → fallback。"""
 
@@ -364,15 +364,15 @@ def _keyword_fallback(
     text = question or ""
     if re.search(r"帮助|help", text, re.IGNORECASE):
         agent_key = "helper"
-    elif re.search(r"监控|自选", text):
+    elif re.search(r"绑定.*缠论|解绑.*缠论|取消.*缠论|缠论.*监测|监控|自选", text):
         agent_key = "monitor"
     elif re.search(r"综合分析|全面分析|深度分析|证据链|多维度分析", text):
         # 显式「综合分析」优先于 market：否则「今天 600000 综合分析」会被
         # 「今天」抢走成市场扫描。普通「分析/看一下」仍走 structure。
         agent_key = "analysis"
-    elif re.search(r"今天|新.*(买|卖)", text, re.DOTALL):
+    elif re.search(r"今天|新.*(买|卖)|退潮|主线|龙头|行情阶段|什么行情|市场阶段|轮动|筑底", text, re.DOTALL):
         agent_key = "market"
-    elif _CODE_TEXT_RE.search(text) or re.search(r"看|分析", text):
+    elif _CODE_TEXT_RE.search(text) or re.search(r"看|分析|缠论|中枢|买卖点|背驰|线段|分型", text):
         agent_key = "structure"
     else:
         agent_key = "fallback"

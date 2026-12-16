@@ -61,23 +61,39 @@ ASK_CODE_TEXT = "请提供 6 位股票代码（如 000001 / sh.600000）。"
 ERROR_TEXT = "服务暂时不可用，请稍后再试。"
 
 HELP_TEXT = """【我能做什么】
-- 看个股结构：发「看看平安银行」或「600000 日线」
+- 看个股结构与理论：发「看看平安银行」「解释下缠论三买」
+- 市场行情与专题（SKILL 分析）：发「当前是什么市场行情」「主线板块和龙头是谁」「题材退潮期怎么应对」
+- 盘中缠论走势监测（5m/15m/30m 异动推企微，默认上证/创业板/科创50）：
+  发「监控 泰嘉股份」「绑定深圳华强的缠论监测」「取消监控 泰嘉股份」「查看监测」
 - 找市场机会：发「最近的二买」「今天有哪些买点」
 - 看监控自选：发「现在监控哪些票」「自选里有什么」
-- 问系统用法：直接描述你的问题
-【命令】
-- 新话题 / 重置：开始新的对话
-- 自选 加 000001：加入自选（需要交易员权限）
-- 自选 删 000001：移出自选（需要交易员权限）"""
+【命令】（会话按自然日 24:00 自动重置）
+- 新话题 / 重置：立即开启新会话
+- 监控 <股票> / 取消监控 <股票> / 查看监测（亦支持「把<股票>加入监控」「绑定<股票>的缠论监测」）
+- 自选 加 000001 / 自选 删 000001（需交易员权限）"""
 
 WELCOME_TEXT = (
-    "你好，我是小缠～可以问我个股结构、买卖点、市场机会和监控自选。"
+    "你好，我是小缠～可以问我个股结构、缠论理论、市场阶段/主线龙头/退潮期分析，或绑定个股盘中缠论监测。"
     "发「帮助」看全部。"
 )
 
 # ---- 命令正则（整句匹配，命令不走 LLM）----
 _HELP_RE = re.compile(r"^(帮助|help|？|\?)$", re.IGNORECASE)
 _NEW_TOPIC_RE = re.compile(r"^(新话题|重置)$")
+_CHAN_WATCH_BIND_PATTERNS = (
+    re.compile(r"^(?:绑定|开启|添加)\s*(.+?)\s*(?:的)?\s*缠论(?:走势)?(?:监测|监控)$"),
+    re.compile(r"^(?:监控|监测|加入监控|加入监测|绑定监控|绑定监测)\s+([^\s，。！？,]+)$"),
+    re.compile(r"^(?:把|将)\s*([^\s，。！？,]+?)\s*(?:加入|添加到?)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"),
+    re.compile(r"^([^\s，。！？,]+?)\s*(?:加入|添加到?)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"),
+)
+_CHAN_WATCH_UNBIND_PATTERNS = (
+    re.compile(r"^(?:解绑|取消|关闭|删除)\s*(.+?)\s*(?:的)?\s*缠论(?:走势)?(?:监测|监控)$"),
+    re.compile(r"^(?:取消监控|取消监测|移出监控|移出监测|解绑监控|解绑监测)\s+([^\s，。！？,]+)$"),
+    re.compile(r"^(?:把|将)?\s*([^\s，。！？,]+?)\s*(?:移出|取消|解绑)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"),
+)
+_CHAN_WATCH_LIST_RE = re.compile(
+    r"^(?:(?:查看|列出|我的)\s*(?:缠论(?:走势)?)?(?:监测|监控)(?:列表)?|(?:缠论(?:走势)?)(?:监测|监控)(?:列表)?|(?:监测|监控)列表)$"
+)
 _WATCHLIST_RE = re.compile(r"^自选\s*(加|删)\s+(.+)$")
 _CODE_RE = re.compile(r"(?:sh|sz|bj)\.\d{6}", re.IGNORECASE)
 
@@ -431,6 +447,46 @@ async def _handle_command(
         await _db(session_store.close_session, session["id"])
         session = await _db(session_store.create_session, user_id, CHANNEL)
         content = NEW_TOPIC_TEXT
+    elif kind == "chan_watch_bind":
+        from ..chan_watch import service as watch_service
+
+        target = (match.group(1) if match else "").strip()
+        res = await _db(watch_service.bind_target, user_id, target)
+        if res.get("ok"):
+            sub = res["subscription"]
+            periods_str = "/".join(sub["periods"])
+            content = (
+                f"已绑定「{sub['name']}（{sub['code']}）」盘中缠论监测。\n"
+                f"- 监测时段：交易日 09:30-15:00\n"
+                f"- 分析周期：{periods_str}\n"
+                f"- 异动阈值：{sub['pct_threshold']:.1f}% 涨跌幅、预测/确认买卖点、中枢进出、同向笔背驰"
+            )
+        else:
+            content = str(res.get("error") or "绑定失败")
+    elif kind == "chan_watch_unbind":
+        from ..chan_watch import service as watch_service
+
+        target = (match.group(1) if match else "").strip()
+        res = await _db(watch_service.unbind_target, user_id, target)
+        if res.get("ok"):
+            content = f"已解绑「{res['name']}（{res['code']}）」的缠论监测，后续不再推送该标的盘中预警。"
+        else:
+            content = str(res.get("error") or "解绑失败")
+    elif kind == "chan_watch_list":
+        from ..chan_watch import service as watch_service
+
+        res = await _db(watch_service.list_targets, user_id)
+        items = res.get("items") or []
+        if not items:
+            content = "当前未绑定任何缠论监测标的。"
+        else:
+            lines = [f"当前共有 {len(items)} 个盘中缠论监测标的（09:30-15:00，5m/15m/30m）："]
+            for it in items:
+                tag = "指数" if it["target_type"] == "index" else "个股"
+                lines.append(
+                    f"- [{tag}] {it['name']}（{it['code']}） 阈值 {it['pct_threshold']:.1f}%"
+                )
+            content = "\n".join(lines)
     else:  # watchlist
         action = match.group(1)  # 加 / 删
         token = match.group(2).strip()
@@ -476,6 +532,16 @@ def _match_command(text: str) -> Optional[tuple[str, Optional[re.Match]]]:
         return ("help", None)
     if _NEW_TOPIC_RE.match(text):
         return ("new_topic", None)
+    for pat in _CHAN_WATCH_BIND_PATTERNS:
+        match = pat.match(text)
+        if match:
+            return ("chan_watch_bind", match)
+    for pat in _CHAN_WATCH_UNBIND_PATTERNS:
+        match = pat.match(text)
+        if match:
+            return ("chan_watch_unbind", match)
+    if _CHAN_WATCH_LIST_RE.match(text):
+        return ("chan_watch_list", None)
     match = _WATCHLIST_RE.match(text)
     if match:
         return ("watchlist", match)

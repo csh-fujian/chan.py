@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS stock (
     ipo_date        DATE,
     board           VARCHAR NOT NULL DEFAULT '',
     industry_l1     VARCHAR NOT NULL DEFAULT '',
+    region          VARCHAR NOT NULL DEFAULT '',
     enabled         BOOLEAN NOT NULL DEFAULT TRUE,
     kl_types        VARCHAR[] NOT NULL DEFAULT '{}',
     autypes         VARCHAR[] NOT NULL DEFAULT '{}',
@@ -123,6 +124,7 @@ CREATE TABLE IF NOT EXISTS stock (
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS ipo_date DATE;
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS board VARCHAR NOT NULL DEFAULT '';
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS industry_l1 VARCHAR NOT NULL DEFAULT '';
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS region VARCHAR NOT NULL DEFAULT '';
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS full_name VARCHAR NOT NULL DEFAULT '';
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS en_name VARCHAR NOT NULL DEFAULT '';
 ALTER TABLE stock ADD COLUMN IF NOT EXISTS former_names TEXT NOT NULL DEFAULT '';
@@ -190,6 +192,7 @@ CREATE INDEX IF NOT EXISTS idx_stock_name     ON stock (name);
 CREATE TABLE IF NOT EXISTS stock_industry (
     code          VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,
     industry_name VARCHAR NOT NULL,
+    short_name    VARCHAR,
     rank          INT NOT NULL DEFAULT 0,
     is_primary    BOOLEAN NOT NULL DEFAULT FALSE,
     -- 多类型板块归属（Phase 2 sector_map）：旧 akshare 行业行的 sector_type 为 NULL
@@ -203,6 +206,7 @@ CREATE TABLE IF NOT EXISTS stock_industry (
 
 CREATE INDEX IF NOT EXISTS idx_si_industry ON stock_industry (industry_name);
 CREATE INDEX IF NOT EXISTS idx_si_type ON stock_industry (sector_type, sector_code);
+CREATE INDEX IF NOT EXISTS idx_si_code_type ON stock_industry (code, sector_type, rank);
 
 CREATE TABLE IF NOT EXISTS stock_financial_report (
     code VARCHAR NOT NULL REFERENCES stock(code) ON DELETE CASCADE,
@@ -607,3 +611,40 @@ CREATE TABLE IF NOT EXISTS llm_provider (
     active      BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ============================================================================
+-- Part 6: ChanWatch intraday monitoring (chan_watch)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS chan_watch_subscription (
+    id            SERIAL PRIMARY KEY,
+    user_id       INTEGER NOT NULL,
+    code          VARCHAR(16) NOT NULL,
+    name          VARCHAR(64) NOT NULL DEFAULT '',
+    target_type   VARCHAR(16) NOT NULL DEFAULT 'stock',
+    periods       JSONB NOT NULL DEFAULT '["5m","15m","30m"]',
+    pct_threshold DOUBLE PRECISION NOT NULL DEFAULT 3.0,
+    enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chan_watch_sub_user_enabled
+    ON chan_watch_subscription (user_id, enabled);
+
+CREATE TABLE IF NOT EXISTS chan_watch_alert_log (
+    id         SERIAL PRIMARY KEY,
+    user_id    INTEGER NOT NULL,
+    code       VARCHAR(16) NOT NULL,
+    period     VARCHAR(16) NOT NULL,
+    event_type VARCHAR(32) NOT NULL,
+    event_key  VARCHAR(128) NOT NULL,
+    bar_time   VARCHAR(32) NOT NULL DEFAULT '',
+    summary    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, event_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chan_watch_alert_created
+    ON chan_watch_alert_log (created_at DESC);

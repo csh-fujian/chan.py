@@ -354,7 +354,9 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
     spec = agents[route_result.agent_key]
     today = time.strftime("%Y-%m-%d")
     messages = await asyncio.to_thread(
-        context.build_messages, session, history, text, spec, today, role
+        lambda: context.build_messages(
+            session, history, text, spec, today, role, include_skills=True
+        )
     )
     timeout = await asyncio.to_thread(_llm_timeout, user, role)
 
@@ -380,7 +382,17 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             # run_agent 内部已按 deadline 兜底工具/流；这里再加一层硬上限，
             # 保证等待线程本身有界，取消时尽快释放 LLM 并发许可。
             run_result = await asyncio.wait_for(
-                asyncio.to_thread(run_agent, spec, messages, role, emit, timeout),
+                asyncio.to_thread(
+                    lambda: run_agent(
+                        spec,
+                        messages,
+                        role,
+                        emit,
+                        timeout,
+                        user_id=user_id,
+                        enable_skills=True,
+                    )
+                ),
                 timeout=timeout + 5,
             )
     except asyncio.TimeoutError:

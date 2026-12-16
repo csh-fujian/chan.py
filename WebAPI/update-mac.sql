@@ -535,3 +535,46 @@ CREATE TABLE IF NOT EXISTS trade_calendar_fetch (
 -- 这里仅留变更记录（幂等）。
 ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS is_sure BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE bsp_index ADD COLUMN IF NOT EXISTS ladder  VARCHAR(32);
+
+-- 2026-12-15 K 线页板块信息展示与麦蕊板块入库：
+-- 1) stock 表补 region（地域板块短名，与 industry_l1 对称）；
+-- 2) stock_industry 补 short_name（展示短名）及 (code, sector_type, rank) 复合索引；
+-- 实际加列/加索引由 WebAPI/stock_store._ensure_tables() 惰性 DDL 完成，此处为变更记录（幂等）。
+ALTER TABLE stock ADD COLUMN IF NOT EXISTS region VARCHAR NOT NULL DEFAULT '';
+ALTER TABLE stock_industry ADD COLUMN IF NOT EXISTS short_name VARCHAR;
+CREATE INDEX IF NOT EXISTS idx_si_code_type ON stock_industry (code, sector_type, rank);
+
+-- 2026-12-16 缠论盘中走势监测（chan_watch）：
+-- 1) chan_watch_subscription：用户绑定的指数/个股监测列表（默认含上证/创业板/科创50）；
+-- 2) chan_watch_alert_log：盘中信号与涨跌幅预警去重日志；
+-- 实际建表由 WebAPI/chan_watch/watch_store._ensure_tables() 惰性维护，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS chan_watch_subscription (
+    id            SERIAL PRIMARY KEY,
+    user_id       INTEGER NOT NULL,
+    code          VARCHAR(16) NOT NULL,
+    name          VARCHAR(64) NOT NULL DEFAULT '',
+    target_type   VARCHAR(16) NOT NULL DEFAULT 'stock',
+    periods       JSONB NOT NULL DEFAULT '["5m","15m","30m"]',
+    pct_threshold DOUBLE PRECISION NOT NULL DEFAULT 3.0,
+    enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, code)
+);
+CREATE INDEX IF NOT EXISTS idx_chan_watch_sub_user_enabled
+    ON chan_watch_subscription (user_id, enabled);
+
+CREATE TABLE IF NOT EXISTS chan_watch_alert_log (
+    id         SERIAL PRIMARY KEY,
+    user_id    INTEGER NOT NULL,
+    code       VARCHAR(16) NOT NULL,
+    period     VARCHAR(16) NOT NULL,
+    event_type VARCHAR(32) NOT NULL,
+    event_key  VARCHAR(128) NOT NULL,
+    bar_time   VARCHAR(32) NOT NULL DEFAULT '',
+    summary    TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, event_key)
+);
+CREATE INDEX IF NOT EXISTS idx_chan_watch_alert_created
+    ON chan_watch_alert_log (created_at DESC);

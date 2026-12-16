@@ -230,7 +230,7 @@ def _is_wecom_msg_conflict(exc: Exception) -> bool:
 # ---- 会话 ----
 
 def get_open_session(user_id: int, channel: str) -> Optional[dict[str, Any]]:
-    """取该用户在该渠道最近的 open 会话；超 24h 未活跃的先置 closed。"""
+    """取该用户在该渠道最近的 open 会话；跨自然日（Asia/Shanghai 24点）的先置 closed。"""
     _ensure_tables()
     conn = _get_pg_conn()
     try:
@@ -239,7 +239,8 @@ def get_open_session(user_id: int, channel: str) -> Optional[dict[str, Any]]:
                 """
                 UPDATE qa_session SET status = 'closed'
                 WHERE user_id = %s AND channel = %s AND status = 'open'
-                  AND last_active_at < NOW() - INTERVAL '24 hours'
+                  AND (last_active_at AT TIME ZONE 'Asia/Shanghai')::date
+                      < (NOW() AT TIME ZONE 'Asia/Shanghai')::date
                 """,
                 (user_id, channel),
             )

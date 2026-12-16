@@ -16,6 +16,7 @@
     {"code": "sz.399001", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
     {"code": "sz.399006", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
     {"code": "sh.000300", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
+    {"code": "sh.000688", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
     {"code": "sh.000016", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
     {"code": "sh.000905", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
     {"code": "sh.000852", "kl_types": ["K_DAY"], "autypes": ["QFQ"]},
