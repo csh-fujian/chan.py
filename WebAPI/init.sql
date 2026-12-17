@@ -622,7 +622,7 @@ CREATE TABLE IF NOT EXISTS chan_watch_subscription (
     code          VARCHAR(16) NOT NULL,
     name          VARCHAR(64) NOT NULL DEFAULT '',
     target_type   VARCHAR(16) NOT NULL DEFAULT 'stock',
-    periods       JSONB NOT NULL DEFAULT '["5m","15m","30m"]',
+    periods       JSONB NOT NULL DEFAULT '["5m","15m","30m","60m"]',
     pct_threshold DOUBLE PRECISION NOT NULL DEFAULT 3.0,
     enabled       BOOLEAN NOT NULL DEFAULT TRUE,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),

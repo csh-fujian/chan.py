@@ -22,7 +22,7 @@ DEFAULT_INDICES: tuple[tuple[str, str, str], ...] = (
     ("sz.399006", "创业板指", "index"),
     ("sh.000688", "科创50", "index"),
 )
-DEFAULT_PERIODS: tuple[str, ...] = ("5m", "15m", "30m")
+DEFAULT_PERIODS: tuple[str, ...] = ("5m", "15m", "30m", "60m")
 
 _INDEX_THRESHOLD_PCT = 1.0
 _STOCK_THRESHOLD_PCT = 3.0
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS chan_watch_subscription (
     code          VARCHAR(16) NOT NULL,
     name          VARCHAR(64) NOT NULL DEFAULT '',
     target_type   VARCHAR(16) NOT NULL DEFAULT 'stock',
-    periods       JSONB NOT NULL DEFAULT '["5m","15m","30m"]',
+    periods       JSONB NOT NULL DEFAULT '["5m","15m","30m","60m"]',
     pct_threshold DOUBLE PRECISION NOT NULL DEFAULT 3.0,
     enabled       BOOLEAN NOT NULL DEFAULT TRUE,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -94,6 +94,16 @@ CREATE INDEX IF NOT EXISTS idx_chan_watch_alert_created
 """
 
 
+_DDL_SUB_MIGRATE_60M = """
+ALTER TABLE chan_watch_subscription
+    ALTER COLUMN periods SET DEFAULT '["5m","15m","30m","60m"]'::jsonb;
+UPDATE chan_watch_subscription
+    SET periods = '["5m","15m","30m","60m"]'::jsonb,
+        updated_at = NOW()
+    WHERE periods = '["5m","15m","30m"]'::jsonb;
+"""
+
+
 def _ensure_tables() -> bool:
     conn = _get_pg_conn()
     if conn is None:
@@ -103,6 +113,7 @@ def _ensure_tables() -> bool:
             with conn.cursor() as cur:
                 cur.execute(_DDL_SUB)
                 cur.execute(_DDL_ALERT)
+                cur.execute(_DDL_SUB_MIGRATE_60M)
         return True
     except Exception as exc:  # noqa: BLE001
         log.warning("初始化 chan_watch 表失败: %s", exc)

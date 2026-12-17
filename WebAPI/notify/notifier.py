@@ -138,11 +138,14 @@ def _deliver(
     """调用单渠道并记录结果；任何异常都转成 failed。"""
     started = time.perf_counter()
     try:
-        extra = (
+        extra: dict = (
             {"ref_type": msg.ref_type, "ref_id": msg.ref_id}
             if getattr(channel, "accepts_meta", False)
             else {}
         )
+        images = (msg.context or {}).get("images")
+        if images and getattr(channel, "accepts_images", False):
+            extra["images"] = images
         result = channel.send(target, msg.title, msg.body, fmt, **extra)
         # 结果解析也放进 try：渠道返回非 DeliveryResult 时只记 failed，
         # 不中断后续渠道。

@@ -578,3 +578,11 @@ CREATE TABLE IF NOT EXISTS chan_watch_alert_log (
 );
 CREATE INDEX IF NOT EXISTS idx_chan_watch_alert_created
     ON chan_watch_alert_log (created_at DESC);
+
+-- 2026-12-17 缠论盘中走势监测新增 60m（60 分钟）周期，并将存量默认订阅平滑升级为 5m/15m/30m/60m（幂等）。
+ALTER TABLE chan_watch_subscription
+    ALTER COLUMN periods SET DEFAULT '["5m","15m","30m","60m"]'::jsonb;
+UPDATE chan_watch_subscription
+    SET periods = '["5m","15m","30m","60m"]'::jsonb,
+        updated_at = NOW()
+    WHERE periods = '["5m","15m","30m"]'::jsonb;

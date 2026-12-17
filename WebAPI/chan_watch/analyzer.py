@@ -16,39 +16,55 @@ import logging
 import math
 import os
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from types import SimpleNamespace
 from typing import Any, Optional
 
 from ChanAnalyse.Chan import CChan
 from ChanAnalyse.ChanConfig import CChanConfig
 from ChanAnalyse.Common.CEnum import AUTYPE, DATA_FIELD, DATA_SRC, KL_TYPE, MACD_ALGO
-from ChanAnalyse.DataAPI.KLineStore import KLineStore, str_to_ctime
+from ChanAnalyse.Common.func_util import is_index_code
+from ChanAnalyse.DataAPI.KLineStore import KLineStore, ctime_to_str, str_to_ctime
 from ChanAnalyse.KLine.KLine_Unit import CKLine_Unit
 
+from ..bsp_grade import grade_from_feature
+from ..bsp_ladder import cal_ladder
 from ..bsp_sure import bsp_is_sure
 from ..chan_config_store import build_conf
 from ..chan_service import PERIOD_MAP, _duckdb_path
-from ..serializer import cal_last_divergence
+from ..serializer import _cfg_for, _serialize_pattern, cal_last_divergence
 
 log = logging.getLogger("chan_watch.analyzer")
 
 _BEIJING_TZ = timezone(timedelta(hours=8))
 
-_BSP_LABELS: dict[str, str] = {
-    "1": "一买",
-    "1s": "一卖",
-    "1p": "盘整一买",
-    "1ps": "盘整一卖",
-    "2": "二买",
-    "2s": "二卖",
-    "2p": "类二买",
-    "2ps": "类二卖",
-    "3": "三买",
-    "3s": "三卖",
-    "3a": "中枢上三买",
-    "3as": "中枢下三卖",
-    "3b": "中枢上回踩三买",
-    "3bs": "中枢下反抽三卖",
+_BSP_LABELS: dict[str, tuple[str, str]] = {
+    "1": ("一买", "一卖"),
+    "1p": ("盘整一买", "盘整一卖"),
+    "2": ("二买", "二卖"),
+    "2s": ("类二买", "类二卖"),
+    "2p": ("类二买", "类二卖"),  # 兼容别名
+    "3": ("三买", "三卖"),
+    "3a": ("三买(后)", "三卖(后)"),
+    "3b": ("三买(内)", "三卖(内)"),
+}
+
+_BSP_SHORT_CODES: dict[str, tuple[str, str]] = {
+    "1": ("1B", "1S"),
+    "1p": ("PZ-B", "PZ-S"),
+    "2": ("2B", "2S"),
+    "2s": ("L2B", "L2S"),
+    "2p": ("L2B", "L2S"),
+    "3": ("3B", "3S"),
+    "3a": ("3B(后)", "3S(后)"),
+    "3b": ("3B(内)", "3S(内)"),
+}
+
+_DEFAULT_HISTORY_LIMITS: dict[str, int] = {
+    "5m": 600,
+    "15m": 320,
+    "30m": 240,
+    "60m": 240,
 }
 
 
@@ -57,13 +73,39 @@ def _now_bj() -> datetime:
 
 
 def _format_bsp_types(bsp) -> str:
+    is_buy = bool(getattr(bsp, "is_buy", True))
+    dir_idx = 0 if is_buy else 1
     raw = []
     for t in getattr(bsp, "type", None) or ():
-        val = getattr(t, "value", str(t))
-        is_buy = getattr(bsp, "is_buy", True)
-        key = val if is_buy or val.endswith("s") else f"{val}s"
-        raw.append(_BSP_LABELS.get(key, _BSP_LABELS.get(val, f"{'买' if is_buy else '卖'}{val}")))
-    return "/".join(dict.fromkeys(raw)) or ("买点" if getattr(bsp, "is_buy", True) else "卖点")
+        val = str(getattr(t, "value", str(t)))
+        pair = _BSP_LABELS.get(val)
+        if pair is not None:
+            raw.append(pair[dir_idx])
+        else:
+            raw.append(f"{'买' if is_buy else '卖'}{val}")
+    return "/".join(dict.fromkeys(raw)) or ("买点" if is_buy else "卖点")
+
+
+def _format_bsp_codes(bsp) -> str:
+    is_buy = bool(getattr(bsp, "is_buy", True))
+    dir_idx = 0 if is_buy else 1
+    raw = []
+    for t in getattr(bsp, "type", None) or ():
+        val = str(getattr(t, "value", str(t)))
+        pair = _BSP_SHORT_CODES.get(val)
+        if pair is not None:
+            raw.append(pair[dir_idx])
+        else:
+            raw.append(f"{val}{'B' if is_buy else 'S'}")
+    return "/".join(dict.fromkeys(raw))
+
+
+def _format_entry_method(method: Optional[str]) -> str:
+    if method == "qjt":
+        return "区间套递归"
+    if method == "aux":
+        return "辅助确认"
+    return "介入候选"
 
 
 def _row_to_klu(row: dict[str, Any]) -> CKLine_Unit:
@@ -87,7 +129,7 @@ def _row_to_klu(row: dict[str, Any]) -> CKLine_Unit:
 
 def _klu_to_dict(klu: CKLine_Unit) -> dict[str, Any]:
     return {
-        "time_key": str(klu.time),
+        "time_key": ctime_to_str(klu.time),
         "open": float(klu.open),
         "high": float(klu.high),
         "low": float(klu.low),
@@ -161,7 +203,7 @@ def load_intraday_klus(
     code: str,
     period: str,
     target_type: str = "stock",
-    history_limit: int = 240,
+    history_limit: Optional[int] = None,
     now: Optional[datetime] = None,
     *,
     fetch_live: bool = True,
@@ -170,8 +212,12 @@ def load_intraday_klus(
     kl_type = PERIOD_MAP.get(period)
     if kl_type is None:
         raise ValueError(f"不支持的监测周期: {period}")
+    eff_limit = int(history_limit) if history_limit is not None else _DEFAULT_HISTORY_LIMITS.get(period, 240)
     now_bj = now or _now_bj()
+    if now_bj.tzinfo is not None:
+        now_bj = now_bj.astimezone(_BEIJING_TZ)
     today_str = now_bj.strftime("%Y-%m-%d")
+    cutoff_str = now_bj.strftime("%Y-%m-%d %H:%M:%S")
 
     merged: dict[str, dict[str, Any]] = {}
     prev_close: Optional[float] = None
@@ -183,7 +229,9 @@ def load_intraday_klus(
                 if df.empty:
                     df = store.query(code, kl_type.name, AUTYPE.QFQ.name)
                 if not df.empty:
-                    tail_df = df.tail(history_limit)
+                    df = df[df["time_key"].astype(str) <= cutoff_str]
+                if not df.empty:
+                    tail_df = df.tail(eff_limit)
                     for row in tail_df.to_dict(orient="records"):
                         tk = str(row["time_key"])
                         merged[tk] = row
@@ -207,7 +255,7 @@ def load_intraday_klus(
     if live_pc is not None and live_pc > 0:
         prev_close = live_pc
 
-    ordered_keys = sorted(merged.keys())[-history_limit:]
+    ordered_keys = sorted(merged.keys())[-eff_limit:]
     klus = [_row_to_klu(merged[k]) for k in ordered_keys]
     trade_date = ordered_keys[-1][:10] if ordered_keys else today_str
     return klus, prev_close, trade_date
@@ -256,6 +304,39 @@ def _format_bi_metric(bi: Any) -> Optional[float]:
         return None
 
 
+def _limit_ratio(code: str, name: str) -> Decimal:
+    """按 A 股板块与 ST 前缀返回涨跌幅限制比例。"""
+    clean_name = (name or "").strip().upper()
+    if clean_name.startswith(("ST", "*ST")):
+        return Decimal("0.05")
+    low_code = (code or "").strip().lower()
+    if low_code.startswith("bj."):
+        return Decimal("0.30")
+    digits = low_code.split(".", 1)[-1] if "." in low_code else low_code
+    if digits.startswith(("300", "301", "688", "689")):
+        return Decimal("0.20")
+    return Decimal("0.10")
+
+
+def _is_stock_at_limit(
+    code: str,
+    name: str,
+    target_type: str,
+    price: float,
+    prev_close: Optional[float],
+) -> bool:
+    """判断个股给定价格是否处于当日涨停或跌停价（指数与缺昨收固定返回 False）。"""
+    if target_type == "index" or is_index_code(code):
+        return False
+    if prev_close is None or prev_close <= 0:
+        return False
+    ratio = _limit_ratio(code, name)
+    pc = Decimal(str(prev_close))
+    up_price = (pc * (Decimal("1") + ratio)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    down_price = (pc * (Decimal("1") - ratio)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return price >= float(up_price) - 1e-4 or price <= float(down_price) + 1e-4
+
+
 def evaluate_events(
     code: str,
     name: str,
@@ -265,8 +346,15 @@ def evaluate_events(
     chan: Any,
     prev_close: Optional[float] = None,
     pct_threshold: Optional[float] = None,
+    sub_chan: Optional[Any] = None,
+    sub_kl_type: Optional[KL_TYPE] = None,
 ) -> list[dict[str, Any]]:
-    """对单标的单周期的最新缠论状态与 K 线异动进行规则判定，返回事件列表。"""
+    """对单标的单周期的最新缠论状态与 K 线异动进行规则判定，返回事件列表。
+
+    规则：
+    - ``5m`` 周期：仅在出现缠论「预测/未确认」买卖点时推送，跳过涨跌幅、已确认买卖点、中枢进出与背驰；
+    - ``15m`` / ``30m`` / ``60m`` 周期：全规则检查；个股处于涨停或跌停状态时跳过同向笔背驰分析。
+    """
     if not klus or chan is None:
         return []
     kl_type = PERIOD_MAP.get(period)
@@ -281,11 +369,12 @@ def evaluate_events(
     threshold = float(pct_threshold) if pct_threshold is not None else (
         1.0 if target_type == "index" else 3.0
     )
+    is_5m = period == "5m"
 
     events: list[dict[str, Any]] = []
 
-    # 1. 涨跌幅异动（相对昨收的日累计台阶，以及单根 K 线突发大幅波动）
-    if prev_close is not None and prev_close > 0:
+    # 1. 涨跌幅异动（仅 15m/30m/60m，仅统计相对昨收的涨幅/跌幅异动；不触发单K急涨/急跌）
+    if not is_5m and prev_close is not None and prev_close > 0:
         day_pct = (last_close - prev_close) / prev_close * 100.0
         bucket = int(abs(day_pct) // threshold)
         if bucket >= 1:
@@ -313,35 +402,38 @@ def evaluate_events(
                     ),
                 }
             )
-    if len(klus) >= 2:
-        prev_bar_close = float(klus[-2].close)
-        if prev_bar_close > 0:
-            bar_pct = (last_close - prev_bar_close) / prev_bar_close * 100.0
-            if abs(bar_pct) >= threshold:
-                direction = "急涨" if bar_pct >= 0 else "急跌"
-                dir_flag = "bull" if bar_pct >= 0 else "bear"
-                cat_label = f"单K{direction}(≥{threshold:.1f}%)"
-                detail = (
-                    f"单根 K 线{direction} {abs(bar_pct):.2f}%"
-                    f"（{prev_bar_close:.2f} -> {last_close:.2f}，{bar_time}）"
-                )
-                events.append(
-                    {
-                        "event_type": "pct_move",
-                        "event_key": f"pct:{code}:{period}:{bar_time}:bar",
-                        "bar_time": bar_time,
-                        "period": period,
-                        "direction": dir_flag,
-                        "category_label": cat_label,
-                        "detail": detail,
-                        "title": f"{name}({code}) [{period}] 单K{direction}",
-                        "summary": f"[{period}] {detail}",
-                    }
-                )
 
-    # 2. 缠论买卖点（含预测/未确认与已确认，检查最近 2 根 K 线）
+    # 2. 缠论买卖点（5m 仅推预测/未确认；15m/30m 含预测与已确认，检查最近 2 根 K 线）
     bs_point_lst = getattr(kl_list, "bs_point_lst", None)
     if bs_point_lst is not None:
+        sub_kl = None
+        sub_bs_point_lst = None
+        sub_bsps = None
+        if sub_chan is not None and sub_kl_type is not None:
+            try:
+                sub_kl = (
+                    sub_chan.kl_datas.get(sub_kl_type)
+                    if hasattr(sub_chan, "kl_datas")
+                    else sub_chan[sub_kl_type]
+                )
+                if sub_kl is not None:
+                    sub_bs_point_lst = getattr(sub_kl, "bs_point_lst", None)
+                    if sub_bs_point_lst is not None:
+                        sub_bsps = list(sub_bs_point_lst.getSortedBspList())
+            except Exception as exc:  # noqa: BLE001
+                log.debug("获取子级别买卖点容器失败 code=%s period=%s: %s", code, period, exc)
+                sub_kl = None
+                sub_bs_point_lst = None
+                sub_bsps = None
+
+        if sub_bs_point_lst is not None and hasattr(bs_point_lst, "attach_sub_bspoint_and_annotate"):
+            try:
+                bs_point_lst.attach_sub_bspoint_and_annotate(sub_bs_point_lst)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("补跑区间套介入注解失败 code=%s period=%s: %s", code, period, exc)
+
+        bi_list_for_bsp = getattr(kl_list, "bi_list", None)
+        bsp_cfg = getattr(bs_point_lst, "config", None)
         latest_idx = getattr(last_klu, "idx", len(klus) - 1)
         for bsp in bs_point_lst.getSortedBspList():
             klu_ref = getattr(bsp, "klu", None) or bsp.bi.get_end_klu()
@@ -349,16 +441,71 @@ def evaluate_events(
             if bsp_idx < latest_idx - 1:
                 continue
             sure = bool(bsp_is_sure(bsp, bs_point_lst))
+            if is_5m and sure:
+                continue
             is_buy = bool(getattr(bsp, "is_buy", True))
             status_tag = "已确认" if sure else "预测/未确认"
             label = _format_bsp_types(bsp)
+            code_tag = _format_bsp_codes(bsp)
+            display_label = f"{label}[{code_tag}]" if code_tag else label
+
+            raw_feat = getattr(bsp, "features", None)
+            if raw_feat is not None and hasattr(raw_feat, "items"):
+                feats = dict(raw_feat.items())
+            elif isinstance(raw_feat, dict):
+                feats = dict(raw_feat)
+            else:
+                feats = {}
+
+            try:
+                ladder = cal_ladder(
+                    bsp,
+                    bs_point_lst,
+                    bi_list=bi_list_for_bsp,
+                    sub_bsps=sub_bsps,
+                    kl_type=kl_type,
+                    sub_kl_type=sub_kl_type,
+                    sub_bs_point_lst=sub_bs_point_lst,
+                    sub_kl=sub_kl,
+                    bi_list_ref=bi_list_for_bsp,
+                    cfg=_cfg_for(bsp, bsp_cfg),
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.debug("计算买卖点阶梯失败 code=%s period=%s: %s", code, period, exc)
+                ladder = None
+
+            try:
+                grade_info = grade_from_feature(feats, ladder, is_buy, sure)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("计算买卖点评分失败 code=%s period=%s: %s", code, period, exc)
+                grade_info = {
+                    "score": 100 if sure else 0,
+                    "grade": "很强" if sure else "很弱",
+                }
+
+            score = grade_info.get("score")
+            grade_cn = grade_info.get("grade")
+            entry_hit = bool(feats.get("entry_hit", False))
+            entry_method = feats.get("entry_method")
+            entry_level = feats.get("entry_level")
+
+            entry_suffix = "·介" if entry_hit else ""
+            entry_note = f"有（{_format_entry_method(entry_method)}）" if entry_hit else "无"
+            score_tag = f"{score}分" if score is not None else "暂无评分"
+            score_detail = (
+                f"评分 {score}分（{grade_cn}）"
+                if score is not None and grade_cn
+                else f"评分 {score_tag}"
+            )
+
             bsp_time = str(klu_ref.time)
             bsp_val = float(klu_ref.low if is_buy else klu_ref.high)
             dir_flag = "bull" if is_buy else "bear"
-            cat_label = f"{'缠论买点' if is_buy else '缠论卖点'}·{label}({status_tag})"
+            cat_label = f"{'缠论买点' if is_buy else '缠论卖点'}·{display_label}{entry_suffix}({status_tag}｜{score_tag})"
             detail = (
-                f"{bsp_time} 触发「{status_tag}」{label}信号，"
-                f"信号位 {bsp_val:.2f}（最新收盘 {last_close:.2f}）"
+                f"{bsp_time} 触发「{status_tag}」{display_label}{entry_suffix}信号，"
+                f"信号位 {bsp_val:.2f}（最新收盘 {last_close:.2f}），"
+                f"{score_detail}，区间套「介」：{entry_note}"
             )
             events.append(
                 {
@@ -369,14 +516,21 @@ def evaluate_events(
                     "direction": dir_flag,
                     "category_label": cat_label,
                     "detail": detail,
-                    "title": f"{name}({code}) [{period}] 出现{status_tag}缠论{label}",
+                    "title": f"{name}({code}) [{period}] 出现{status_tag}缠论{display_label}{entry_suffix}",
                     "summary": f"[{period}] {detail}",
+                    "bsp_code": code_tag,
+                    "entry": entry_hit,
+                    "entry_method": entry_method,
+                    "entry_level": entry_level,
+                    "score": score,
+                    "grade": grade_cn,
+                    "ladder": ladder,
                 }
             )
 
-    # 3. 离开或进入最近一个中枢区间
+    # 3. 离开或进入最近一个中枢区间（仅 15m/30m；5m 不推）
     zs_list = list(getattr(kl_list, "zs_list", None) or [])
-    if zs_list and len(klus) >= 2:
+    if not is_5m and zs_list and len(klus) >= 2:
         zs = zs_list[-1]
         zs_low = float(zs.low)
         zs_high = float(zs.high)
@@ -435,15 +589,20 @@ def evaluate_events(
                     }
                 )
 
-    # 4. 与最近一个同向笔出现背驰
+    # 4. 与最近一个同向笔出现背驰（仅 15m/30m；5m 不推，涨跌停个股跳过背驰）
     bi_list = list(getattr(kl_list, "bi_list", None) or [])
-    if len(bi_list) >= 3:
+    if not is_5m and len(bi_list) >= 3:
         cur_bi = bi_list[-1]
         prev_same_bi = bi_list[-3]
         latest_idx = getattr(last_klu, "idx", len(klus) - 1)
         cur_end_klu = cur_bi.get_end_klu()
         cur_end_idx = getattr(cur_end_klu, "idx", -1)
-        if cur_end_idx >= latest_idx - 2:
+        at_limit = _is_stock_at_limit(
+            code, name, target_type, last_close, prev_close
+        ) or _is_stock_at_limit(
+            code, name, target_type, float(cur_end_klu.close), prev_close
+        )
+        if cur_end_idx >= latest_idx - 2 and not at_limit:
             diverged = _bi_divergence_flag(bi_list, chan)
             if diverged is True:
                 is_down_bi = bool(cur_bi.is_down())
@@ -478,5 +637,115 @@ def evaluate_events(
                         "summary": f"[{period}] {detail}",
                     }
                 )
+
+    # 5. K 线买卖形态信号（仅 30m / 60m；5m / 15m 不推）
+    if period in ("30m", "60m") and hasattr(kl_list, "klu_iter"):
+        try:
+            patterns = _serialize_pattern(kl_list)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("买卖形态检测失败 code=%s period=%s: %s", code, period, exc)
+            patterns = []
+        latest_bar_idx = len(klus) - 1
+        qual_map = {"strong": "强", "medium": "中", "weak": "弱"}
+        for p in patterns:
+            is_buy = p.get("direction") != "sell"
+            dir_flag = "bull" if is_buy else "bear"
+            dir_cn = "买点" if is_buy else "卖点"
+            p_type = str(p.get("type") or "")
+            p_name = str(p.get("name") or p_type)
+
+            if (
+                p.get("confirmed") is True
+                and not p.get("invalid")
+                and int(p.get("confirm_idx", -999)) >= latest_bar_idx - 1
+            ):
+                c_idx = int(p["confirm_idx"])
+                pat_time = (
+                    str(klus[c_idx].time)
+                    if 0 <= c_idx < len(klus)
+                    else str(p.get("confirm_time") or bar_time)
+                )
+                score = p.get("score")
+                qual_cn = qual_map.get(str(p.get("qual") or ""), "")
+                score_tag = f"{score}分" if score is not None else "暂无评分"
+                score_detail = (
+                    f"评分 {score}分（{qual_cn}）"
+                    if score is not None and qual_cn
+                    else f"评分 {score_tag}"
+                )
+                price_val = float(p.get("price") or last_close)
+                cat_label = f"{dir_cn}形态·{p_name}(已确认｜{score_tag})"
+                detail = (
+                    f"{pat_time} 触发「已确认」{dir_cn}形态「{p_name}」，"
+                    f"确认价 {price_val:.2f}（最新收盘 {last_close:.2f}），{score_detail}"
+                )
+                events.append(
+                    {
+                        "event_type": "pattern_signal",
+                        "event_key": f"pat:{code}:{period}:{p_type}:{p.get('direction', 'buy')}:{pat_time}:confirmed",
+                        "bar_time": pat_time,
+                        "period": period,
+                        "direction": dir_flag,
+                        "category_label": cat_label,
+                        "detail": detail,
+                        "title": f"{name}({code}) [{period}] 出现已确认{dir_cn}形态「{p_name}」",
+                        "summary": f"[{period}] {detail}",
+                        "pattern_type": p_type,
+                        "pattern_name": p_name,
+                        "confirmed": True,
+                        "score": score,
+                    }
+                )
+            elif isinstance(p.get("predict"), dict):
+                pred = p["predict"]
+                tiers = pred.get("tiers") or []
+                pending_items = (
+                    [t for t in tiers if isinstance(t, dict) and t.get("outcome") == "pending"]
+                    if tiers
+                    else ([pred] if pred.get("outcome") == "pending" else [])
+                )
+                for item in pending_items:
+                    pre_idx = int(item.get("pre_idx", -999))
+                    if pre_idx < latest_bar_idx - 1:
+                        continue
+                    tier = item.get("tier")
+                    tier_suffix = f"{tier}°" if tier is not None else ""
+                    pre_name = f"{p_name}-预{tier_suffix}"
+                    pre_time = (
+                        str(klus[pre_idx].time)
+                        if 0 <= pre_idx < len(klus)
+                        else str(item.get("pre_time") or bar_time)
+                    )
+                    pre_score = item.get("pre_score")
+                    pre_price = float(item.get("pre_price") or last_close)
+                    pre_ref = float(
+                        pred.get("pre_ref_price")
+                        or p.get("ref_line_low")
+                        or pre_price
+                    )
+                    score_tag = f"{pre_score}分" if pre_score is not None else "暂无评分"
+                    cat_label = f"{dir_cn}形态·{pre_name}(预测中｜{score_tag})"
+                    detail = (
+                        f"{pre_time} 触发「预测中」{dir_cn}形态「{pre_name}」，"
+                        f"预测价 {pre_price:.2f}，参考位 {pre_ref:.2f}（最新收盘 {last_close:.2f}），"
+                        f"评分 {score_tag}"
+                    )
+                    events.append(
+                        {
+                            "event_type": "pattern_signal",
+                            "event_key": f"pat:{code}:{period}:{p_type}:{p.get('direction', 'buy')}:{pre_time}:pending{tier_suffix}",
+                            "bar_time": pre_time,
+                            "period": period,
+                            "direction": dir_flag,
+                            "category_label": cat_label,
+                            "detail": detail,
+                            "title": f"{name}({code}) [{period}] 出现预测中{dir_cn}形态「{pre_name}」",
+                            "summary": f"[{period}] {detail}",
+                            "pattern_type": p_type,
+                            "pattern_name": pre_name,
+                            "confirmed": False,
+                            "score": pre_score,
+                        }
+                    )
 
     return events

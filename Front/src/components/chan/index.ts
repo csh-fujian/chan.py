@@ -14,6 +14,7 @@ export {
   setChanBspHoverHooks,
   resetChanBspHitRects,
   type ChanBspHoverHooks,
+  type ChanBspLabelOptions,
 } from './chan_bsp'
 export { registerChanVBsp, vBspLabel, vBspRadius } from './chan_vbsp'
 export { registerChanPattern, setChanPatternClickHooks, type ChanPatternMeta, type ChanPatternClickHooks } from './chan_pattern'

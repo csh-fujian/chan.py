@@ -61,16 +61,13 @@ ASK_CODE_TEXT = "请提供 6 位股票代码（如 000001 / sh.600000）。"
 ERROR_TEXT = "服务暂时不可用，请稍后再试。"
 
 HELP_TEXT = """【我能做什么】
-- 看个股结构与理论：发「看看平安银行」「解释下缠论三买」
-- 市场行情与专题（SKILL 分析）：发「当前是什么市场行情」「主线板块和龙头是谁」「题材退潮期怎么应对」
-- 盘中缠论走势监测（5m/15m/30m 异动推企微，默认上证/创业板/科创50）：
-  发「监控 泰嘉股份」「绑定深圳华强的缠论监测」「取消监控 泰嘉股份」「查看监测」
-- 找市场机会：发「最近的二买」「今天有哪些买点」
-- 看监控自选：发「现在监控哪些票」「自选里有什么」
-【命令】（会话按自然日 24:00 自动重置）
-- 新话题 / 重置：立即开启新会话
-- 监控 <股票> / 取消监控 <股票> / 查看监测（亦支持「把<股票>加入监控」「绑定<股票>的缠论监测」）
-- 自选 加 000001 / 自选 删 000001（需交易员权限）"""
+- 缠论走势与买卖点解读：如「看看平安银行」「分析 600000 30分钟结构」「解释下缠论三买」
+- 重画缠论 K 线图直发聊天框：如「画一下科创50的30分钟K线图」「看看平安银行近60天的日线图」
+- 市场行情与专题分析（自动调用对应 SKILL）：如「当前是什么市场行情」「主线板块和龙头是谁」「题材退潮期怎么应对」
+- 盘中缠论走势监测（支持批量名称/代码）：如「绑定 浙大网新，华胜天成，泰嘉股份 缠论监测」「查看我的缠论监测」「取消泰嘉股份的监测」
+- 找市场机会：如「最近的二买」「今天有哪些买点」
+- 看共享监控自选：如「现在监控哪些票」「把 000001 加到自选」（自选修改需交易员权限）
+- 重置当前对话：如「开启新话题 / 重置会话」（会话每日 24:00 也会自动重置）"""
 
 WELCOME_TEXT = (
     "你好，我是小缠～可以问我个股结构、缠论理论、市场阶段/主线龙头/退潮期分析，或绑定个股盘中缠论监测。"
@@ -81,16 +78,33 @@ WELCOME_TEXT = (
 _HELP_RE = re.compile(r"^(帮助|help|？|\?)$", re.IGNORECASE)
 _NEW_TOPIC_RE = re.compile(r"^(新话题|重置)$")
 _CHAN_WATCH_BIND_PATTERNS = (
-    re.compile(r"^(?:绑定|开启|添加)\s*(.+?)\s*(?:的)?\s*缠论(?:走势)?(?:监测|监控)$"),
-    re.compile(r"^(?:监控|监测|加入监控|加入监测|绑定监控|绑定监测)\s+([^\s，。！？,]+)$"),
-    re.compile(r"^(?:把|将)\s*([^\s，。！？,]+?)\s*(?:加入|添加到?)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"),
-    re.compile(r"^([^\s，。！？,]+?)\s*(?:加入|添加到?)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"),
+    (re.compile(r"^(?:绑定|开启|添加)\s*(.+?)\s*(?:的)?\s*缠论(?:走势)?(?:监测|监控)$"), False),
+    (re.compile(r"^(?:监控|监测|加入监控|加入监测|绑定监控|绑定监测)\s+(.+)$"), True),
+    (re.compile(r"^(?:把|将)\s*(.+?)\s*(?:加入|添加到?)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"), False),
+    (re.compile(r"^(.+?)\s*(?:加入|添加到?)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"), False),
 )
 _CHAN_WATCH_UNBIND_PATTERNS = (
-    re.compile(r"^(?:解绑|取消|关闭|删除)\s*(.+?)\s*(?:的)?\s*缠论(?:走势)?(?:监测|监控)$"),
-    re.compile(r"^(?:取消监控|取消监测|移出监控|移出监测|解绑监控|解绑监测)\s+([^\s，。！？,]+)$"),
-    re.compile(r"^(?:把|将)?\s*([^\s，。！？,]+?)\s*(?:移出|取消|解绑)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"),
+    (re.compile(r"^(?:解绑|取消|关闭|删除)\s*(.+?)\s*(?:的)?\s*缠论(?:走势)?(?:监测|监控)$"), False),
+    (re.compile(r"^(?:取消监控|取消监测|移出监控|移出监测|解绑监控|解绑监测)\s+(.+)$"), True),
+    (re.compile(r"^(?:把|将)?\s*(.+?)\s*(?:移出|取消|解绑)\s*(?:缠论)?(?:走势)?(?:监测|监控)$"), False),
 )
+_NON_TARGET_KEYWORDS = (
+    "判断", "是否", "背离", "背驰", "分析", "结构", "走势", "买点", "卖点",
+    "怎么", "如何", "为什么", "哪些", "什么", "吗", "?", "？",
+)
+
+
+def _looks_like_target_list(raw: str) -> bool:
+    """判定开放式「监控/监测 <参数>」是否像纯标的清单（防止误拦截大模型分析问句）。"""
+    from ..chan_watch import service as watch_service
+
+    text = (raw or "").strip()
+    if not text or any(kw in text for kw in _NON_TARGET_KEYWORDS):
+        return False
+    tokens = watch_service.split_targets(text)
+    return bool(tokens) and all(len(tok) <= 16 for tok in tokens)
+
+
 _CHAN_WATCH_LIST_RE = re.compile(
     r"^(?:(?:查看|列出|我的)\s*(?:缠论(?:走势)?)?(?:监测|监控)(?:列表)?|(?:缠论(?:走势)?)(?:监测|监控)(?:列表)?|(?:监测|监控)列表)$"
 )
@@ -451,25 +465,53 @@ async def _handle_command(
         from ..chan_watch import service as watch_service
 
         target = (match.group(1) if match else "").strip()
-        res = await _db(watch_service.bind_target, user_id, target)
-        if res.get("ok"):
-            sub = res["subscription"]
+        res = await _db(watch_service.bind_targets, user_id, target)
+        succeeded = res.get("succeeded") or []
+        failed = res.get("failed") or []
+        if len(succeeded) == 1 and not failed:
+            sub = succeeded[0]
             periods_str = "/".join(sub["periods"])
             content = (
                 f"已绑定「{sub['name']}（{sub['code']}）」盘中缠论监测。\n"
                 f"- 监测时段：交易日 09:30-15:00\n"
                 f"- 分析周期：{periods_str}\n"
-                f"- 异动阈值：{sub['pct_threshold']:.1f}% 涨跌幅、预测/确认买卖点、中枢进出、同向笔背驰"
+                f"- 预警规则：5m 仅推预测缠论买卖点；15m/30m/60m 推 {sub['pct_threshold']:.1f}% 涨跌幅、买卖点、中枢进出、非涨跌停同向笔背驰"
             )
+        elif succeeded:
+            lines = [f"已批量绑定 {len(succeeded)} 只标的的盘中缠论监测（09:30-15:00，5m/15m/30m/60m）："]
+            for sub in succeeded:
+                lines.append(f"- ✅ {sub['name']}（{sub['code']}）")
+            if failed:
+                lines.append("")
+                lines.append(f"以下 {len(failed)} 项未匹配到：")
+                for fail in failed:
+                    lines.append(f"- ❌ {fail['query']}：{fail['error']}")
+            content = "\n".join(lines)
+        elif failed:
+            content = "\n".join(fail["error"] for fail in failed)
         else:
             content = str(res.get("error") or "绑定失败")
     elif kind == "chan_watch_unbind":
         from ..chan_watch import service as watch_service
 
         target = (match.group(1) if match else "").strip()
-        res = await _db(watch_service.unbind_target, user_id, target)
-        if res.get("ok"):
-            content = f"已解绑「{res['name']}（{res['code']}）」的缠论监测，后续不再推送该标的盘中预警。"
+        res = await _db(watch_service.unbind_targets, user_id, target)
+        succeeded = res.get("succeeded") or []
+        failed = res.get("failed") or []
+        if len(succeeded) == 1 and not failed:
+            item = succeeded[0]
+            content = f"已解绑「{item['name']}（{item['code']}）」的缠论监测，后续不再推送该标的盘中预警。"
+        elif succeeded:
+            lines = [f"已批量解绑 {len(succeeded)} 只标的的缠论监测，后续不再推送："]
+            for item in succeeded:
+                lines.append(f"- ✅ {item['name']}（{item['code']}）")
+            if failed:
+                lines.append("")
+                for fail in failed:
+                    lines.append(f"- ❌ {fail['error']}")
+            content = "\n".join(lines)
+        elif failed:
+            content = "\n".join(fail["error"] for fail in failed)
         else:
             content = str(res.get("error") or "解绑失败")
     elif kind == "chan_watch_list":
@@ -480,7 +522,7 @@ async def _handle_command(
         if not items:
             content = "当前未绑定任何缠论监测标的。"
         else:
-            lines = [f"当前共有 {len(items)} 个盘中缠论监测标的（09:30-15:00，5m/15m/30m）："]
+            lines = [f"当前共有 {len(items)} 个盘中缠论监测标的（09:30-15:00，5m/15m/30m/60m）："]
             for it in items:
                 tag = "指数" if it["target_type"] == "index" else "个股"
                 lines.append(
@@ -527,24 +569,8 @@ async def _handle_command(
 
 
 def _match_command(text: str) -> Optional[tuple[str, Optional[re.Match]]]:
-    """整句匹配命令；非命令返回 None。"""
-    if _HELP_RE.match(text):
-        return ("help", None)
-    if _NEW_TOPIC_RE.match(text):
-        return ("new_topic", None)
-    for pat in _CHAN_WATCH_BIND_PATTERNS:
-        match = pat.match(text)
-        if match:
-            return ("chan_watch_bind", match)
-    for pat in _CHAN_WATCH_UNBIND_PATTERNS:
-        match = pat.match(text)
-        if match:
-            return ("chan_watch_unbind", match)
-    if _CHAN_WATCH_LIST_RE.match(text):
-        return ("chan_watch_list", None)
-    match = _WATCHLIST_RE.match(text)
-    if match:
-        return ("watchlist", match)
+    """快捷命令正则已停用：所有企微文本提问均直接交由大模型智能体（结合 SKILL 与工具）理解并执行。"""
+    _ = text
     return None
 
 
@@ -637,21 +663,7 @@ async def _process(
         )
         return
 
-    # 5) 命令（整句匹配，不走 LLM；仅文本消息）
-    if frame.msg_type == "text":
-        command = _match_command(text)
-        if command is not None:
-            await _handle_command(
-                command[0],
-                command[1],
-                frame,
-                reply,
-                user,
-                session,
-                started,
-                len(text),
-            )
-            return
+    # 5) 不再走正则快捷命令拦截，全部文本消息交由大模型智能体 + 工具/SKILL 管线处理
 
     # 6) 非文本：固定回复（用户行已在上面落库，msg_type 为真实类型）
     if frame.msg_type != "text":

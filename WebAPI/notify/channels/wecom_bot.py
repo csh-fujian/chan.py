@@ -58,11 +58,20 @@ def _find_chat_id(user_id: int) -> str:
 
 
 class WeComBotChannel(Channel):
-    """给已绑定企微的用户发单聊主动消息。"""
+    """给已绑定企微的用户发单聊主动消息（含可选高清 PNG 附图）。"""
 
     name = "wecom_bot"
+    accepts_images = True
 
-    def send(self, target: str, title: str, body: str, fmt: str) -> DeliveryResult:
+    def send(
+        self,
+        target: str,
+        title: str,
+        body: str,
+        fmt: str,
+        *,
+        images: list[dict] | None = None,
+    ) -> DeliveryResult:
         try:
             user_id = int(target)
         except (TypeError, ValueError):
@@ -107,6 +116,23 @@ class WeComBotChannel(Channel):
                 ok=False, error=f"send failed: {type(e).__name__}",
                 latency_ms=latency,
             )
+        if images and hasattr(bot, "send_image"):
+            for img in images:
+                img_bytes = (img or {}).get("bytes")
+                if not img_bytes:
+                    continue
+                fname = str((img or {}).get("filename") or "chart.png")
+                try:
+                    bot.send_image(chat_id, img_bytes, filename=fname)
+                except BaseException as e:
+                    if _cancelling():
+                        raise
+                    log.warning(
+                        "企微私聊附图发送失败 user=%s file=%s: %s",
+                        user_id,
+                        fname,
+                        type(e).__name__,
+                    )
         latency = int((time.perf_counter() - started) * 1000)
         return DeliveryResult(ok=True, latency_ms=latency)
 

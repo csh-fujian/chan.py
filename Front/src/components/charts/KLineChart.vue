@@ -436,7 +436,11 @@ const TIP_GAP = 14
  * pinned 不变 —— 否则用户钉住后滑过别的点，浮窗会被意外解钉。
  */
 function showBspLadderTip(meta: ChanBspMeta, x: number, y: number): void {
-  const label = chanBspLabel(meta.types, meta.isBuy, meta.entry)
+  const label = chanBspLabel(meta.types, meta.isBuy, {
+    entry: meta.entry,
+    isSure: Boolean(meta.isSure ?? meta.grade?.confirmed),
+    score: meta.grade?.score,
+  })
   const tipH = TIP_HEIGHT + (meta.grade ? TIP_GRADE_EXTRA : 0)
   let left = x + TIP_GAP
   let top = y - tipH / 2
@@ -948,6 +952,8 @@ function rebuildBspOverlays(): void {
     low: number
     /** 确认阶梯级别（bsp-ladder-change 3.1）：保留不再丢弃；缺失 = 未定级 */
     ladder?: string
+    /** 是否已确认（bsp-sure-annotation）：依托线段已确认为 true */
+    isSure: boolean
     /** 用户可读分级（chan-bsp-grading）：强度分 / 强弱 / 操作建议 / 卡在哪 */
     grade?: BspGrade
     /** 介入点候选（chan-entry-point-candidate 5.2）：三字段透传（tooltip 用） */
@@ -973,6 +979,7 @@ function rebuildBspOverlays(): void {
       low: bar.low,
       // 组合串原样透传（chan-bsp-ladder-change）；非法值置 undefined → 未定级兜底
       ladder: b.ladder && ladderInfos(b.ladder).length ? b.ladder : undefined,
+      isSure: Boolean(b.is_sure || b.grade?.confirmed),
       grade: b.grade ?? undefined,
       entry: b.entry ?? false,
       entryMethod: b.entry_method,
@@ -1028,7 +1035,13 @@ function rebuildBspOverlays(): void {
       const stackIndex = stackCnt.get(key) ?? 0
       stackCnt.set(key, stackIndex + 1)
       // 共存时右移半个框宽 + 2px，与虚拟标记并排（任务 4.3）
-      const { width } = bspBoxSize(chanBspLabel(m.types, m.isBuy, m.entry))
+      const { width } = bspBoxSize(
+        chanBspLabel(m.types, m.isBuy, {
+          entry: m.entry,
+          isSure: m.isSure,
+          score: m.grade?.score,
+        }),
+      )
       const xOffset = coexistBars.has(m.barTs) ? width / 2 + 2 : 0
       bspPoints.push({ timestamp: m.barTs, value: m.v })
       bspMeta.push({
@@ -1040,6 +1053,7 @@ function rebuildBspOverlays(): void {
         stackIndex,
         xOffset,
         ladder: m.ladder,
+        isSure: m.isSure,
         grade: m.grade,
         entry: m.entry,
         entryMethod: m.entryMethod,

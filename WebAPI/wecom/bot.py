@@ -45,8 +45,10 @@
 """
 
 import asyncio
+import base64
 import concurrent.futures
 import dataclasses
+import hashlib
 import logging
 import os
 import threading
@@ -59,6 +61,11 @@ from . import handler
 from . import identity
 
 log = logging.getLogger("wecom.bot")
+
+_CMD_UPLOAD_MEDIA_INIT = "aibot_upload_media_init"
+_CMD_UPLOAD_MEDIA_CHUNK = "aibot_upload_media_chunk"
+_CMD_UPLOAD_MEDIA_FINISH = "aibot_upload_media_finish"
+_MEDIA_CHUNK_SIZE = 512 * 1024
 
 # 流式刷新阈值（ruling：80 字 / 1.5 秒）
 STREAM_FLUSH_CHARS = 80
@@ -296,6 +303,124 @@ class WeComBot:
             ),
             loop,
         )
+        try:
+            future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise
+
+    @staticmethod
+    def _gen_req_id(prefix: str) -> str:
+        try:
+            from aibot.utils import generate_req_id
+
+            return generate_req_id(prefix)
+        except Exception:
+            return f"{prefix}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+
+    async def _upload_media(
+        self,
+        data: bytes,
+        filename: str = "chart.png",
+        media_type: str = "image",
+    ) -> str:
+        """通过企微长连接三步分片协议上传临时素材，返回 ``media_id``。"""
+        client = self._client
+        if client is None:
+            raise RuntimeError("wecom bot not started")
+        if hasattr(client, "upload_media") and callable(client.upload_media):
+            res = await client.upload_media(data, filename=filename, media_type=media_type)
+            mid = getattr(res, "media_id", None) or (res.get("media_id") if isinstance(res, dict) else res)
+            if mid:
+                return str(mid)
+            raise RuntimeError("upload_media returned empty media_id")
+
+        ws_mgr = getattr(client, "_ws_manager", None)
+        if ws_mgr is None or not hasattr(ws_mgr, "send_reply"):
+            raise RuntimeError("wecom client does not support media upload")
+
+        if not data:
+            raise ValueError("media data is empty")
+        total_size = len(data)
+        chunks = [
+            data[i : i + _MEDIA_CHUNK_SIZE]
+            for i in range(0, total_size, _MEDIA_CHUNK_SIZE)
+        ]
+        total_chunks = len(chunks)
+        md5_hex = hashlib.md5(data).hexdigest()
+
+        init_ack = await ws_mgr.send_reply(
+            self._gen_req_id(_CMD_UPLOAD_MEDIA_INIT),
+            {
+                "type": media_type,
+                "filename": filename,
+                "total_size": total_size,
+                "total_chunks": total_chunks,
+                "md5": md5_hex,
+            },
+            _CMD_UPLOAD_MEDIA_INIT,
+        )
+        init_body = (init_ack or {}).get("body") if isinstance(init_ack, dict) else None
+        upload_id = (
+            (init_body.get("upload_id") if isinstance(init_body, dict) else None)
+            or (init_ack.get("upload_id") if isinstance(init_ack, dict) else None)
+        )
+        if not upload_id:
+            raise RuntimeError(f"aibot_upload_media_init missing upload_id: {init_ack!r}")
+
+        for idx, chunk in enumerate(chunks):
+            await ws_mgr.send_reply(
+                self._gen_req_id(_CMD_UPLOAD_MEDIA_CHUNK),
+                {
+                    "upload_id": upload_id,
+                    "chunk_index": idx,
+                    "base64_data": base64.b64encode(chunk).decode("ascii"),
+                },
+                _CMD_UPLOAD_MEDIA_CHUNK,
+            )
+
+        fin_ack = await ws_mgr.send_reply(
+            self._gen_req_id(_CMD_UPLOAD_MEDIA_FINISH),
+            {"upload_id": upload_id},
+            _CMD_UPLOAD_MEDIA_FINISH,
+        )
+        fin_body = (fin_ack or {}).get("body") if isinstance(fin_ack, dict) else None
+        media_id = (
+            (fin_body.get("media_id") if isinstance(fin_body, dict) else None)
+            or (fin_ack.get("media_id") if isinstance(fin_ack, dict) else None)
+        )
+        if not media_id:
+            raise RuntimeError(f"aibot_upload_media_finish missing media_id: {fin_ack!r}")
+        return str(media_id)
+
+    def send_image(
+        self,
+        chat_id: str,
+        image_bytes: bytes,
+        filename: str = "chart.png",
+        timeout: float = 30.0,
+    ) -> None:
+        """同步上传并发送单聊图片，投递回 bot 自己的事件循环执行。"""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("wecom bot not started")
+        chat_id = str(chat_id or "").strip()
+        if not chat_id:
+            raise ValueError("chat_id is empty")
+        client = self._client
+        if client is None:
+            raise RuntimeError("wecom bot not started")
+        if not image_bytes:
+            raise ValueError("image_bytes is empty")
+
+        async def _upload_and_send() -> None:
+            media_id = await self._upload_media(image_bytes, filename=filename, media_type="image")
+            await client.send_message(
+                chat_id,
+                {"msgtype": "image", "image": {"media_id": media_id}},
+            )
+
+        future = asyncio.run_coroutine_threadsafe(_upload_and_send(), loop)
         try:
             future.result(timeout)
         except concurrent.futures.TimeoutError:

@@ -12,14 +12,16 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from ..chan_service import PERIOD_CANONICAL, PERIOD_MAP, resolve_sub_level
 from ..disclaimer import DISCLAIMER
 from ..notify import notifier
-from . import analyzer, syncer, watch_store
+from . import analyzer, chart_renderer, syncer, watch_store
 
 log = logging.getLogger("chan_watch.scheduler")
 
@@ -44,9 +46,22 @@ try:
     CHAN_WATCH_TICK_SECONDS = max(10, int(os.environ.get("CHAN_WATCH_TICK_SECONDS", "30")))
 except ValueError:
     CHAN_WATCH_TICK_SECONDS = 30
+try:
+    CHAN_WATCH_BAR_SETTLE_SECONDS = min(
+        120, max(0, int(os.environ.get("CHAN_WATCH_BAR_SETTLE_SECONDS", "35")))
+    )
+except ValueError:
+    CHAN_WATCH_BAR_SETTLE_SECONDS = 35
+try:
+    CHAN_WATCH_WINDOW_SECONDS = min(
+        300, max(60, int(os.environ.get("CHAN_WATCH_WINDOW_SECONDS", "180")))
+    )
+except ValueError:
+    CHAN_WATCH_WINDOW_SECONDS = 180
 
-# period -> 周期分钟数
-_PERIOD_MINUTES: dict[str, int] = {"5m": 5, "15m": 15, "30m": 30}
+# period -> 周期分钟数（60m 另有 A 股非整点小时收盘时刻）
+_PERIOD_MINUTES: dict[str, int] = {"5m": 5, "15m": 15, "30m": 30, "60m": 60}
+_60M_BAR_SLOTS: tuple[tuple[int, int], ...] = ((10, 30), (11, 30), (14, 0), (15, 0))
 
 # 记录已执行过的 (period, slot_key)，防止 30s 轮询在同一根 K 线窗内重复计算
 _LAST_EXECUTED_SLOTS: dict[str, str] = {}
@@ -59,13 +74,13 @@ def _now_bj() -> datetime:
 
 
 def is_trading_window(now: Optional[datetime] = None) -> bool:
-    """判断当前是否处于 A 股盘中分析窗口（周一至周五 09:35-11:32 及 13:05-15:02）。"""
+    """判断当前是否处于 A 股盘中分析窗口（周一至周五 09:35-11:33 及 13:05-15:03）。"""
     dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
     if dt.weekday() >= 5:
         return False
     hm = dt.hour * 60 + dt.minute
-    morning = (9 * 60 + 35) <= hm <= (11 * 60 + 32)
-    afternoon = (13 * 60 + 5) <= hm <= (15 * 60 + 2)
+    morning = (9 * 60 + 35) <= hm <= (11 * 60 + 33)
+    afternoon = (13 * 60 + 5) <= hm <= (15 * 60 + 3)
     return morning or afternoon
 
 
@@ -74,31 +89,50 @@ def _slot_key(dt: datetime, period_min: int) -> str:
     return dt.replace(minute=floored_min, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M")
 
 
+def _slot_dt_for_period(dt: datetime, period: str) -> Optional[datetime]:
+    """返回 ``dt`` 所在（或最近刚收盘的）周期 K 线收盘时刻。"""
+    dt_bj = dt.astimezone(_BEIJING_TZ)
+    if period == "60m":
+        candidates = [
+            (h, m) for (h, m) in _60M_BAR_SLOTS if (h, m) <= (dt_bj.hour, dt_bj.minute)
+        ]
+        if not candidates:
+            return None
+        bh, bm = candidates[-1]
+        return dt_bj.replace(hour=bh, minute=bm, second=0, microsecond=0)
+    mins = _PERIOD_MINUTES.get(period)
+    if not mins:
+        return None
+    floored_min = (dt_bj.minute // mins) * mins
+    return dt_bj.replace(minute=floored_min, second=0, microsecond=0)
+
+
 def due_periods(
     now: Optional[datetime] = None,
     *,
     respect_slots: bool = True,
 ) -> list[str]:
-    """返回当前时刻应执行的分析周期列表（如 ['5m', '15m']）。"""
+    """返回当前时刻应执行的分析周期列表（如 ['5m', '15m', '30m', '60m']）。"""
     dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
     if not is_trading_window(dt):
         return []
     hm = dt.hour * 60 + dt.minute
-    # 在周期边界后的 [0, 2] 分钟窗口内触发一次
+    # 在周期边界后的 [CHAN_WATCH_BAR_SETTLE_SECONDS, CHAN_WATCH_WINDOW_SECONDS) 窗口内触发一次
     due: list[str] = []
-    for period, mins in _PERIOD_MINUTES.items():
-        # 下午开盘 13:00 的 bar 未收盘；首根有效在 13:05 / 13:15 / 13:30
-        # 午休结束点 11:30、尾盘收盘点 15:00 都容许 2 分钟延迟触发
-        slot = _slot_key(dt, mins)
-        slot_dt = datetime.strptime(slot, "%Y-%m-%d %H:%M").replace(tzinfo=_BEIJING_TZ)
-        elapsed_min = (dt - slot_dt).total_seconds() / 60.0
+    for period in _PERIOD_MINUTES:
+        # 下午开盘 13:00 的 bar 未收盘；60m 仅在 10:30 / 11:30 / 14:00 / 15:00 收盘
+        slot_dt = _slot_dt_for_period(dt, period)
+        if slot_dt is None:
+            continue
+        slot = slot_dt.strftime("%Y-%m-%d %H:%M")
+        elapsed_sec = (dt - slot_dt).total_seconds()
         # slot_hm 必须是实际有收盘 bar 的时刻（排除 09:30 与 13:00）
         slot_hm = slot_dt.hour * 60 + slot_dt.minute
         if slot_hm in (9 * 60 + 30, 13 * 60):
             continue
-        if not (0 <= elapsed_min < 2.0):
+        if not (CHAN_WATCH_BAR_SETTLE_SECONDS <= elapsed_sec < CHAN_WATCH_WINDOW_SECONDS):
             continue
-        if hm > 11 * 60 + 32 and slot_hm <= 11 * 60 + 30:
+        if hm > 11 * 60 + 33 and slot_hm <= 11 * 60 + 30:
             continue
         if respect_slots and _LAST_EXECUTED_SLOTS.get(period) == slot:
             continue
@@ -108,12 +142,12 @@ def due_periods(
 
 def mark_slot_executed(period: str, now: Optional[datetime] = None) -> None:
     dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
-    mins = _PERIOD_MINUTES.get(period)
-    if mins:
-        _LAST_EXECUTED_SLOTS[period] = _slot_key(dt, mins)
+    slot_dt = _slot_dt_for_period(dt, period)
+    if slot_dt is not None:
+        _LAST_EXECUTED_SLOTS[period] = slot_dt.strftime("%Y-%m-%d %H:%M")
 
 
-_PERIOD_ORDER: dict[str, int] = {"5m": 0, "15m": 1, "30m": 2}
+_PERIOD_ORDER: dict[str, int] = {"5m": 0, "15m": 1, "30m": 2, "60m": 3}
 _MAX_CHUNK_BYTES = 3500
 
 
@@ -122,9 +156,9 @@ def _infer_direction(ev: dict[str, Any]) -> str:
     if d in ("bull", "bear", "neutral"):
         return d
     text = f"{ev.get('title', '')} {ev.get('summary', '')}"
-    if any(k in text for k in ("底背驰", "买", "上涨", "急涨", "向上突破")):
+    if any(k in text for k in ("底背驰", "买", "上涨", "向上突破")):
         return "bull"
-    if any(k in text for k in ("顶背驰", "卖", "下跌", "急跌", "向下跌破")):
+    if any(k in text for k in ("顶背驰", "卖", "下跌", "向下跌破")):
         return "bear"
     return "neutral"
 
@@ -134,7 +168,7 @@ def _direction_style(direction: str) -> tuple[str, str, str]:
     if direction == "bull":
         return ("🔺", "warning", "看多")
     if direction == "bear":
-        return ("🔻", "info", "看空")
+        return ("▼", "info", "看空")
     return ("🔄", "comment", "中性")
 
 
@@ -165,7 +199,7 @@ def _analyze_target_resonance(events: list[dict[str, Any]]) -> dict[str, Any]:
             icon, color, dir_cn = _direction_style(d)
             scope = "/".join(periods) + ("多周期" if len(periods) >= 2 else "同周期复合")
             highlights.append(
-                f"{icon} **<font color=\"{color}\">{scope}{dir_cn}共振（{' + '.join(labels)}）</font>**"
+                f"**<font color=\"{color}\">{icon} {scope}{dir_cn}共振（{' + '.join(labels)}）</font>**"
             )
     return {
         "resonant_dirs": resonant_dirs,
@@ -206,7 +240,7 @@ def _render_target_block(target: dict[str, Any]) -> str:
             seen_cats.add(cat)
             d = _infer_direction(ev)
             icon, color, _ = _direction_style(d)
-            part = f"{icon} <font color=\"{color}\">{cat}</font>"
+            part = f"<font color=\"{color}\">{icon} {cat}</font>"
             if d in resonant_dirs:
                 part = f"**{part}**"
             cat_parts.append(part)
@@ -233,11 +267,11 @@ def _render_target_block(target: dict[str, Any]) -> str:
         head = f"{prefix}{cat}"
         if is_emph:
             lines.append(
-                f"- {icon} **<font color=\"{color}\">{head}</font>**：**{detail}**"
+                f"- **<font color=\"{color}\">{icon} {head}</font>**：**{detail}**"
             )
         else:
             lines.append(
-                f"- {icon} <font color=\"{color}\">{head}</font>：{detail}"
+                f"- <font color=\"{color}\">{icon} {head}</font>：{detail}"
             )
     return "\n".join(lines)
 
@@ -256,16 +290,27 @@ def _format_consolidated_alerts(
     indices = [t for t in targets if t["target_type"] == "index"]
     stocks = [t for t in targets if t["target_type"] != "index"]
 
-    ordered_sections: list[tuple[str, str]] = []
+    ordered_sections: list[tuple[str, str, list[tuple[str, str]]]] = []
     for t in indices:
-        ordered_sections.append(("🏛️ 指数监测", _render_target_block(t)))
+        t_periods = sorted(
+            {str(ev.get("period") or "") for ev in t.get("events") or [] if ev.get("period")},
+            key=lambda p: _PERIOD_ORDER.get(p, 99),
+        )
+        t_keys = [(str(t["code"]), p) for p in t_periods]
+        ordered_sections.append(("🏛️ 指数监测", _render_target_block(t), t_keys))
     for t in stocks:
-        ordered_sections.append(("📈 个股监测", _render_target_block(t)))
+        t_periods = sorted(
+            {str(ev.get("period") or "") for ev in t.get("events") or [] if ev.get("period")},
+            key=lambda p: _PERIOD_ORDER.get(p, 99),
+        )
+        t_keys = [(str(t["code"]), p) for p in t_periods]
+        ordered_sections.append(("📈 个股监测", _render_target_block(t), t_keys))
 
     footer = f"> 监测时间：{dt.strftime('%Y-%m-%d %H:%M')} ｜ 周期：{period_str} ｜ {DISCLAIMER}。"
 
     chunks: list[dict[str, Any]] = []
     cur_lines: list[str] = []
+    cur_chart_keys: list[tuple[str, str]] = []
     cur_header: Optional[str] = None
     cur_first_key = str(targets[0]["events"][0]["event_key"])
 
@@ -273,17 +318,26 @@ def _format_consolidated_alerts(
         if not cur_lines:
             return
         body = "\n\n".join(cur_lines) + f"\n\n{footer}"
-        chunks.append({"title": title, "body": body, "event_key": cur_first_key})
+        chunks.append(
+            {
+                "title": title,
+                "body": body,
+                "event_key": cur_first_key,
+                "chart_keys": list(dict.fromkeys(cur_chart_keys)),
+            }
+        )
 
-    for section_title, block in ordered_sections:
+    for section_title, block, t_keys in ordered_sections:
         addition_lines = [f"### {section_title}", block] if cur_header != section_title else [block]
         candidate = "\n\n".join(cur_lines + addition_lines) + f"\n\n{footer}"
         if cur_lines and len(candidate.encode("utf-8")) > _MAX_CHUNK_BYTES:
             _flush()
             cur_lines = [f"### {section_title}", block]
+            cur_chart_keys = list(t_keys)
             cur_header = section_title
         else:
             cur_lines.extend(addition_lines)
+            cur_chart_keys.extend(t_keys)
             cur_header = section_title
     _flush()
 
@@ -292,6 +346,23 @@ def _format_consolidated_alerts(
         for idx, ch in enumerate(chunks, start=1):
             ch["title"] = f"{title} ({idx}/{total_parts})"
     return title, chunks
+
+
+def _expected_bar_time(period: str, dt: datetime) -> Optional[str]:
+    slot_dt = _slot_dt_for_period(dt, period)
+    if slot_dt is None:
+        return None
+    slot_hm = slot_dt.hour * 60 + slot_dt.minute
+    if slot_hm in (9 * 60 + 30, 13 * 60):
+        return None
+    return slot_dt.strftime("%Y-%m-%d %H:%M:00")
+
+
+def _normalize_bar_time(raw: Any) -> str:
+    text = str(raw or "").strip().replace("/", "-")
+    if len(text) == 16:
+        text += ":00"
+    return text
 
 
 def run_once(
@@ -303,6 +374,7 @@ def run_once(
 ) -> dict[str, Any]:
     """执行一轮缠论走势监测：先同步 K 线到 DuckDB，再内存计算缠论并将同一时点全部标的/周期整合推企微。"""
     dt = (now or _now_bj()).astimezone(_BEIJING_TZ)
+    today_str = dt.strftime("%Y-%m-%d")
     active_periods = sorted(
         list(periods) if periods is not None else due_periods(dt),
         key=lambda p: _PERIOD_ORDER.get(p, 99),
@@ -342,9 +414,45 @@ def run_once(
     total_events = 0
     messages_sent = 0
     processed_codes: set[str] = set()
+    deferred_periods: set[str] = set()
+    _eval_params = inspect.signature(analyzer.evaluate_events).parameters
+    eval_supports_sub = (
+        "sub_chan" in _eval_params
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _eval_params.values())
+    )
+
+    def _ensure_chan_entry(
+        code: str,
+        target_period: str,
+        target_type: str,
+    ) -> tuple[list[Any], Any, Optional[float]]:
+        nonlocal synced_jobs, synced_rows
+        cache_key = (code, target_period)
+        if cache_key in chan_cache:
+            return chan_cache[cache_key]
+        if should_sync:
+            sync_res = syncer.sync_target_period(code, target_period, now=dt)
+            synced_jobs += 1
+            synced_rows += int(sync_res.get("synced_rows") or 0)
+        try:
+            klus_res, prev_close_res, _ = analyzer.load_intraday_klus(
+                code,
+                target_period,
+                target_type=target_type,
+                now=dt,
+                fetch_live=not should_sync,
+            )
+            chan_res = analyzer.run_chan_in_memory(code, target_period, klus_res)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("缠论监测计算失败 code=%s period=%s: %s", code, target_period, exc)
+            klus_res, chan_res, prev_close_res = [], None, None
+        chan_cache[cache_key] = (klus_res, chan_res, prev_close_res)
+        return klus_res, chan_res, prev_close_res
 
     # user_id -> {code -> {"code", "name", "target_type", "events": [...]}}
     user_batches: dict[int, dict[str, dict[str, Any]]] = {}
+    eval_context: dict[tuple[str, str], tuple[str, Any, Optional[float], Any, Any]] = {}
+    chart_cache: dict[tuple[str, str], Optional[bytes]] = {}
 
     for sub in subs:
         code = sub["code"]
@@ -357,43 +465,62 @@ def run_once(
             if period not in sub_periods:
                 continue
             processed_codes.add(code)
-            cache_key = (code, period)
-            if cache_key not in chan_cache:
-                if should_sync:
-                    sync_res = syncer.sync_target_period(code, period, now=dt)
-                    synced_jobs += 1
-                    synced_rows += int(sync_res.get("synced_rows") or 0)
-                try:
-                    klus, prev_close, _ = analyzer.load_intraday_klus(
-                        code,
-                        period,
-                        target_type=target_type,
-                        now=dt,
-                        fetch_live=not should_sync,
-                    )
-                    chan = analyzer.run_chan_in_memory(code, period, klus)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("缠论监测计算失败 code=%s period=%s: %s", code, period, exc)
-                    klus, chan, prev_close = [], None, None
-                chan_cache[cache_key] = (klus, chan, prev_close)
-            else:
-                klus, chan, prev_close = chan_cache[cache_key]
+            klus, chan, prev_close = _ensure_chan_entry(code, period, target_type)
 
             if chan is None or not klus:
                 continue
 
-            events = analyzer.evaluate_events(
-                code=code,
-                name=name,
-                target_type=target_type,
-                period=period,
-                klus=klus,
-                chan=chan,
-                prev_close=prev_close,
-                pct_threshold=pct_threshold,
-            )
+            if should_sync:
+                exp_bt = _expected_bar_time(period, dt)
+                last_bt = _normalize_bar_time(klus[-1].time)
+                if exp_bt and last_bt < exp_bt:
+                    slot_dt = _slot_dt_for_period(dt, period) or dt
+                    elapsed_sec = (dt - slot_dt).total_seconds()
+                    is_active_target = (
+                        last_bt.startswith(today_str)
+                        or target_type == "index"
+                        or exp_bt.endswith(("09:35:00", "09:45:00", "10:00:00", "10:30:00"))
+                    )
+                    if is_active_target and elapsed_sec < max(0.0, CHAN_WATCH_WINDOW_SECONDS - CHAN_WATCH_TICK_SECONDS):
+                        deferred_periods.add(period)
+                    log.warning(
+                        "chan_watch 跳过过期 K 线计算 code=%s period=%s last_bar=%s expected=%s",
+                        code,
+                        period,
+                        last_bt,
+                        exp_bt,
+                    )
+                    continue
+
+            sub_chan = None
+            sub_kl_type = None
+            if eval_supports_sub:
+                kl_type = PERIOD_MAP.get(period)
+                sub_kl_type = resolve_sub_level(kl_type) if kl_type is not None else None
+                if sub_kl_type is not None:
+                    sub_period = PERIOD_CANONICAL.get(sub_kl_type)
+                    if sub_period:
+                        _, sub_chan, _ = _ensure_chan_entry(code, sub_period, target_type)
+
+            eval_kwargs: dict[str, Any] = {
+                "code": code,
+                "name": name,
+                "target_type": target_type,
+                "period": period,
+                "klus": klus,
+                "chan": chan,
+                "prev_close": prev_close,
+                "pct_threshold": pct_threshold,
+            }
+            if eval_supports_sub:
+                eval_kwargs["sub_chan"] = sub_chan
+                eval_kwargs["sub_kl_type"] = sub_kl_type
+
+            events = analyzer.evaluate_events(**eval_kwargs)
             if not events:
                 continue
+
+            eval_context[(code, period)] = (name, chan, prev_close, sub_chan, sub_kl_type)
 
             for ev in events:
                 ev.setdefault("period", period)
@@ -430,6 +557,48 @@ def run_once(
                 continue
             _, chunks = _format_consolidated_alerts(dt, active_periods, targets)
             for chunk in chunks:
+                chunk_images: list[dict[str, Any]] = []
+                for c_code, c_period in chunk.get("chart_keys") or []:
+                    ck = (c_code, c_period)
+                    if ck not in chart_cache:
+                        ctx = eval_context.get(ck)
+                        kl_t = PERIOD_MAP.get(c_period)
+                        if ctx is not None and kl_t is not None:
+                            c_name, c_chan, c_pc, c_sub, c_sub_kl = ctx
+                            try:
+                                chart_cache[ck] = chart_renderer.render_chan_chart_png(
+                                    code=c_code,
+                                    name=c_name,
+                                    period=c_period,
+                                    chan=c_chan,
+                                    kl_type=kl_t,
+                                    sub_chan=c_sub,
+                                    sub_kl_type=c_sub_kl,
+                                    max_bars=100,
+                                    show_pattern=(c_period in ("30m", "60m")),
+                                    prev_close=c_pc,
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                log.warning("生成监测K线图失败 code=%s period=%s: %s", c_code, c_period, exc)
+                                chart_cache[ck] = None
+                        else:
+                            chart_cache[ck] = None
+                    png_bytes = chart_cache.get(ck)
+                    if png_bytes:
+                        chunk_images.append(
+                            {
+                                "bytes": png_bytes,
+                                "filename": f"{c_code}_{c_period}.png",
+                            }
+                        )
+                msg_ctx: dict[str, Any] = {
+                    "event_key": chunk["event_key"],
+                    "periods": active_periods,
+                    "targets": [t["code"] for t in targets],
+                    "format": "markdown",
+                }
+                if chunk_images:
+                    msg_ctx["images"] = chunk_images
                 notifier.notify(
                     notifier.Message(
                         event_type="alert.triggered",
@@ -438,17 +607,13 @@ def run_once(
                         ref_type="chan_watch",
                         ref_id=f"batch:{hhmm}",
                         owner_user_id=uid,
-                        context={
-                            "event_key": chunk["event_key"],
-                            "periods": active_periods,
-                            "targets": [t["code"] for t in targets],
-                            "format": "markdown",
-                        },
+                        context=msg_ctx,
                     )
                 )
                 messages_sent += 1
         for p in active_periods:
-            mark_slot_executed(p, dt)
+            if p not in deferred_periods:
+                mark_slot_executed(p, dt)
 
     return {
         "periods": active_periods,

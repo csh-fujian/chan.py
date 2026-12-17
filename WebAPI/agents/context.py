@@ -70,7 +70,7 @@ def build_messages(
     """
     _ = session
     skill_block = ""
-    if include_skills and spec.key != "helper":
+    if include_skills:
         from . import skill_loader
 
         catalog = skill_loader.render_skill_catalog()

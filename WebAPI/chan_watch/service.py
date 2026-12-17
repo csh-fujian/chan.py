@@ -98,6 +98,27 @@ def resolve_target(query: str) -> Optional[dict[str, str]]:
     return None
 
 
+_SPLIT_RE = re.compile(r"[，,、；;\n\r|/]+|\s+(?:和|与|及|以及)\s+|\s+")
+
+
+def split_targets(raw: str) -> list[str]:
+    """把批量标的字符串（支持逗号/顿号/分号/空白/和与等分隔）拆分为去重有序列表。"""
+    text = (raw or "").strip()
+    if not text:
+        return []
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for part in _SPLIT_RE.split(text):
+        item = part.strip(" \t\r\n「」【】\"'()（）")
+        if not item:
+            continue
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            tokens.append(item)
+    return tokens
+
+
 def bind_target(
     user_id: int,
     query: str,
@@ -120,6 +141,36 @@ def bind_target(
     return {"ok": True, "subscription": sub}
 
 
+def bind_targets(
+    user_id: int,
+    raw: str,
+    periods: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """批量绑定多个标的的盘中缠论监测，支持部分成功。"""
+    tokens = split_targets(raw)
+    if not tokens:
+        return {
+            "ok": False,
+            "succeeded": [],
+            "failed": [],
+            "error": "请提供至少一个股票名称或 6 位代码。",
+        }
+    watch_store.ensure_default_indices(user_id)
+    succeeded: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for token in tokens:
+        res = bind_target(user_id, token, periods=periods)
+        if res.get("ok"):
+            succeeded.append(res["subscription"])
+        else:
+            failed.append({"query": token, "error": str(res.get("error") or "未找到标的")})
+    return {
+        "ok": len(succeeded) > 0,
+        "succeeded": succeeded,
+        "failed": failed,
+    }
+
+
 def unbind_target(user_id: int, query: str) -> dict[str, Any]:
     """解绑指定用户的标的监测。"""
     target = resolve_target(query)
@@ -133,6 +184,32 @@ def unbind_target(user_id: int, query: str) -> dict[str, Any]:
             "name": name,
             "error": f"未在你的缠论监测列表中找到 {name}（{code}）。",
         }
+    return {"ok": True, "code": code, "name": name}
+
+
+def unbind_targets(user_id: int, raw: str) -> dict[str, Any]:
+    """批量解绑多个标的的盘中缠论监测，支持部分成功。"""
+    tokens = split_targets(raw)
+    if not tokens:
+        return {
+            "ok": False,
+            "succeeded": [],
+            "failed": [],
+            "error": "请提供至少一个要解绑的股票名称或 6 位代码。",
+        }
+    succeeded: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for token in tokens:
+        res = unbind_target(user_id, token)
+        if res.get("ok"):
+            succeeded.append({"code": res["code"], "name": res["name"]})
+        else:
+            failed.append({"query": token, "error": str(res.get("error") or "未在监测列表中")})
+    return {
+        "ok": len(succeeded) > 0,
+        "succeeded": succeeded,
+        "failed": failed,
+    }
     return {"ok": True, "code": code, "name": name}
 
 

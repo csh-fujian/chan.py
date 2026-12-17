@@ -72,14 +72,27 @@ def _render_bsp(items: list[dict[str, Any]], top: int = 5) -> Optional[str]:
         return None
     lines = ["**今日关注**"]
     for it in items[:top]:
+        bsp_type = str(it.get("bsp_type") or "")
+        entry_point = bool(it.get("entry_point"))
+        entry_method = it.get("entry_method")
+        if entry_point:
+            method_cn = "区间套递归" if entry_method == "qjt" else "辅助确认" if entry_method == "aux" else "介入候选"
+            type_label = f"{bsp_type}·介" if bsp_type else "介"
+            entry_note = f"{method_cn}｜"
+        else:
+            type_label = bsp_type
+            entry_note = "无「介」｜"
+        score = it.get("grade_score")
+        score_text = f"{score}分" if score is not None else "暂无"
         lines.append(
-            "• %s %s %s %s（证据 %s · 待确认）"
+            "• %s %s %s %s（%s评分 %s · 待确认）"
             % (
                 it.get("code") or "",
                 it.get("name") or "",
                 it.get("kl_type") or "",
-                it.get("bsp_type") or "",
-                it.get("grade_score"),
+                type_label,
+                entry_note,
+                score_text,
             )
         )
     return "\n".join(lines)

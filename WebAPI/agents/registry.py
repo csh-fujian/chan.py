@@ -93,7 +93,7 @@ _MONITOR_PROMPT = """# Role: 监控与自选助手
 
 ## 数据口径
 - 自选与监控是**系统共享**的，没有用户隔离；回答时说明「系统共享的自选/监控」。
-- 缠论走势监测（bind_chan_monitor / unbind_chan_monitor / list_chan_monitors）按个人账号绑定，默认包含上证指数、创业板指、科创50，交易时段 5m/15m/30m 推送异动预警。
+- 缠论走势监测（bind_chan_monitor / unbind_chan_monitor / list_chan_monitors）按个人账号绑定，默认包含上证指数、创业板指、科创50，交易时段 5m/15m/30m/60m 推送异动预警。
 
 ## 工具
 - list_watchlist / list_monitoring：查看系统共享自选分组与监控股票。
@@ -578,15 +578,18 @@ SKILL_TOOL_SPECS: dict[str, dict] = {
         "type": "function",
         "function": {
             "name": "bind_chan_monitor",
-            "description": "为当前用户绑定个股或指数的盘中缠论走势监测（5m/15m/30m 异动推企微）。",
+            "description": "为当前用户绑定个股或指数的盘中缠论走势监测（5m/15m/30m/60m 异动推企微）。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "description": "股票名称或代码（如 深圳华强、000062、sh.000001）"},
+                    "target": {
+                        "type": "string",
+                        "description": "股票名称或代码，支持逗号/顿号/空格分隔多个标的（如 深圳华强, 泰嘉股份 或 000062）",
+                    },
                     "periods": {
                         "type": "array",
-                        "items": {"type": "string", "enum": ["5m", "15m", "30m"]},
-                        "description": "监测周期，默认 ['5m','15m','30m']",
+                        "items": {"type": "string", "enum": ["5m", "15m", "30m", "60m"]},
+                        "description": "监测周期，默认 ['5m','15m','30m','60m']",
                     },
                 },
                 "required": ["target"],
@@ -601,7 +604,10 @@ SKILL_TOOL_SPECS: dict[str, dict] = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "description": "股票名称或代码（如 深圳华强、000062）"},
+                    "target": {
+                        "type": "string",
+                        "description": "股票名称或代码，支持逗号/顿号/空格分隔多个标的（如 深圳华强, 泰嘉股份）",
+                    },
                 },
                 "required": ["target"],
             },
@@ -613,6 +619,39 @@ SKILL_TOOL_SPECS: dict[str, dict] = {
             "name": "list_chan_monitors",
             "description": "查看当前用户已绑定的全部盘中缠论监测标的及默认指数清单。",
             "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    "send_chan_kline_chart": {
+        "type": "function",
+        "function": {
+            "name": "send_chan_kline_chart",
+            "description": (
+                "重新绘制指定标的的高清缠论 K 线 PNG 图（含笔/线段/中枢/买卖点/「介」标签，"
+                "30m/60m 自动含买卖形态）并直接发送到当前用户的企业微信聊天框。"
+                "适合用户要求换周期或调整展示 K 线根数/天数（如「看近 60 天」「画 30 分钟图」）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "股票或指数名称/代码（如 科创50、平安银行 或 sh.000688）",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": "K 线周期：5m / 15m / 30m / 60m / 1d / 1w / 1M（支持 日线/周线/30分钟 等中文）",
+                    },
+                    "bars": {
+                        "type": "integer",
+                        "description": "展示的最近 K 线根数（20~200，默认 100；如用户说“看近 60 天”则传 60）",
+                    },
+                    "show_pattern": {
+                        "type": "boolean",
+                        "description": "是否绘制买卖形态标签（缺省时仅 30m/60m 默认开启）",
+                    },
+                },
+                "required": ["target"],
+            },
         },
     },
     "get_theme_ebb_context": {
@@ -651,16 +690,29 @@ SKILL_TOOL_SPECS: dict[str, dict] = {
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
+    "reset_session": {
+        "type": "function",
+        "function": {
+            "name": "reset_session",
+            "description": "当用户明确要求开启新话题、清空当前上下文或重置对话时调用。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
 }
 
 
-# 启用 SKILL 模式时向推理会话动态开放的数据与技能工具（不污染 static AGENTS[k].tools）
+# 启用 SKILL 模式时向推理会话动态开放的全部系统工具与技能工具（不污染 static AGENTS[k].tools）
 SKILL_ACCESSIBLE_TOOLS: tuple[str, ...] = (
     "list_skills",
     "load_skill",
+    "reset_session",
+    "get_help",
     "search_stock",
     "get_chan_structure",
+    "get_stock_analysis",
     "get_multi_level_structure",
+    "query_recent_bsp",
+    "query_recent_patterns",
     "query_signal_outcome",
     "get_market_sentiment",
     "get_money_flow",
@@ -668,9 +720,14 @@ SKILL_ACCESSIBLE_TOOLS: tuple[str, ...] = (
     "get_theme_ebb_context",
     "get_mainline_and_leaders",
     "get_market_regime",
+    "list_watchlist",
+    "list_monitoring",
+    "add_watchlist",
+    "remove_watchlist",
     "bind_chan_monitor",
     "unbind_chan_monitor",
     "list_chan_monitors",
+    "send_chan_kline_chart",
 )
 
 
@@ -679,8 +736,10 @@ SKILL_TOOL_MIN_ROLE: dict[str, str] = {
     "bind_chan_monitor": "viewer",
     "unbind_chan_monitor": "viewer",
     "list_chan_monitors": "viewer",
+    "send_chan_kline_chart": "viewer",
     "list_skills": "viewer",
     "load_skill": "viewer",
+    "reset_session": "viewer",
     "get_theme_ebb_context": "viewer",
     "get_mainline_and_leaders": "viewer",
     "get_market_regime": "viewer",

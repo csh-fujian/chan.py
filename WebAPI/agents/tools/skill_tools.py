@@ -3,7 +3,25 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from .. import skill_loader
+
+
+def reset_session(user_id: Optional[int] = None) -> dict:
+    """关闭用户当前企微开放会话并开启新会话（供「新话题/重置对话」意图调用）。"""
+    from ...wecom import session_store
+
+    uid = int(user_id) if user_id is not None else 1
+    current = session_store.get_open_session(uid, "wecom")
+    if current is not None:
+        session_store.close_session(int(current["id"]))
+    created = session_store.create_session(uid, "wecom")
+    return {
+        "ok": True,
+        "new_session_id": created.get("id") if isinstance(created, dict) else None,
+        "message": "已开启新话题，后续提问将在全新会话上下文中处理。",
+    }
 
 
 def list_skills() -> dict:

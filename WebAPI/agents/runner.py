@@ -51,8 +51,7 @@ TIMEOUT_TEXT = "这个问题我没想完，稍后再试"
 TOOL_ERROR_TEXT = "数据暂时取不到，请稍后再试"
 LLM_UNCONFIGURED_TEXT = (
     "当前尚未启用可用的大模型，请在系统设置 → LLM 配置中激活模型"
-    "（并核对模型名如 deepseek-chat）。"
-    "如需免大模型管理盘中监控，可直接发送「监控 泰嘉股份」或「查看监测」。"
+    "（例如启用 DeepSeek 并确认模型名如 deepseek-chat）后再试。"
 )
 
 # 单个工具结果写回 messages 的字符上限，避免异常大输出撑爆上下文
@@ -87,11 +86,13 @@ TOOL_FUNCS: dict[str, Callable[..., Any]] = {
     "add_watchlist": monitor.add_watchlist,
     "remove_watchlist": monitor.remove_watchlist,
     "get_help": helper.get_help,
+    "reset_session": skill_tools.reset_session,
     "list_skills": skill_tools.list_skills,
     "load_skill": skill_tools.load_skill,
     "bind_chan_monitor": chan_watch_tools.bind_chan_monitor,
     "unbind_chan_monitor": chan_watch_tools.unbind_chan_monitor,
     "list_chan_monitors": chan_watch_tools.list_chan_monitors,
+    "send_chan_kline_chart": chan_watch_tools.send_chan_kline_chart,
     "get_theme_ebb_context": skills_data.get_theme_ebb_context,
     "get_mainline_and_leaders": skills_data.get_mainline_and_leaders,
     "get_market_regime": skills_data.get_market_regime,
@@ -121,7 +122,7 @@ _sync_default_registry()
 
 def _allowed_tool_names(spec: AgentSpec, *, enable_skills: bool = False) -> list[str]:
     names = list(spec.tools)
-    if enable_skills and spec.key != "helper":
+    if enable_skills:
         seen = set(names)
         for extra in SKILL_ACCESSIBLE_TOOLS:
             if extra not in seen:

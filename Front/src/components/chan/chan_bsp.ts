@@ -16,7 +16,7 @@
 // extendData 携带，经 createPointFigures 参数的 yAxis.convertToPixel（value→y）
 // 得到影线端点像素，间隙与虚线均以该端点为基准。
 import { registerOverlay, utils, type OverlayFigure } from 'klinecharts'
-import { bspLabels, entrySuffixLabel } from '@/utils/bsp'
+import { bspLabels } from '@/utils/bsp'
 import { getChanPalette } from './palette'
 
 /** 买卖点 overlay 元数据（存于 extendData） */
@@ -35,6 +35,8 @@ export interface ChanBspMeta {
   xOffset: number
   /** 确认阶梯级别（bsp-ladder-change D5）：'L1'/'L2'/'L3'/'L4'；缺省 = 未定级（tooltip 兜底） */
   ladder?: string
+  /** 是否已确认（bsp-sure-annotation）：true = 已确认定型点，标签展示「定」 */
+  isSure?: boolean
   /** 用户可读分级（chan-bsp-grading）：强度分 / 强弱 / 操作建议 / 卡在哪一步 */
   grade?: import('@/utils/bspLadder').BspGrade
   /** 介入点候选（chan-entry-point-candidate 5.2）：true = 命中介入（标签追加·介） */
@@ -59,12 +61,41 @@ const PAD_Y = 3
 /** 框高 = 字号 + 上下 padding，与文本量宽无关 */
 const BOX_HEIGHT = FONT_SIZE + PAD_Y * 2
 
+/** 买卖点图上标签可选项 */
+export interface ChanBspLabelOptions {
+  /** 是否命中介入点候选（追加「介」） */
+  entry?: boolean
+  /** 是否已确认（追加「定」；已确认点不再展示分值，因后端确认分恒为 100） */
+  isSure?: boolean
+  /** 强度分（0~100；仅未确认点展示，如 67） */
+  score?: number | null
+}
+
 /** 标签文案（多类型合并为一个标签，绘制端与布局端共用，保证框宽一致）。
- *  介入点命中时追加「·介」后缀（chan-entry-point-candidate 5.2）。 */
-export function chanBspLabel(types: string[], isBuy: boolean, entry?: boolean): string {
+ *  规则：
+ *  1. 确认点追加「定」（如 `1B 定`）
+ *  2. 命中介入点追加「介」
+ *  3. 未确认点且存在有效分值时追加分数（如 `1B 介 67` / `1B 67`） */
+export function chanBspLabel(
+  types: string[],
+  isBuy: boolean,
+  options?: boolean | ChanBspLabelOptions,
+): string {
   const labels = bspLabels(types, isBuy)
   const base = labels.length > 0 ? labels.join('/') : isBuy ? 'B' : 'S'
-  return entrySuffixLabel(base, !!entry)
+  const opts: ChanBspLabelOptions =
+    typeof options === 'boolean' ? { entry: options } : (options ?? {})
+  const parts: string[] = [base]
+  if (opts.isSure) {
+    parts.push('定')
+  }
+  if (opts.entry) {
+    parts.push('介')
+  }
+  if (!opts.isSure && typeof opts.score === 'number' && Number.isFinite(opts.score)) {
+    parts.push(String(Math.round(opts.score)))
+  }
+  return parts.join(' ')
 }
 
 /** 测量标签矩形框尺寸（构建期算共存 xOffset、绘制期画框共用） */
@@ -198,7 +229,12 @@ export function registerChanBsp(): void {
 
         const color = m.isBuy ? pal.buy : pal.sell
         const fill = m.isBuy ? pal.buyFill : pal.sellFill
-        const label = chanBspLabel(m.types, m.isBuy, m.entry)
+        const isSure = Boolean(m.isSure ?? m.grade?.confirmed)
+        const label = chanBspLabel(m.types, m.isBuy, {
+          entry: m.entry,
+          isSure,
+          score: m.grade?.score,
+        })
         const { width, height } = bspBoxSize(label)
 
         // 值→y：所在 K 线 high/low 的像素端点（y 轴向下增长，high 的 y 更小）

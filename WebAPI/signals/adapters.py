@@ -175,6 +175,20 @@ def _bsp_row(item: dict, structure_cache: dict) -> SignalRow:
                 target = None
 
     grade = item.get("grade_score")
+    payload: dict[str, Any] = {
+        "source_ref": BSP_SOURCE,
+        "bsp_date": bsp_date,
+        "price": item.get("price"),
+        "is_sure": item.get("is_sure"),
+        "ladder": item.get("ladder"),
+        "entry_point": item.get("entry_point"),
+        "stop": stop,
+        "target": target,
+    }
+    if item.get("entry_method") is not None:
+        payload["entry_method"] = item.get("entry_method")
+    if item.get("entry_level") is not None:
+        payload["entry_level"] = item.get("entry_level")
     return {
         "kind": "bsp",
         "market": MARKET,
@@ -185,16 +199,7 @@ def _bsp_row(item: dict, structure_cache: dict) -> SignalRow:
         "time_key": time_key,
         "dedup_key": bsp_dedup_key(code, kl_type, bsp_type, time_key),
         "grade_score": float(grade) if grade is not None else None,
-        "payload": {
-            "source_ref": BSP_SOURCE,
-            "bsp_date": bsp_date,
-            "price": item.get("price"),
-            "is_sure": item.get("is_sure"),
-            "ladder": item.get("ladder"),
-            "entry_point": item.get("entry_point"),
-            "stop": stop,
-            "target": target,
-        },
+        "payload": payload,
         "source_ref": BSP_SOURCE,
     }
 
