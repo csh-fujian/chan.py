@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import socket
 import sys
 import time
@@ -83,15 +85,51 @@ def gateway_health(base_url: str, timeout: float = 3.0) -> dict:
     return data
 
 
+def verify_token_fingerprint(health: dict, token: str) -> None:
+    """在把 token 发出去之前，确认对方确实是持有该 token 的网关。
+
+    UDP 发现无鉴权，任何局域网设备都能伪造 ``service=chan-lan`` 应答；先比对
+    ``/health`` 里的 token 指纹（sha256 前 12 位），指纹不符就拒绝发送 token 与
+    PG_DSN，避免把凭据交给冒充者。旧网关没有该字段时跳过（保持兼容）。
+    """
+    if not token or not health.get("token_required"):
+        return
+    expected = health.get("token_fingerprint")
+    if not expected:
+        return
+    actual = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+    if actual != expected:
+        raise RuntimeError(
+            "网关 token 指纹不匹配（可能是伪造的发现应答）：已拒绝发送 token"
+        )
+
+
 def probe_duckdb(base_url: str, token: str = "", timeout: float = 5.0) -> None:
     """通过 /rpc 执行 SELECT 1 校验网关与 token；失败抛 RuntimeError。"""
     from ChanAnalyse.DataAPI.RemoteDuckDB import RemoteDuckDBConnection
 
     try:
-        with RemoteDuckDBConnection(
-            base_url, read_only=True, token=token, timeout=timeout
-        ) as conn:
-            row = conn.execute("SELECT 1").fetchone()
+        health = gateway_health(base_url, timeout=min(float(timeout), 3.0))
+        verify_token_fingerprint(health, token)
+        if health.get("rpc_enabled") is False:
+            raise RuntimeError(
+                "网关未配置 CHAN_LAN_TOKEN，/rpc 已拒绝所有请求（Mac 端请重跑 Script/lan_mac.sh）"
+            )
+        try:
+            with RemoteDuckDBConnection(
+                base_url, read_only=True, token=token, timeout=timeout
+            ) as conn:
+                row = conn.execute("SELECT 1").fetchone()
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc).lower()
+            if "does not exist" not in msg or "read-only" not in msg:
+                raise
+            # Mac 还没灌过数时 DuckDB 文件尚不存在：只读探测会被网关拒绝。
+            # 用写连接重试（与本地一致：读写操作自动建库），同时也验证了可写。
+            with RemoteDuckDBConnection(
+                base_url, read_only=False, token=token, timeout=timeout
+            ) as conn:
+                row = conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"DuckDB 网关探测失败（{base_url}）：{exc}") from exc
     if not row or row[0] != 1:
@@ -145,7 +183,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_gw.add_argument("--timeout", type=float, default=5.0)
 
     p_pg = sub.add_parser("probe-pg", help="探测 PostgreSQL 连通性")
-    p_pg.add_argument("--dsn", required=True)
+    p_pg.add_argument("--dsn", default="")
+    p_pg.add_argument(
+        "--dsn-env",
+        default="",
+        help="从该环境变量读取 DSN（避免口令出现在进程命令行）",
+    )
 
     p_dsn = sub.add_parser("build-pg-dsn", help="生成指向 Mac 的 PG_DSN")
     p_dsn.add_argument("--base-dsn", required=True)
@@ -180,7 +223,13 @@ def main(argv=None) -> int:
             print(f"✓ DuckDB 网关可用：{args.url}")
             return 0
         if args.cmd == "probe-pg":
-            check_pg(args.dsn)
+            dsn = args.dsn
+            if not dsn and args.dsn_env:
+                dsn = os.environ.get(args.dsn_env, "")
+            if not dsn:
+                print("✗ 需要 --dsn 或 --dsn-env 指向含连接串的环境变量", file=sys.stderr)
+                return 1
+            check_pg(dsn)
             print("✓ PostgreSQL 可用")
             return 0
         if args.cmd == "build-pg-dsn":

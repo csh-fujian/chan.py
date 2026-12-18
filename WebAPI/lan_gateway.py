@@ -12,10 +12,17 @@
 连接语义与本地 ``KLineStore`` 一致：按操作短连接、锁冲突自旋；
 ``read_only=False`` 的请求在进程内全局写锁内串行执行。本模块不出现裸
 ``duckdb.connect``（由 ``KLineStore`` 统一连接入口约束）。
+
+安全约定：``/rpc`` 反序列化 pickle（等同远程代码执行），因此**必须**配置
+``CHAN_LAN_TOKEN``；未配置时 ``/rpc`` 一律 403，只有显式
+``CHAN_LAN_ALLOW_NO_TOKEN=1``（本机冒烟）才放行。``/health`` 只暴露 token
+的单向指纹（sha256 前 12 位），不暴露 token 本身，供客户端在发出 token 前
+校验网关身份。
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
@@ -26,6 +33,7 @@ import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 log = logging.getLogger("WebAPI.lan_gateway")
@@ -47,6 +55,34 @@ def _db_path() -> str:
 
 def _token() -> str:
     return os.environ.get("CHAN_LAN_TOKEN", "")
+
+
+def _token_fingerprint(token: str) -> str | None:
+    """token 的单向指纹（sha256 前 12 位十六进制）。
+
+    用于客户端在**发出 token 之前**确认对方确实是持有该 token 的网关：
+    指纹不可逆，泄露它不等于泄露 token（token 为 128 位随机）。
+    """
+    if not token:
+        return None
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+
+def _allow_no_token() -> bool:
+    """显式放行无鉴权模式（仅供本机冒烟；默认关闭）。
+
+    ``/rpc`` 反序列化 pickle，等价于远程代码执行，因此默认必须配置 token。
+    """
+    return os.environ.get("CHAN_LAN_ALLOW_NO_TOKEN", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _rpc_enabled() -> bool:
+    return bool(_token()) or _allow_no_token()
 
 
 def _env_int(name: str, default: int) -> int:
@@ -113,6 +149,11 @@ def _discovery_loop(port: int, stop: threading.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if not _rpc_enabled():
+        log.warning(
+            "CHAN_LAN_TOKEN 未配置且未设置 CHAN_LAN_ALLOW_NO_TOKEN=1："
+            "/rpc 已拒绝所有请求（pickle 反序列化等同远程代码执行）"
+        )
     stop_event = threading.Event()
     thread = None
     port = _discovery_port()
@@ -137,11 +178,14 @@ app = FastAPI(title="chan LAN DuckDB gateway", lifespan=lifespan)
 
 @app.get("/health")
 def health():
+    token = _token()
     return {
         "ok": True,
         "service": SERVICE_NAME,
         "version": PROTOCOL_VERSION,
-        "token_required": bool(_token()),
+        "token_required": bool(token),
+        "token_fingerprint": _token_fingerprint(token),
+        "rpc_enabled": _rpc_enabled(),
         "pid": os.getpid(),
     }
 
@@ -194,9 +238,24 @@ def _execute_rpc(db_path: str, payload: dict) -> dict:
 @app.post("/rpc")
 async def rpc(request: Request):
     expected = _token()
-    if expected:
+    if not expected:
+        # /rpc 反序列化 pickle，等价于远程代码执行：无 token 时默认拒绝，
+        # 只有显式 CHAN_LAN_ALLOW_NO_TOKEN=1（本机冒烟）才放行。
+        if not _allow_no_token():
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "gateway has no CHAN_LAN_TOKEN; /rpc refused "
+                    "(set CHAN_LAN_TOKEN, or CHAN_LAN_ALLOW_NO_TOKEN=1 for local smoke)"
+                },
+            )
+    else:
         provided = request.headers.get("X-Chan-Lan-Token", "")
-        if not hmac.compare_digest(provided, expected):
+        # 按 bytes 比较：str 比较在任一方含非 ASCII 字符时抛 TypeError，
+        # 会让未授权请求变成 500 而不是 401。
+        if not hmac.compare_digest(
+            provided.encode("utf-8"), expected.encode("utf-8")
+        ):
             return JSONResponse(status_code=401, content={"detail": "invalid token"})
 
     body = await request.body()
@@ -211,7 +270,9 @@ async def rpc(request: Request):
             status_code=400, content={"detail": "payload must be a dict"}
         )
 
-    outcome = _execute_rpc(_db_path(), payload)
+    # DuckDB 执行是阻塞调用：必须放线程池，否则会独占 uvicorn 事件循环，
+    # 让 /health 与并发读请求在整段 RPC 期间全部挂起。
+    outcome = await run_in_threadpool(_execute_rpc, _db_path(), payload)
     return Response(
         content=pickle.dumps(outcome, protocol=4),
         media_type="application/octet-stream",

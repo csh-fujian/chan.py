@@ -40,6 +40,18 @@ def target_db_path() -> str:
     return os.path.join(_repo_root(), "Data", "kl_store.duckdb")
 
 
+def _canonical(path: str) -> str:
+    """把库路径规范化为可比较的绝对路径。
+
+    相对路径按**仓库根**解析而不是按当前工作目录：``DEFAULT_DB_PATH`` 是
+    相对串（``Data/kl_store.duckdb``），若按 CWD 解析，从子目录运行脚本时
+    会匹配不上目标库而静默落回本地库——这正是设计要避免的「假装远程」。
+    """
+    if not os.path.isabs(path):
+        path = os.path.join(_repo_root(), path)
+    return os.path.normcase(os.path.abspath(path))
+
+
 def is_remote_for(db_path: str) -> bool:
     """该连接路径是否应走远程网关。
 
@@ -47,9 +59,7 @@ def is_remote_for(db_path: str) -> bool:
     """
     if not remote_url() or not db_path or db_path == ":memory:":
         return False
-    return os.path.normcase(os.path.abspath(db_path)) == os.path.normcase(
-        os.path.abspath(target_db_path())
-    )
+    return _canonical(db_path) == _canonical(target_db_path())
 
 
 def _timeout(read_only: bool) -> float:
@@ -118,6 +128,9 @@ class RemoteDuckDBConnection:
         self._registered.pop(name, None)
 
     def execute(self, sql: str, params=None) -> RemoteDuckDBResult:
+        if self._closed:
+            # 与本地 duckdb 连接一致：关闭后再用要报错，而不是静默发 RPC。
+            raise RemoteDuckDBError("DuckDB 远程连接已关闭")
         payload = {
             "sql": sql,
             "params": [] if params is None else params,

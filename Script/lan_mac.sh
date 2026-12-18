@@ -124,18 +124,25 @@ DISC_PORT="${CHAN_LAN_DISCOVERY_PORT:-8013}"
 case "$LAN_PORT" in ''|*[!0-9]*) die "--port 必须是正整数（收到：$LAN_PORT）" ;; esac
 case "$DISC_PORT" in ''|*[!0-9]*) die "--discovery-port 必须是正整数（收到：$DISC_PORT）" ;; esac
 
+sq() {
+    # 单引号安全转义：值里含 ' 时不会破坏生成的 env 文件
+    printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
+
 write_mac_env() {
     local tmp="${ENV_LAN_MAC}.tmp.$$"
     {
         printf '# 由 Script/lan_mac.sh 生成（%s）。本机私有配置，勿提交。\n' "$(date '+%Y-%m-%d %H:%M:%S')"
-        printf "export CHAN_LAN_TOKEN='%s'\n" "$TOKEN"
-        printf "export CHAN_LAN_DUCKDB_PORT='%s'\n" "$LAN_PORT"
+        printf "export CHAN_LAN_TOKEN='%s'\n" "$(sq "$TOKEN")"
+        printf "export CHAN_LAN_DUCKDB_PORT='%s'\n" "$(sq "$LAN_PORT")"
+        printf "export CHAN_LAN_PG_LISTEN_CHANGED='%s'\n" "$(sq "${LISTEN_CHANGED:-0}")"
     } > "$tmp"
     chmod 600 "$tmp" 2>/dev/null || true
     mv "$tmp" "$ENV_LAN_MAC"
     say "已写入本机 LAN 配置：Script/env.lan.mac.sh（权限 600）"
 }
-write_mac_env
+# 注意：write_mac_env 的调用放在 PG 配置之后（要记录是否改过 listen_addresses），
+# 且 --revert-pg 分支不写配置，避免回滚时顺手换掉 token。
 
 # ---- 定位局域网 IP ----
 detect_lan_ip() {
@@ -229,8 +236,24 @@ case "$PG_DB" in ''|*[!A-Za-z0-9_]*) die "PG 数据库名不合法：$PG_DB" ;; 
 case "$PG_PORT" in ''|*[!0-9]*) die "PG 端口不合法：$PG_PORT" ;; esac
 MAC_PG_DSN="$(build_lan_dsn "$LOCAL_PG_DSN" "$LAN_IP" "$PG_PASS")"
 
+# 连接串里的口令不进进程命令行（ps 可见）：口令走 PGPASSWORD，DSN 去掉 password 字段。
+strip_dsn_password() {
+    "$PY" - "$1" <<'PY'
+import sys
+from psycopg2.extensions import make_dsn, parse_dsn
+parts = parse_dsn(sys.argv[1] or "")
+parts.pop("password", None)
+print(make_dsn(**parts))
+PY
+}
+LOCAL_PG_DSN_NOPASS="$(strip_dsn_password "$LOCAL_PG_DSN")"
+
 psql_local() {
-    psql -w -d "$LOCAL_PG_DSN" -tAc "$1"
+    PGPASSWORD="$PG_PASS" psql -w -d "$LOCAL_PG_DSN_NOPASS" -tAc "$1"
+}
+
+psql_admin() {
+    PGPASSWORD="$PG_PASS" psql -w -d "$LOCAL_PG_DSN_NOPASS" "$@"
 }
 
 derive_cidr() {
@@ -323,14 +346,18 @@ wait_pg_local() {
 
 if [ "$REVERT_PG" = 1 ]; then
     command -v psql >/dev/null 2>&1 || die "未找到 psql"
-    psql_local "SELECT 1" >/dev/null 2>&1 || die "无法连接本地 PostgreSQL（DSN：$LOCAL_PG_DSN）"
+    psql_local "SELECT 1" >/dev/null 2>&1 || die "无法连接本地 PostgreSQL（DSN：$LOCAL_PG_DSN_NOPASS）"
     DATA_DIR="$(psql_local "SHOW data_directory" | tr -d '\r' | sed 's/^ *//;s/ *$//')"
     HBA_FILE="$(psql_local "SHOW hba_file" | tr -d '\r' | sed 's/^ *//;s/ *$//')"
     [ -n "$HBA_FILE" ] || HBA_FILE="$DATA_DIR/pg_hba.conf"
     update_hba "$HBA_FILE" "" remove >/dev/null
-    psql -w -d "$LOCAL_PG_DSN" -q -c "ALTER SYSTEM RESET listen_addresses" >/dev/null 2>&1 || warn "重置 listen_addresses 失败（可手动 ALTER SYSTEM RESET listen_addresses）"
-    psql -w -d "$LOCAL_PG_DSN" -q -c "SELECT pg_reload_conf()" >/dev/null 2>&1 || true
-    if restart_pg "$DATA_DIR" && wait_pg_local; then
+    psql_admin -q -c "ALTER SYSTEM RESET listen_addresses" >/dev/null 2>&1 || warn "重置 listen_addresses 失败（可手动 ALTER SYSTEM RESET listen_addresses）"
+    psql_admin -q -c "SELECT pg_reload_conf()" >/dev/null 2>&1 || true
+    # listen_addresses 需要重启才生效；本脚本没改过它（记录为 0）时不必重启，
+    # 避免回滚动作无谓地打断 Mac 上的其他连接。缺记录（旧配置文件）时仍重启。
+    if [ "${CHAN_LAN_PG_LISTEN_CHANGED:-}" = "0" ]; then
+        say "已移除 pg_hba 标记规则并重置 listen_addresses（本脚本未改过监听地址，无需重启）"
+    elif restart_pg "$DATA_DIR" && wait_pg_local; then
         say "已恢复 PostgreSQL 本地监听配置（备份：$HBA_FILE.chan-lan.bak）"
     else
         warn "pg_hba 已移除标记规则，但重启 PostgreSQL 失败；请手动执行："
@@ -345,11 +372,11 @@ if [ "$SKIP_PG" = 1 ]; then
 else
     command -v psql >/dev/null 2>&1 || die "未找到 psql；请安装 PostgreSQL（brew install postgresql@16）"
     if ! psql_local "SELECT 1" >/dev/null 2>&1; then
-        die "无法连接本地 PostgreSQL（DSN：$LOCAL_PG_DSN）；请先启动 PG 服务"
+        die "无法连接本地 PostgreSQL（DSN：$LOCAL_PG_DSN_NOPASS）；请先启动 PG 服务"
     fi
 
     PG_PASS_SQL="$(printf '%s' "$PG_PASS" | sed "s/'/''/g")"
-    if ! psql -w -d "$LOCAL_PG_DSN" -v ON_ERROR_STOP=1 -q \
+    if ! psql_admin -v ON_ERROR_STOP=1 -q \
         -c "SET password_encryption = 'scram-sha-256'" \
         -c "ALTER ROLE $PG_USER WITH PASSWORD '$PG_PASS_SQL'" >/dev/null 2>&1; then
         warn "无法设置角色 $PG_USER 的口令（可能需要超级用户）；若远程认证失败请手动 ALTER ROLE"
@@ -363,7 +390,7 @@ else
     LISTEN_ADDR="$(psql_local "SHOW listen_addresses" | tr -d '\r' | sed 's/^ *//;s/ *$//')"
     LISTEN_CHANGED=0
     if [ "$LISTEN_ADDR" != "*" ] && [ "$LISTEN_ADDR" != "0.0.0.0" ]; then
-        psql -w -d "$LOCAL_PG_DSN" -v ON_ERROR_STOP=1 -q \
+        psql_admin -v ON_ERROR_STOP=1 -q \
             -c "ALTER SYSTEM SET listen_addresses = '*'" \
             || die "设置 listen_addresses='*' 失败（需要超级用户权限）；可手动修改 postgresql.conf"
         LISTEN_CHANGED=1
@@ -373,7 +400,7 @@ else
     CIDR="$(derive_cidr "$LAN_IP")"
     if [ "$(update_hba "$HBA_FILE" "$CIDR" add)" = "changed" ]; then
         say "已向 pg_hba.conf 追加局域网规则：$CIDR → scram-sha-256（已备份 .chan-lan.bak）"
-        psql -w -d "$LOCAL_PG_DSN" -q -c "SELECT pg_reload_conf()" >/dev/null 2>&1 || true
+        psql_admin -q -c "SELECT pg_reload_conf()" >/dev/null 2>&1 || true
     else
         say "pg_hba.conf 已包含相同的局域网规则（$CIDR）"
     fi
@@ -397,6 +424,9 @@ else
     say "PostgreSQL 局域网接入就绪：$PG_USER@$LAN_IP:$PG_PORT/$PG_DB"
 fi
 
+# PG 配置完成后再落盘（要记录是否改过 listen_addresses，供 --revert-pg 判断是否需要重启）
+write_mac_env
+
 # ---- DuckDB 网关 ----
 HEALTH_URL="http://127.0.0.1:${LAN_PORT}/health"
 GATEWAY_ALREADY=0
@@ -405,7 +435,7 @@ if "$PY" -c "import requests,sys; r=requests.get(sys.argv[1], timeout=1); sys.ex
     say "DuckDB 网关已在端口 $LAN_PORT 运行（沿用现有进程）"
 else
     if "$PY" -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)" "$LAN_PORT" >/dev/null 2>&1; then
-        die "端口 $LAN_PORT 已被其他进程占用；请换端口：bash Script/lan_mac.sh --port 8013"
+        die "端口 $LAN_PORT 已被其他进程占用；请换一个未被占用的端口：bash Script/lan_mac.sh --port 8022"
     fi
 fi
 
@@ -473,7 +503,9 @@ fi
 
 say "启动 Mac 本地后端..."
 set +e
-bash "$ROOT_DIR/Script/start_backend.sh" "${BACKEND_ARGS[@]}"
+# bash 3.2（macOS 自带）在 set -u 下展开空数组会报 unbound variable，
+# 用 ${arr[@]+"${arr[@]}"} 兼容旧版 bash。
+bash "$ROOT_DIR/Script/start_backend.sh" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"}
 BACKEND_RC=$?
 set -e
 exit "$BACKEND_RC"

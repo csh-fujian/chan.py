@@ -176,3 +176,47 @@ def test_local_mode_unchanged(tmp_db_path):
         df = store.query("sz.000001", "K_DAY", "QFQ")
         assert len(df) == 1 and float(df.iloc[0]["close"]) == 8.0
     assert os.path.exists(tmp_db_path)
+
+
+def test_relative_default_path_matches_target_from_any_cwd(monkeypatch, tmp_path):
+    """相对 DEFAULT_DB_PATH 按仓库根解析：从子目录运行也必须走远程。
+
+    否则从 Script/ 等子目录跑脚本时会匹配不上目标库，静默落回本地库
+    （正是设计要避免的「假装远程」）。
+    """
+    from ChanAnalyse.DataAPI import RemoteDuckDB
+    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH
+
+    monkeypatch.delenv("DUCKDB_PATH", raising=False)
+    monkeypatch.setenv("CHAN_DUCKDB_REMOTE_URL", "http://192.168.1.50:8012")
+    monkeypatch.chdir(tmp_path)
+
+    assert RemoteDuckDB.is_remote_for(DEFAULT_DB_PATH) is True
+    assert RemoteDuckDB.is_remote_for(os.path.join("Data", "kl_store.duckdb")) is True
+    # 非目标路径仍然留在本地（测试临时库 / 自定义 --db-path 不受影响）
+    assert RemoteDuckDB.is_remote_for("other.duckdb") is False
+    assert RemoteDuckDB.is_remote_for(str(tmp_path / "t.duckdb")) is False
+
+
+def test_execute_after_close_raises():
+    """关闭后再执行要报错（与本地 duckdb 一致），而不是静默再发一次 RPC。"""
+    from ChanAnalyse.DataAPI.RemoteDuckDB import (
+        RemoteDuckDBConnection,
+        RemoteDuckDBError,
+    )
+
+    conn = RemoteDuckDBConnection("http://127.0.0.1:1", read_only=True, token="x")
+    conn.close()
+    with pytest.raises(RemoteDuckDBError):
+        conn.execute("SELECT 1")
+
+
+def test_probe_duckdb_succeeds_on_gateway_without_db_file(gateway_server):
+    """Mac 尚未灌数（DuckDB 文件还不存在）时探测也要通过：只读失败后转写连接建库。"""
+    import os
+
+    from WebAPI.lan_client import probe_duckdb
+
+    assert not os.path.exists(gateway_server["db_path"])
+    probe_duckdb(gateway_server["url"], token=gateway_server["token"], timeout=5.0)
+    assert os.path.exists(gateway_server["db_path"])

@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 
+import hashlib
 import pickle
+import threading
+import time
 
 import pandas as pd
 import requests
@@ -98,3 +101,81 @@ def test_rpc_sql_error_returns_error_envelope(gateway_server):
     assert out["ok"] is False
     assert out["error_type"]
     assert "missing_table_xyz" in out["error"]
+
+
+def test_health_exposes_token_fingerprint_but_not_token(gateway_server):
+    """客户端靠指纹确认对方持有同一 token；指纹不可逆，且不能等于 token 本身。"""
+    body = requests.get(f"{gateway_server['url']}/health", timeout=3).json()
+    expected = hashlib.sha256(gateway_server["token"].encode("utf-8")).hexdigest()[:12]
+    assert body["token_fingerprint"] == expected
+    assert body["rpc_enabled"] is True
+    assert gateway_server["token"] not in str(body)
+
+
+def test_rpc_rejects_non_ascii_token_with_401(gateway_server):
+    """非 ASCII token 必须 401（str 版 hmac.compare_digest 会抛 TypeError → 500）。"""
+    resp = _rpc(gateway_server, _payload("SELECT 1"), token="tök")
+    assert resp.status_code == 401
+
+
+def test_rpc_refused_when_no_token_configured(gateway_server, monkeypatch):
+    """无 token 的 /rpc 等于把 pickle 反序列化暴露给整个局域网 → 默认必须 403。"""
+    monkeypatch.delenv("CHAN_LAN_TOKEN", raising=False)
+    body = requests.get(f"{gateway_server['url']}/health", timeout=3).json()
+    assert body["token_required"] is False
+    assert body["rpc_enabled"] is False
+
+    refused = _rpc(gateway_server, _payload("SELECT 1"), token="")
+    assert refused.status_code == 403
+
+    # 显式放行（仅本机冒烟）后才恢复可用
+    monkeypatch.setenv("CHAN_LAN_ALLOW_NO_TOKEN", "1")
+    created = _rpc(
+        gateway_server,
+        _payload(
+            "CREATE TABLE IF NOT EXISTS t_notoken (id INTEGER)", read_only=False
+        ),
+        token="",
+    )
+    assert created.status_code == 200
+    assert pickle.loads(created.content)["ok"] is True
+
+    allowed = _rpc(gateway_server, _payload("SELECT 1"), token="")
+    assert allowed.status_code == 200
+    assert pickle.loads(allowed.content)["ok"] is True
+
+
+def test_slow_rpc_does_not_block_health(gateway_server):
+    """长 RPC 期间 /health 与并发请求必须仍能被服务（不能独占事件循环）。"""
+    created = _rpc(
+        gateway_server,
+        _payload("CREATE TABLE IF NOT EXISTS t_slow (id INTEGER)", read_only=False),
+    )
+    assert pickle.loads(created.content)["ok"] is True
+
+    result: dict = {}
+
+    def slow():
+        started = time.monotonic()
+        resp = requests.post(
+            f"{gateway_server['url']}/rpc",
+            data=pickle.dumps(_payload("SELECT sum(i*i) FROM range(600000000) t(i)")),
+            headers={"X-Chan-Lan-Token": gateway_server["token"]},
+            timeout=120,
+        )
+        result["ok"] = pickle.loads(resp.content).get("ok")
+        result["secs"] = time.monotonic() - started
+
+    thread = threading.Thread(target=slow, daemon=True)
+    thread.start()
+    time.sleep(0.5)
+
+    t0 = time.monotonic()
+    resp = requests.get(f"{gateway_server['url']}/health", timeout=5)
+    elapsed = time.monotonic() - t0
+
+    assert resp.status_code == 200
+    assert elapsed < 2.5, f"/health 被长 RPC 阻塞了 {elapsed:.2f}s"
+    assert thread.is_alive(), "长 RPC 已提前结束，测不出并发；请加大 range()"
+    thread.join(timeout=180)
+    assert result.get("ok") is True

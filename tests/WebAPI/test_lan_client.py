@@ -73,3 +73,25 @@ def test_discover_hosts_reads_gateway_udp_response():
 def test_probe_duckdb_raises_on_unreachable_gateway():
     with pytest.raises(RuntimeError):
         probe_duckdb("http://127.0.0.1:1", token="x", timeout=0.5)
+
+
+def test_verify_token_fingerprint_blocks_rogue_gateway():
+    """发现应答可伪造：指纹不符时必须拒绝把 token 发出去。"""
+    import hashlib
+
+    from WebAPI.lan_client import verify_token_fingerprint
+
+    token = "good-token"
+    fp = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+    # 指纹匹配 → 放行
+    verify_token_fingerprint({"token_required": True, "token_fingerprint": fp}, token)
+    # 指纹不符（冒充者）→ 拒绝
+    with pytest.raises(RuntimeError):
+        verify_token_fingerprint(
+            {"token_required": True, "token_fingerprint": "deadbeef1234"}, token
+        )
+    # 旧网关没有指纹字段 → 兼容放行
+    verify_token_fingerprint({"token_required": True}, token)
+    # 网关未要求 token → 无需校验
+    verify_token_fingerprint({"token_required": False, "token_fingerprint": fp}, "")

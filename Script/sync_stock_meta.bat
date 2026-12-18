@@ -40,6 +40,21 @@ if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 if "%DRYRUN%"=="" set "DRYRUN=0"
 
 REM PostgreSQL connection (same default as start_backend.bat, override with PG_DSN)
+REM ---------------------------------------------------------------------------
+REM LAN mode (Mac data host): CHAN_LAN_MODE=1 -> call Script\env.lan.bat so that
+REM PG_DSN / CHAN_DUCKDB_REMOTE_URL / CHAN_LAN_TOKEN point at the Mac.
+REM Without it this launcher silently writes the LOCAL DuckDB / PostgreSQL.
+REM ---------------------------------------------------------------------------
+if "%CHAN_LAN_MODE%"=="1" (
+    if exist "%~dp0env.lan.bat" (
+        call "%~dp0env.lan.bat"
+    ) else (
+        echo [lan] CHAN_LAN_MODE=1 but Script\env.lan.bat is missing.
+        echo [lan] Run Script\lan_win.sh first, or clear CHAN_LAN_MODE.
+        exit /b 1
+    )
+)
+
 if "%PG_DSN%"=="" set "PG_DSN=host=127.0.0.1 port=5432 dbname=chan user=postgres password=postgres"
 
 set "ALL_DOMAINS= identity profile industry snapshot financial holders "
