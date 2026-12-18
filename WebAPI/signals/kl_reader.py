@@ -16,7 +16,6 @@ DuckDB 文件缺失、被独占或表结构异常时统一返回空（``[]`` / `
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, datetime
 
 log = logging.getLogger("signals.kl_reader")
@@ -34,10 +33,10 @@ def _connect():
     """
     from ..config import DUCKDB_PATH
 
-    if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
-        raise FileNotFoundError(DUCKDB_PATH)
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available
 
-    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+    if not DUCKDB_PATH or not path_available(DUCKDB_PATH):
+        raise FileNotFoundError(DUCKDB_PATH)
 
     return KLineStore._connect(DUCKDB_PATH, read_only=True)
 
@@ -50,10 +49,10 @@ def _store():
     """
     from ..config import DUCKDB_PATH
 
-    if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
-        return None
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available
 
-    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+    if not DUCKDB_PATH or not path_available(DUCKDB_PATH):
+        return None
 
     return KLineStore(DUCKDB_PATH, read_only=True)
 
@@ -62,7 +61,9 @@ def _duck_store():
     """只读 ``DuckStore``（Phase 2 的日频表）；路径缺失时返回 None。"""
     from ..config import DUCKDB_PATH
 
-    if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
+    from ChanAnalyse.DataAPI.KLineStore import path_available
+
+    if not DUCKDB_PATH or not path_available(DUCKDB_PATH):
         return None
 
     from ChanAnalyse.DataAPI.DuckStore import DuckStore

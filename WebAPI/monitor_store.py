@@ -401,11 +401,10 @@ def end_monitor(monitor_id: int) -> Optional[dict]:
 
 def _latest_daily_close(code: str) -> Optional[float]:
     """取某 code 日线（QFQ）最新收盘价；DuckDB 不可用/无数据返回 None。"""
-    import os
-
     from .config import DUCKDB_PATH
+    from ChanAnalyse.DataAPI.KLineStore import path_available
 
-    if not code or not os.path.exists(DUCKDB_PATH):
+    if not code or not path_available(DUCKDB_PATH):
         return None
     try:
         from ChanAnalyse.DataAPI.KLineStore import KLineStore
@@ -784,9 +783,9 @@ def get_aggregate_profit_series() -> list[dict]:
         return []
 
     from .config import DUCKDB_PATH
-    import os
+    from ChanAnalyse.DataAPI.KLineStore import path_available
 
-    if not os.path.exists(DUCKDB_PATH):
+    if not path_available(DUCKDB_PATH):
         return []
 
     try:
@@ -902,9 +901,9 @@ def get_profit_series(monitor_id: int) -> list[dict]:
     entry_price = monitor["entry_price"]
 
     from .config import DUCKDB_PATH
-    import os
+    from ChanAnalyse.DataAPI.KLineStore import path_available
 
-    if not os.path.exists(DUCKDB_PATH):
+    if not path_available(DUCKDB_PATH):
         return []
 
     try:
@@ -1119,9 +1118,9 @@ def _enrich_with_real_time_pnl(items: list[dict]) -> None:
     DuckDB 不可用时降级 current_price=None、change_pct=0、极值 0，不阻塞列表。
     """
     from .config import DUCKDB_PATH
-    import os
+    from ChanAnalyse.DataAPI.KLineStore import path_available
 
-    if not items or not os.path.exists(DUCKDB_PATH):
+    if not items or not path_available(DUCKDB_PATH):
         for it in items:
             it.setdefault("current_price", None)
             it.setdefault("current_pnl_pct", None)

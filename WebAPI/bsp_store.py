@@ -5,7 +5,6 @@ BSP DAO — chan_structure / bsp_index / chan_snapshot 表的 PG 持久化。
 
 import json
 import logging
-import os
 from datetime import date as _date
 from datetime import timedelta
 from typing import Any, Optional
@@ -741,7 +740,7 @@ def fetch_current_prices(keys: list[tuple[str, str]]) -> dict[tuple[str, str], t
 
         from .config import DUCKDB_PATH
 
-        db_path = DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
+        db_path = DUCKDB_PATH if KLineStore.path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
         with KLineStore(db_path, read_only=True) as store:
             for autype_db in sorted({a for _, _, _, a in pairs}):
                 group = [(c, k) for c, _, k, a in pairs if a == autype_db]
@@ -794,7 +793,7 @@ def get_price_at(code: str, kl_type: str, time_key: str) -> Optional[dict]:
     kl_name = PERIOD_MAP.get(kl_type)
     if kl_name is None:
         return None
-    db_path = DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
+    db_path = DUCKDB_PATH if KLineStore.path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
     try:
         with KLineStore(db_path, read_only=True) as store:
             rows = store.execute(

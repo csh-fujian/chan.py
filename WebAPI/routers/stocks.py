@@ -42,13 +42,12 @@ async def stock_industries():
 def _stocks_status_sync() -> dict:
     """同步体：DuckDB 只读统计（KLineStore 撞锁时自旋 30×0.2s，不能跑在事件循环里）。"""
     from ..config import DUCKDB_PATH
-    import os
-
-    if not os.path.exists(DUCKDB_PATH):
-        return {"total_stocks": 0, "total_bars": 0, "last_update": None}
 
     try:
-        from ChanAnalyse.DataAPI.KLineStore import KLineStore
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available
+
+        if not path_available(DUCKDB_PATH):
+            return {"total_stocks": 0, "total_bars": 0, "last_update": None}
         from ChanAnalyse.DataAPI.sector_code import exclude_sectors_sql
 
         with KLineStore(DUCKDB_PATH, read_only=True) as store:

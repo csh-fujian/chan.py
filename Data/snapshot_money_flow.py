@@ -642,7 +642,7 @@ def _kline_codes(db_path: str, limit: int) -> list[str]:
     与 ``Data/snapshot_factor.py`` 的同名回退一致：日终链路不传股池时用库内
     代码表，避免 ``money_flow_snapshot`` 步骤每天 exit 2。
     """
-    if not os.path.exists(db_path):
+    if not KLineStore.path_available(db_path):
         return []
     store = KLineStore(db_path, read_only=True)
     try:

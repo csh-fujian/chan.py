@@ -67,7 +67,7 @@ def _resolve_kl_type(name: str) -> KL_TYPE:
 
 def discover_sector_codes(db_path: str, kl_type: str) -> list[str]:
     """从 DuckDB 发现已落库的板块码（裸码，按 code 升序）。"""
-    if not os.path.exists(db_path):
+    if not KLineStore.path_available(db_path):
         log.warning("DuckDB 文件不存在: %s", db_path)
         return []
     with KLineStore(db_path, read_only=True) as store:

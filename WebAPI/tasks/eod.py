@@ -159,8 +159,10 @@ def _list_daily_codes() -> list[str] | dict:
     """
     from ..signals import kl_reader
 
+    from ChanAnalyse.DataAPI.KLineStore import path_available
+
     db_path = _db_path()
-    if not db_path or not os.path.exists(db_path):
+    if not db_path or not path_available(db_path):
         log.warning("kl_ingest skipped: DuckDB 无 K_DAY/QFQ 股票（%s）", db_path)
         return {"skipped": "DuckDB 无 K_DAY/QFQ 股票"}
 

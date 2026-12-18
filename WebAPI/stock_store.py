@@ -15,7 +15,6 @@ Stock DAO — stock / stock_industry / stock_financial_report / stock_holder_num
 
 import json
 import logging
-import os
 import re
 
 from datetime import datetime, timezone
@@ -1914,12 +1913,15 @@ def _get_latest_close_from_duckdb(codes: list[str]) -> dict[str, dict]:
     单次窗口查询取每只股票最近两根日线（见 ``KLineStore.latest_bars``），
     不再搬运全部历史行、也不再逐 code 开连接。
     """
-    if not codes or not os.path.exists(DUCKDB_PATH):
+    if not codes:
         return {}
 
     try:
         # 延迟导入：duckdb 为可选依赖，仅需本函数时才要求可用。
-        from ChanAnalyse.DataAPI.KLineStore import KLineStore
+        from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available
+
+        if not path_available(DUCKDB_PATH):
+            return {}
 
         with KLineStore(DUCKDB_PATH, read_only=True) as store:
             bars_by_code = store.latest_bars(codes, "K_DAY", "QFQ", 2)

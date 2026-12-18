@@ -43,11 +43,10 @@ _ST_PREFIXES = ("ST", "*ST")
 
 def _duckdb_path() -> str:
     """DuckDB 路径（与 incremental_engine._duckdb_path 同口径）。"""
-    import os
+    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, path_available
 
-    if os.path.exists(DUCKDB_PATH):
+    if path_available(DUCKDB_PATH):
         return DUCKDB_PATH
-    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH
 
     return DEFAULT_DB_PATH
 

@@ -37,7 +37,7 @@ import logging
 from typing import Optional
 
 from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
-from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore, path_available
 
 from ..config import DUCKDB_PATH
 from . import compute_outcome
@@ -57,9 +57,7 @@ _B2_REBOUND_BARS = 4
 
 def _duckdb_path() -> str:
     """DuckDB 路径（与 incremental_engine._duckdb_path 同口径）。"""
-    import os
-
-    return DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
+    return DUCKDB_PATH if path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
 
 
 def _load_30m_kl(code: str) -> list[tuple]:

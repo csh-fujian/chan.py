@@ -62,6 +62,13 @@ def pg_conn():
             admin.close()
 
 
+@pytest.fixture(autouse=True)
+def _disable_lan_remote_env(monkeypatch):
+    """测试默认不继承终端里的 LAN 远程配置，避免误写远端 Mac 库。"""
+    for name in ("CHAN_DUCKDB_REMOTE_URL", "CHAN_LAN_TOKEN", "CHAN_LAN_MODE"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def use_pg(monkeypatch, module, conn):
     """把 ``module._get_pg_conn`` 替换为返回测试 schema 连接的工厂。
 

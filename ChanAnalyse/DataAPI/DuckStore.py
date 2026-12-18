@@ -23,13 +23,12 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from contextlib import contextmanager
 
 import pandas as pd
 
-from .KLineStore import KLineStore
+from .KLineStore import KLineStore, path_available
 
 log = logging.getLogger("DuckStore")
 
@@ -271,7 +270,7 @@ class DuckStore:
         self._unavailable = (
             self._read_only
             and db_path != ":memory:"
-            and not os.path.exists(db_path)
+            and not path_available(db_path)
         )
         if self._unavailable:
             log.debug("read_only: %s 不存在，读写入口返回空（不建库）", db_path)

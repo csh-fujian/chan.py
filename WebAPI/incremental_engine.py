@@ -111,7 +111,9 @@ def _period_vocab(period: str) -> tuple[str, Any, str]:
 # ----------------------------------------------------------------------
 
 def _duckdb_path() -> str:
-    return DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else "Data/kl_store.duckdb"
+    from ChanAnalyse.DataAPI.KLineStore import path_available
+
+    return DUCKDB_PATH if path_available(DUCKDB_PATH) else "Data/kl_store.duckdb"
 
 
 def _load_klus(code: str, kl_type, autype: str, begin: str | None = None):

@@ -36,7 +36,7 @@ from typing import Optional
 
 import pandas as pd
 
-from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore, path_available
 
 from ...config import DUCKDB_PATH
 from .. import compute_outcome
@@ -52,9 +52,7 @@ _MINUTE_KL_TYPE = "K_5M"
 
 def _duckdb_path() -> str:
     """DuckDB 路径（与 vol_breakout._duckdb_path 同口径）。"""
-    import os
-
-    return DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
+    return DUCKDB_PATH if path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
 
 
 class VpEntryEngine:

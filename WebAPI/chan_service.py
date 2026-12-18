@@ -95,9 +95,9 @@ def _resolve_data_src(period: str) -> str:
     优先使用 DuckDB 离线源；如果 DuckDB 文件不存在，对日线使用 BaoStock 兜底。
     其他周期在 DuckDB 缺失时报错。
     """
-    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH
+    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, path_available
 
-    if os.path.exists(DEFAULT_DB_PATH):
+    if path_available(DEFAULT_DB_PATH):
         return "custom:DuckDBAPI.CDuckDB"
 
     if period == "1d":
@@ -179,10 +179,10 @@ def _query_kline_meta(symbol: str, kl_type: KL_TYPE) -> tuple[int, Optional[str]
     是 /api/klines 的缓存失效键，读失败会让接口返回旧数据。
     """
     db = _duckdb_path()
-    if not os.path.exists(db):
-        return 0, None
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available
 
-    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+    if not path_available(db):
+        return 0, None
 
     with KLineStore(db, read_only=True) as store:
         rows = store.execute(
@@ -214,7 +214,9 @@ def kline_available(symbol: str, kl_type: KL_TYPE,
         return True, 0
     # DuckDB 文件不存在时 _query_kline_meta 返回 (0, None)，此时也应失败开放
     # （可能是配置了别的数据源），只有「文件在、表在、但该股该周期确实没行」才判无数据。
-    if not os.path.exists(_duckdb_path()):
+    from ChanAnalyse.DataAPI.KLineStore import path_available
+
+    if not path_available(_duckdb_path()):
         return True, 0
     return n >= min_bars, n
 

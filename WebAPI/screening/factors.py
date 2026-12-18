@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 from typing import Any
 
 log = logging.getLogger("screening.factors")
@@ -30,10 +29,10 @@ def _connect():
     """
     from ..config import DUCKDB_PATH
 
-    if not DUCKDB_PATH or not os.path.exists(DUCKDB_PATH):
-        raise FileNotFoundError(DUCKDB_PATH)
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available
 
-    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+    if not DUCKDB_PATH or not path_available(DUCKDB_PATH):
+        raise FileNotFoundError(DUCKDB_PATH)
 
     return KLineStore._connect(DUCKDB_PATH, read_only=True)
 

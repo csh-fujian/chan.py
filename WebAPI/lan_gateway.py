@@ -163,7 +163,7 @@ def _execute_rpc(db_path: str, payload: dict) -> dict:
         }
 
     def _run() -> dict:
-        conn = KLineStore._connect(db_path, read_only=read_only)
+        conn = KLineStore._connect_local(db_path, read_only=read_only)
         try:
             for name, df in registers.items():
                 conn.register(name, df)

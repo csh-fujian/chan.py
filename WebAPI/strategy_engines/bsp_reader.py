@@ -109,10 +109,9 @@ def _ensure_kl_data(code: str, period: str) -> bool:
     """
     kl_type_db = _PERIOD_KLTYPE_DB[period]
     from ..config import DUCKDB_PATH
-    import os
-    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore, path_available
 
-    db = DUCKDB_PATH if os.path.exists(DUCKDB_PATH) else DEFAULT_DB_PATH
+    db = DUCKDB_PATH if path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
     from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
 
     kl_type = KL_TYPE[kl_type_db]

@@ -381,7 +381,7 @@ def save_factor_rows(db_path: str, rows: list[dict]) -> int:
 # ---------------------------------------------------------------------------
 def _kline_dates(db_path: str, limit: int, end: str | None = None) -> list[str]:
     """从 ``kline`` 取最近 ``limit`` 个 K_DAY 交易日（升序）；库缺失返回空。"""
-    if not os.path.exists(db_path):
+    if not KLineStore.path_available(db_path):
         return []
     store = KLineStore(db_path, read_only=True)
     try:
@@ -406,7 +406,7 @@ def _kline_dates(db_path: str, limit: int, end: str | None = None) -> list[str]:
 
 def _kline_codes(db_path: str, limit: int) -> list[str]:
     """从 ``kline`` 取最近活跃的 K_DAY 代码（按最新 K 线时间倒序，最多 limit）。"""
-    if not os.path.exists(db_path):
+    if not KLineStore.path_available(db_path):
         return []
     store = KLineStore(db_path, read_only=True)
     try:

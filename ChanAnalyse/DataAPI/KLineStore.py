@@ -38,6 +38,15 @@ log = logging.getLogger("KLineStore")
 # 相对路径基于项目根目录（CLAUDE.md 约定所有脚本从根目录运行）。
 DEFAULT_DB_PATH = "Data/kl_store.duckdb"
 
+
+def path_available(db_path: str) -> bool:
+    """DuckDB 是否可用：远程模式匹配目标库时恒真，否则看本地文件是否存在。"""
+    from . import RemoteDuckDB
+
+    if RemoteDuckDB.is_remote_for(db_path):
+        return True
+    return bool(db_path) and os.path.exists(db_path)
+
 _TIME_KEY = "time_key"
 _COLUMNS = [
     "code",
@@ -251,7 +260,7 @@ class KLineStore:
     def __init__(self, db_path: str, read_only: bool = False):
         # 只读连接既不能对不存在的文件建库，也不能执行建表 DDL，
         # 故文件不存在时回退为读写连接（与旧行为一致：自动创建空库）。
-        if read_only and db_path != ":memory:" and not os.path.exists(db_path):
+        if read_only and db_path != ":memory:" and not path_available(db_path):
             log.debug("read_only: %s 不存在，回退为读写连接以建库", db_path)
             read_only = False
         self._db_path = db_path
@@ -286,8 +295,23 @@ class KLineStore:
     # 连接管理：短连接 + 锁冲突自旋
     # ------------------------------------------------------------------
     @staticmethod
+    def path_available(db_path: str) -> bool:
+        return path_available(db_path)
+
+    @staticmethod
     def _connect(db_path: str, read_only: bool):
-        """打开连接；遇到锁冲突自旋重试（随机抖动防两端同步碰撞），其它异常立即抛出。"""
+        """远程模式匹配目标库时返回 HTTP 代理，否则打开本地连接。"""
+        from . import RemoteDuckDB
+
+        if RemoteDuckDB.is_remote_for(db_path):
+            return RemoteDuckDB.RemoteDuckDBConnection(
+                RemoteDuckDB.remote_url(), read_only=read_only
+            )
+        return KLineStore._connect_local(db_path, read_only)
+
+    @staticmethod
+    def _connect_local(db_path: str, read_only: bool):
+        """打开本地连接；遇到锁冲突自旋重试（随机抖动防两端同步碰撞），其它异常立即抛出。"""
         last_err = None
         for attempt in range(LOCK_RETRY_ATTEMPTS):
             try:
