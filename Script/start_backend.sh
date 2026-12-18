@@ -34,6 +34,16 @@ if [ -f "$SCRIPT_DIR/Script/env.local.sh" ]; then
     . "$SCRIPT_DIR/Script/env.local.sh"
 fi
 
+# LAN 局域网模式：CHAN_LAN_MODE=1 时加载 Script/env.lan.sh 覆盖 PG_DSN 与远程 DuckDB 地址
+if [ "${CHAN_LAN_MODE:-0}" = "1" ]; then
+    if [ -f "$SCRIPT_DIR/Script/env.lan.sh" ]; then
+        # shellcheck disable=SC1091
+        . "$SCRIPT_DIR/Script/env.lan.sh"
+    else
+        echo "[start_backend] ⚠ CHAN_LAN_MODE=1 但缺少 Script/env.lan.sh；请先运行 Script/lan_win.sh" >&2
+    fi
+fi
+
 # 虚拟环境自动适配：macOS/Linux 为 .venv/bin，Windows(Git Bash) 为 .venv/Scripts
 if [ -x ".venv/bin/python" ]; then
     PY=".venv/bin/python"

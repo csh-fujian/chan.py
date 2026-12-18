@@ -28,6 +28,12 @@ if [ -f "Script/env.local.sh" ]; then
     . "Script/env.local.sh"
 fi
 
+# LAN 局域网模式：CHAN_LAN_MODE=1 时加载 Script/env.lan.sh 覆盖 PG_DSN 与远程 DuckDB 地址
+if [ "${CHAN_LAN_MODE:-0}" = "1" ] && [ -f "Script/env.lan.sh" ]; then
+    # shellcheck disable=SC1091
+    . "Script/env.lan.sh"
+fi
+
 export PYTHONPATH=.
 PY=".venv/bin/python"
 LOG_DIR="Log"
