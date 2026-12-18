@@ -53,6 +53,10 @@ Script/wecom_env.local.bat
 Script/wecom_env.local.sh
 Script/env.local.sh
 
+# 局域网双机开发态的私有配置（token / 远端地址，勿提交）
+Script/env.lan*.sh
+Script/env.lan*.bat
+
 # 接口证书（含 mairui / biyingapi licence，勿提交）
 文件夹记录/lisence.md
 
