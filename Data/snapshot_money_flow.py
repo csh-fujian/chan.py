@@ -102,7 +102,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from ChanAnalyse.DataAPI.DuckStore import DuckStore  # noqa: E402
-from ChanAnalyse.DataAPI.KLineStore import KLineStore  # noqa: E402
+from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available  # noqa: E402
 from ChanAnalyse.DataAPI.mairui_client import MairuiClient, MairuiError  # noqa: E402
 from ChanAnalyse.DataAPI.mairui_fields import (  # noqa: E402
     int_or_none,
@@ -642,7 +642,7 @@ def _kline_codes(db_path: str, limit: int) -> list[str]:
     与 ``Data/snapshot_factor.py`` 的同名回退一致：日终链路不传股池时用库内
     代码表，避免 ``money_flow_snapshot`` 步骤每天 exit 2。
     """
-    if not KLineStore.path_available(db_path):
+    if not path_available(db_path):
         return []
     store = KLineStore(db_path, read_only=True)
     try:

@@ -736,11 +736,11 @@ def fetch_current_prices(keys: list[tuple[str, str]]) -> dict[tuple[str, str], t
 
     closes: dict[tuple[str, str], dict[int, float]] = {}
     try:
-        from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+        from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore, path_available
 
         from .config import DUCKDB_PATH
 
-        db_path = DUCKDB_PATH if KLineStore.path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
+        db_path = DUCKDB_PATH if path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
         with KLineStore(db_path, read_only=True) as store:
             for autype_db in sorted({a for _, _, _, a in pairs}):
                 group = [(c, k) for c, _, k, a in pairs if a == autype_db]
@@ -786,14 +786,14 @@ def get_price_at(code: str, kl_type: str, time_key: str) -> Optional[dict]:
     监控弹窗价格联动用：加入监控即加入「所选时间点的价格」。kl_type 为 bsp 词表值
     （D/W/M/30m/60m），经 PERIOD_MAP 桥接为 DuckDB 枚举名。无数据返回 None（调用方 404）。
     """
-    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore
+    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore, path_available
 
     from .config import DUCKDB_PATH
 
     kl_name = PERIOD_MAP.get(kl_type)
     if kl_name is None:
         return None
-    db_path = DUCKDB_PATH if KLineStore.path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
+    db_path = DUCKDB_PATH if path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
     try:
         with KLineStore(db_path, read_only=True) as store:
             rows = store.execute(

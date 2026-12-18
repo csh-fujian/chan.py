@@ -42,7 +42,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from ChanAnalyse.Common.CEnum import KL_TYPE  # noqa: E402
-from ChanAnalyse.DataAPI.KLineStore import KLineStore  # noqa: E402
+from ChanAnalyse.DataAPI.KLineStore import KLineStore, path_available  # noqa: E402
 from WebAPI.config import PG_DSN  # noqa: E402
 from WebAPI.sector_chan_service import (  # noqa: E402
     compute_and_persist_sector_structure,
@@ -67,7 +67,7 @@ def _resolve_kl_type(name: str) -> KL_TYPE:
 
 def discover_sector_codes(db_path: str, kl_type: str) -> list[str]:
     """从 DuckDB 发现已落库的板块码（裸码，按 code 升序）。"""
-    if not KLineStore.path_available(db_path):
+    if not path_available(db_path):
         log.warning("DuckDB 文件不存在: %s", db_path)
         return []
     with KLineStore(db_path, read_only=True) as store:
