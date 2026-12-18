@@ -97,10 +97,17 @@ class RemoteDuckDBResult:
 class RemoteDuckDBConnection:
     """把 DuckDB 连接操作转发到 Mac 端 LAN 网关的薄代理。"""
 
-    def __init__(self, url: str, read_only: bool = False, token: str | None = None):
+    def __init__(
+        self,
+        url: str,
+        read_only: bool = False,
+        token: str | None = None,
+        timeout: float | None = None,
+    ):
         self._url = url.rstrip("/")
         self._read_only = bool(read_only)
         self._token = os.environ.get("CHAN_LAN_TOKEN", "") if token is None else token
+        self._timeout = timeout
         self._registered: dict[str, pd.DataFrame] = {}
         self._closed = False
 
@@ -125,7 +132,11 @@ class RemoteDuckDBConnection:
                 f"{self._url}/rpc",
                 data=pickle.dumps(payload, protocol=4),
                 headers=headers,
-                timeout=_timeout(self._read_only),
+                timeout=(
+                    self._timeout
+                    if self._timeout is not None
+                    else _timeout(self._read_only)
+                ),
             )
         except requests.RequestException as exc:
             raise RemoteDuckDBError(
