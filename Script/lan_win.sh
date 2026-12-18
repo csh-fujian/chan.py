@@ -114,6 +114,7 @@ if [ -n "$SAVED_URL" ]; then
 fi
 
 HOST=""
+HOST_TRUST="explicit"
 [ -n "$CLI_HOST" ] && HOST="$CLI_HOST"
 [ -n "$HOST" ] || HOST="$MAC_HOST"
 
@@ -141,6 +142,7 @@ else
         CAND_URL="http://${SAVED_HOST}:${CAND_PORT}"
         if probe_url "$CAND_URL"; then
             HOST="$SAVED_HOST"
+            HOST_TRUST="saved"
             [ -n "$PORT" ] || PORT="$CAND_PORT"
             [ -n "$TOKEN" ] || TOKEN="$SAVED_TOKEN"
             HEALTH_URL="$CAND_URL"
@@ -160,6 +162,7 @@ else
             die "未发现 Mac 网关：请确认两台机器在同一局域网、Mac 已运行 bash Script/lan_mac.sh，且 Mac 防火墙放行 UDP $DISC_PORT；也可手动指定 --host <mac-ip>"
         fi
         read -r HOST DISC_PORT_2 <<< "$DISCOVERED"
+        HOST_TRUST="discovered"
         PORT="${PORT:-${DISC_PORT_2:-8012}}"
         # UDP 发现无鉴权：只有发现到的 host 与上次保存的一致才沿用保存的 token，
         # 否则宁可提示输入（探测前还会比对 /health 的 token 指纹，见 lan_client）。
@@ -186,8 +189,8 @@ if [ "$HEALTH_RC" != 0 ]; then
 fi
 
 TOKEN_REQUIRED="$("$PY" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("token_required") else "0")' "$HEALTH_JSON")"
-if [ -n "$TOKEN" ] && [ "$TOKEN_REQUIRED" = "0" ]; then
-    : # 网关未启用鉴权时忽略多余 token
+if [ "$HOST_TRUST" = "discovered" ] && [ "$TOKEN_REQUIRED" != "1" ]; then
+    die "发现到的网关未启用 token 鉴权，拒绝使用自动发现地址（可能是伪造应答）；请用 --host <mac-ip> 明确指定 Mac 地址"
 fi
 if [ "$TOKEN_REQUIRED" = "1" ] && [ -z "$TOKEN" ]; then
     if [ -t 0 ]; then

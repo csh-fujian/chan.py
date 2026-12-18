@@ -90,13 +90,20 @@ def verify_token_fingerprint(health: dict, token: str) -> None:
 
     UDP 发现无鉴权，任何局域网设备都能伪造 ``service=chan-lan`` 应答；先比对
     ``/health`` 里的 token 指纹（sha256 前 12 位），指纹不符就拒绝发送 token 与
-    PG_DSN，避免把凭据交给冒充者。旧网关没有该字段时跳过（保持兼容）。
+    PG_DSN，避免把凭据交给冒充者。冒充者声称「无需 token」或省略指纹字段都拒绝。
     """
-    if not token or not health.get("token_required"):
+    if not token:
         return
+    if not health.get("token_required"):
+        raise RuntimeError(
+            "网关声称无需 token，拒绝向其发送 token（可能是伪造的发现应答；"
+            "请用 --host 明确指定 Mac 的地址）"
+        )
     expected = health.get("token_fingerprint")
     if not expected:
-        return
+        raise RuntimeError(
+            "网关 /health 缺少 token 指纹，无法验证其身份（请确认 Mac 端已运行最新网关）"
+        )
     actual = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
     if actual != expected:
         raise RuntimeError(

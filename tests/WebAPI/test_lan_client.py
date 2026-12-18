@@ -91,7 +91,11 @@ def test_verify_token_fingerprint_blocks_rogue_gateway():
         verify_token_fingerprint(
             {"token_required": True, "token_fingerprint": "deadbeef1234"}, token
         )
-    # 旧网关没有指纹字段 → 兼容放行
-    verify_token_fingerprint({"token_required": True}, token)
-    # 网关未要求 token → 无需校验
+    # 冒充者声称「无需 token」以绕过校验 → 带 token 时必须拒绝发送
+    with pytest.raises(RuntimeError):
+        verify_token_fingerprint({"token_required": False, "token_fingerprint": fp}, token)
+    # 冒充者省略指纹字段 → 不能当作旧网关放行
+    with pytest.raises(RuntimeError):
+        verify_token_fingerprint({"token_required": True}, token)
+    # 未提供 token 时无需校验（是否接受该 host 由调用方决定）
     verify_token_fingerprint({"token_required": False, "token_fingerprint": fp}, "")
