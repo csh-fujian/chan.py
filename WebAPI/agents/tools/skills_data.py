@@ -297,7 +297,7 @@ def _summarize_index_chan(code: str, name: str, periods: tuple[str, ...] = ("1d"
             last_bi_dir = None
             if bi_list:
                 last_bi_dir = "DOWN" if bi_list[-1].is_down() else "UP"
-            div = watch_analyzer._bi_divergence_flag(bi_list, chan) if len(bi_list) >= 3 else None
+            div = watch_analyzer._bi_divergence_flag(bi_list, chan, zs_list=zs_list, klus=klus) if len(bi_list) >= 3 else None
             out["levels"][period] = {
                 "last_time": last_time,
                 "last_close": round(last_close, 2),

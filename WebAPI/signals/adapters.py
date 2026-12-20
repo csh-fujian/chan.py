@@ -366,7 +366,12 @@ def _monitor_rows(rows: list[dict]) -> list[SignalRow]:
         kl_type = str(row.get("kl_type") or "")
         # 缺 monitor_start_time 的监控没有有效入场时点：跳过，避免生成一条
         # time_key 为空、永远 active 的垃圾信号（也会破坏日期过滤）。
-        start_time = str(row.get("monitor_start_time") or "").strip()
+        raw_start = row.get("monitor_start_time")
+        if isinstance(raw_start, datetime):
+            dt = raw_start.astimezone() if raw_start.tzinfo is not None else raw_start
+            start_time = dt.strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            start_time = str(raw_start or "").strip()
         if not start_time:
             continue
         out.append(

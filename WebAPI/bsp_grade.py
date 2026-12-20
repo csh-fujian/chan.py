@@ -43,10 +43,17 @@ T2/T3 家族轴更多（五轴 / 四轴），按「进度 + 佐证 + 确认 + �
 不构成投资建议。
 """
 
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from ChanAnalyse.Common.CEnum import KL_TYPE
+from ChanAnalyse.Common.func_util import is_index_code
 
 # 免责声明统一由 `WebAPI.disclaimer` 提供（值逐字不变），此处重新导出。
 from .disclaimer import DISCLAIMER
+
+# 涨跌停封板否决时的证据强度封顶分（压入「偏弱」档）
+LIMIT_VETO_SCORE_CAP = 25
 
 # ----------------------------------------------------------------------
 # 定性档位
@@ -390,3 +397,127 @@ def grade_from_feature(feature: Optional[Mapping[str, Any]],
             if ladder else "数据不足，无法判断卡在哪一步"
         )
     return out
+
+
+# ----------------------------------------------------------------------
+# 涨跌停封板否决（防跌停截断假背驰 / 涨停封死假卖点）
+# ----------------------------------------------------------------------
+
+def _limit_ratio(code: str, name: str = "") -> Decimal:
+    """按 A 股板块与 ST 前缀返回涨跌幅限制比例。"""
+    clean_name = (name or "").strip().upper()
+    if clean_name.startswith(("ST", "*ST")):
+        return Decimal("0.05")
+    low_code = (code or "").strip().lower()
+    if low_code.startswith("bj."):
+        return Decimal("0.30")
+    digits = low_code.split(".", 1)[-1] if "." in low_code else low_code
+    if digits.startswith(("300", "301", "688", "689")):
+        return Decimal("0.20")
+    return Decimal("0.10")
+
+
+def build_prev_close_map(kl_list: Any, kl_type: Any) -> Dict[int, float]:
+    """为指定级别的 ``CKLine_List`` 构建 ``{klu.idx: 昨收价}`` 映射。
+
+    - 日线（``K_DAY``）：取上一根日线收盘价；
+    - 分钟线（``5m/15m/30m/60m``）：取前一交易日最后一根 K 线收盘价；
+    - 周/月线：返回空映射（不适用单日涨跌停封板判定）。
+    """
+    if kl_list is None or kl_type is None:
+        return {}
+    if not hasattr(kl_type, "value") or kl_type.value > KL_TYPE.K_DAY.value:
+        return {}
+    if not hasattr(kl_list, "klu_iter"):
+        return {}
+
+    prev_close_map: Dict[int, float] = {}
+    if kl_type == KL_TYPE.K_DAY:
+        prev_close: Optional[float] = None
+        for klu in kl_list.klu_iter():
+            idx = getattr(klu, "idx", None)
+            if idx is not None and prev_close is not None and prev_close > 0:
+                prev_close_map[idx] = prev_close
+            try:
+                prev_close = float(klu.close)
+            except (TypeError, ValueError, AttributeError):
+                pass
+        return prev_close_map
+
+    # 分钟级：跨自然日时将上一交易日末根收盘价提升为 prev_day_close
+    cur_date: Optional[str] = None
+    last_close_of_cur_date: Optional[float] = None
+    prev_day_close: Optional[float] = None
+    for klu in kl_list.klu_iter():
+        t_obj = getattr(klu, "time", None)
+        d_str = t_obj.toDateStr("-") if hasattr(t_obj, "toDateStr") else str(t_obj or "")[:10]
+        if cur_date is None:
+            cur_date = d_str
+        elif d_str != cur_date:
+            prev_day_close = last_close_of_cur_date
+            cur_date = d_str
+        idx = getattr(klu, "idx", None)
+        if idx is not None and prev_day_close is not None and prev_day_close > 0:
+            prev_close_map[idx] = prev_day_close
+        try:
+            last_close_of_cur_date = float(klu.close)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return prev_close_map
+
+
+def is_bsp_at_limit(
+    code: str,
+    klu: Any,
+    prev_close: Optional[float],
+    *,
+    is_buy: bool,
+    name: str = "",
+) -> bool:
+    """判断买卖点信号 K 线收盘时是否封板（买点查跌停，卖点查涨停）。"""
+    if not code or klu is None or prev_close is None or prev_close <= 0:
+        return False
+    if is_index_code(code):
+        return False
+    try:
+        close_val = float(klu.close)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    ratio = _limit_ratio(code, name)
+    pc = Decimal(str(prev_close))
+    if is_buy:
+        down_limit = (pc * (Decimal("1") - ratio)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return close_val <= float(down_limit) + 1e-4
+    up_limit = (pc * (Decimal("1") + ratio)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return close_val >= float(up_limit) - 1e-4
+
+
+def apply_limit_veto(
+    grade: Optional[Dict[str, Any]],
+    entry_hit: bool,
+    entry_method: Optional[str],
+    entry_level: Optional[int],
+    *,
+    is_buy: bool,
+    is_sure: bool,
+    at_limit: bool,
+) -> Tuple[Optional[Dict[str, Any]], bool, Optional[str], Optional[int]]:
+    """对未确认且处于涨跌停封板状态的买卖点执行否决：撤销 ·介 并压低强度分。"""
+    if not at_limit or is_sure:
+        return grade, entry_hit, entry_method, entry_level
+    reason = (
+        "信号K线处于跌停封板状态，卖压未出清且次级别指标存在截断失真，禁止作为介入点"
+        if is_buy
+        else "信号K线处于涨停封板状态，买盘未充分博弈且次级别指标存在截断失真，暂不作为卖点介入"
+    )
+    if isinstance(grade, dict):
+        new_grade = dict(grade)
+        new_score = min(int(new_grade.get("score", 0)), LIMIT_VETO_SCORE_CAP)
+        qual, advice = grade_for_score(new_score, is_buy)
+        new_grade["score"] = new_score
+        new_grade["grade"] = qual
+        new_grade["advice"] = advice
+        new_grade["blocked_by"] = reason
+    else:
+        new_grade = grade
+    return new_grade, False, None, 0

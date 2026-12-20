@@ -241,7 +241,7 @@ import {
   registerAllChanOverlays,
   chanBspLabel,
   bspBoxSize,
-  vBspRadius,
+  vBspBoxSize,
   BADGE_LANES,
   setChanBspHoverHooks,
   resetChanBspHitRects,
@@ -274,6 +274,7 @@ import {
   findAnchorBarTimestamp,
 } from '@/composables/useVirtualBsp'
 import { registerVolIndicator } from '@/components/charts/volIndicator'
+import { formatHandsAxis } from '@/utils/formatVolume'
 import { createBollIndicator } from '@/components/charts/bollIndicator'
 import {
   registerSubCandleOverlay,
@@ -990,6 +991,7 @@ function rebuildBspOverlays(): void {
   // —— 虚拟买卖点：仅当 monitor 数据的 code 与当前图表一致（异步数据防串号）——
   interface VBspMark {
     isBuy: boolean
+    klType?: string
     v: number
     barTs: number
     high: number
@@ -1006,7 +1008,7 @@ function rebuildBspOverlays(): void {
         vDropped++
         continue
       }
-      vMarks.push({ isBuy: p.isBuy, v: p.v, barTs, high: bar.high, low: bar.low })
+      vMarks.push({ isBuy: p.isBuy, klType: p.klType, v: p.v, barTs, high: bar.high, low: bar.low })
     }
   }
   if (chanDropped > 0 || vDropped > 0) {
@@ -1077,11 +1079,14 @@ function rebuildBspOverlays(): void {
       const key = `${m.barTs}_${m.isBuy ? 'b' : 's'}`
       const stackIndex = stackCnt.get(key) ?? 0
       stackCnt.set(key, stackIndex + 1)
-      // 共存时左移半个圆框宽 + 2px（圆宽 = 2r），与缠论标记并排（任务 4.3）
-      const xOffset = coexistBars.has(m.barTs) ? -(vBspRadius(m.isBuy) + 2) : 0
+      // 共存时左移半个胶囊宽 + 2px，与缠论标记并排（任务 4.3）
+      const xOffset = coexistBars.has(m.barTs)
+        ? -(vBspBoxSize(m.isBuy, m.klType).width / 2 + 2)
+        : 0
       vPoints.push({ timestamp: m.barTs, value: m.v })
       vMeta.push({
         isBuy: m.isBuy,
+        klType: m.klType,
         pointIndex: vPoints.length - 1,
         high: m.high,
         low: m.low,
@@ -1589,7 +1594,11 @@ function initChart(): void {
   // 须在 init 之前（kline-chart-change D4 / 任务 2.2、2.3）
   registerVolIndicator()
   registerSubCandleOverlay()
-  chart = init(chartRef.value)
+  chart = init(chartRef.value, {
+    customApi: {
+      formatBigNumber: formatHandsAxis,
+    },
+  })
   if (!chart) return
 
   // 主题样式工厂（kline-chart-change 6.3）：暗色 = 原硬编码 setStyles 逐字段迁移，

@@ -139,13 +139,15 @@ def main():
           f"ungrouped completed={len(comp_ung)} 条")
     check("completed 缺省含 m1", m1["id"] in {it["id"] for it in comp_all}, f"all completed={len(comp_all)} 条")
 
-    print("== 7. delete_group：组内记录 group_id 置 NULL ==")
+    print("== 7. delete_group：级联删除组内记录，不影响未分组记录 ==")
     ok = ms.delete_group(g1["id"])
     check("delete_group 成功", ok is True)
     conn = psycopg2.connect("host=127.0.0.1 port=5432 dbname=chan user=postgres password=postgres")
     cur = conn.cursor()
-    cur.execute("SELECT group_id FROM monitor WHERE id=%s", (m1["id"],))
-    check("删除后 m1.group_id 为 NULL", cur.fetchone()[0] is None)
+    cur.execute("SELECT COUNT(*) FROM monitor WHERE id=%s", (m1["id"],))
+    check("删除后 m1 已被级联删除", cur.fetchone()[0] == 0)
+    cur.execute("SELECT COUNT(*) FROM monitor WHERE id=%s", (m2["id"],))
+    check("删除后未分组 m2 仍保留", cur.fetchone()[0] == 1)
     conn.close()
     check("删除不存在分组返回 False", ms.delete_group(99999) is False)
 

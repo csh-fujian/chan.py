@@ -175,19 +175,19 @@
               label="总体盈利（%）"
               :value="totalProfitStr"
               :foot="`${monitorList.length} 只监控中 · 收益率求和`"
-              :trend="totalProfit >= 0 ? 'up' : 'down'"
+              :trend="totalProfit > 0 ? 'up' : totalProfit < 0 ? 'down' : 'flat'"
               accent
             />
             <StatCard
               label="当前胜率"
               :value="winRateStr"
-              :trend="winRate >= 50 ? 'up' : 'down'"
+              :trend="winTotal === 0 ? 'flat' : winRate >= 50 ? 'up' : 'down'"
               :foot="`${winCount} 胜 / ${winTotal} 只参与统计`"
             />
             <StatCard
               label="涨幅最大"
               :value="maxChangeStr"
-              :trend="(maxChange?.change_pct ?? 0) >= 0 ? 'up' : 'down'"
+              :trend="!maxChange ? 'flat' : maxChange.change_pct > 0 ? 'up' : maxChange.change_pct < 0 ? 'down' : 'flat'"
               :foot="maxChange ? `${maxChange.name} (${maxChange.code}) · ${klLabel(maxChange.kl_type)}` : '暂无数据'"
             />
             <StatCard
@@ -300,10 +300,10 @@
                   <span class="num">{{ fmtPrice(row.bsp_price) }}</span>
                 </template>
               </el-table-column>
-              <!-- 买卖点时间（design D8）：收益计算起点，ms → YYYY-MM-DD HH:mm -->
+              <!-- 买卖点时间（design D8）：收益计算起点；日/周/月线仅显日期，分钟线显 YYYY-MM-DD HH:mm -->
               <el-table-column label="买卖点时间" width="140" align="center">
                 <template #default="{ row }">
-                  <span class="num">{{ fmtDateTime(row.bsp_date) }}</span>
+                  <span class="num">{{ fmtBspTime(row) }}</span>
                 </template>
               </el-table-column>
               <el-table-column label="当前价" width="110" align="right" class-name="col-num">
@@ -366,7 +366,8 @@
             </template>
             <div class="chart chart--grid" style="height:280px">
               <template v-if="profitSeg === 'summary'">
-                <ProfitChart :series="summarySeries" split-color />
+                <ProfitChart v-if="summarySeries.length > 0" :series="summarySeries" split-color />
+                <EmptyState v-else description="暂无盈利走势数据" />
               </template>
               <template v-else>
                 <div class="single-stock-toolbar">
@@ -400,13 +401,13 @@
             <StatCard
               label="胜率"
               :value="cWinRateStr"
-              :trend="cWinRate >= 50 ? 'up' : 'down'"
+              :trend="filteredCompletedList.length === 0 ? 'flat' : cWinRate >= 50 ? 'up' : 'down'"
               foot="盈利占比"
             />
             <StatCard
               label="平均盈利"
               :value="avgProfitStr"
-              :trend="avgProfit >= 0 ? 'up' : 'down'"
+              :trend="avgProfit > 0 ? 'up' : avgProfit < 0 ? 'down' : 'flat'"
               foot="所有完成标的"
             />
             <StatCard
@@ -532,14 +533,12 @@
               </el-table-column>
               <el-table-column label="收益率" width="100" align="right" class-name="col-num">
                 <template #default="{ row }">
-                  <span class="num" :class="(row.profit ?? 0) >= 0 ? 'text-rise' : 'text-fall'">
-                    {{ fmtPct(row.profit, true) }}
-                  </span>
+                  <ChangeBadge :value="row.profit ?? 0" />
                 </template>
               </el-table-column>
-              <el-table-column label="买卖点日期" width="120" align="center">
+              <el-table-column label="买卖点日期" width="140" align="center">
                 <template #default="{ row }">
-                  <span class="num">{{ fmtDate(row.bsp_date) }}</span>
+                  <span class="num">{{ fmtBspTime(row) }}</span>
                 </template>
               </el-table-column>
               <el-table-column label="结束日期" width="120" align="center">
@@ -604,7 +603,7 @@
                   <span class="s">证据：{{ reasonCategory(item) }} · {{ fmtDate(item.end_date) }}</span>
                 </div>
                 <span class="spacer"></span>
-                <span class="num text-fall">{{ fmtPct(item.profit, true) }}</span>
+                <ChangeBadge :value="item.profit ?? 0" />
                 <el-button link type="primary" size="small" @click="onViewAttrDetail(item)">
                   查看详情
                 </el-button>
@@ -861,9 +860,9 @@ async function onDeleteGroup(g: MonitorGroup) {
   try {
     await ElMessageBox.confirm(
       `确定删除分组「${g.name}」吗？` +
-        (total > 0 ? `组内 ${g.monitoring_count} 条监控中、${g.completed_count} 条已完成记录将归入「未分组」，不会被删除。` : ''),
+        (total > 0 ? `组内 ${g.monitoring_count} 条监控中、${g.completed_count} 条已完成记录将被一并删除，且不可恢复。` : ''),
       '删除分组',
-      { type: 'warning' },
+      { type: 'warning', confirmButtonText: '确认删除' },
     )
   } catch {
     return // 用户取消
@@ -1194,7 +1193,7 @@ const totalProfit = computed(() => {
   const sum = filteredList.value.reduce((acc, r) => acc + (r.current_pnl_pct ?? 0), 0)
   return +sum.toFixed(2)
 })
-const totalProfitStr = computed(() => `${totalProfit.value >= 0 ? '+' : ''}${totalProfit.value.toFixed(2)}%`)
+const totalProfitStr = computed(() => `${totalProfit.value > 0 ? '+' : ''}${totalProfit.value.toFixed(2)}%`)
 
 /** 当前胜率（D11）：current_price > bsp_price 计胜；两者任一缺失的行不计入分母 */
 const winCount = computed(() =>
@@ -1216,7 +1215,7 @@ const maxChange = computed<MonitorItem | null>(() => {
   return rows.reduce((best, r) => (r.change_pct > best.change_pct ? r : best))
 })
 const maxChangeStr = computed(() =>
-  maxChange.value ? `${maxChange.value.change_pct >= 0 ? '+' : ''}${maxChange.value.change_pct.toFixed(2)}%` : '--',
+  maxChange.value ? `${maxChange.value.change_pct > 0 ? '+' : ''}${maxChange.value.change_pct.toFixed(2)}%` : '--',
 )
 
 // ---- 已完成统计（改名 c 前缀，与监控中 D11 统计区分；D14：消费来源过滤后列表） ----
@@ -1234,7 +1233,7 @@ const avgProfit = computed(() => {
   const sum = list.reduce((acc, r) => acc + r.profit, 0)
   return +(sum / list.length).toFixed(2)
 })
-const avgProfitStr = computed(() => `${avgProfit.value >= 0 ? '+' : ''}${avgProfit.value.toFixed(2)}%`)
+const avgProfitStr = computed(() => `${avgProfit.value > 0 ? '+' : ''}${avgProfit.value.toFixed(2)}%`)
 
 const profitRatio = computed(() => {
   const list = filteredCompletedList.value
@@ -1263,21 +1262,39 @@ const pendingItems = computed(() => {
 /** 汇总模式：按买卖点时间（收益计算起点）逐标的聚合的累计均值曲线；
  *  null 收益率行跳过不计入（backend 确认口径） */
 const summarySeries = computed<{ date: string; value: number }[]>(() => {
-  const rows = monitorList.value
-    .filter((r) => r.current_pnl_pct != null && Number.isFinite(r.bsp_date))
-    .slice()
-    .sort((a, b) => a.bsp_date - b.bsp_date)
+  const rows = filteredList.value
+    .filter((r) => r.current_pnl_pct != null && Number.isFinite(r.bsp_date) && r.bsp_date > 0)
   if (rows.length === 0) return []
-  const series: { date: string; value: number }[] = []
-  let sum = 0
-  rows.forEach((r, i) => {
-    sum += r.current_pnl_pct as number
+  const byDay = new Map<string, { label: string; sum: number; count: number }>()
+  for (const r of rows) {
     const d = new Date(r.bsp_date)
+    const p = (n: number) => String(n).padStart(2, '0')
+    const key = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+    const bucket = byDay.get(key)
+    const pnl = r.current_pnl_pct as number
+    if (bucket) {
+      bucket.sum += pnl
+      bucket.count += 1
+    } else {
+      byDay.set(key, {
+        label: `${d.getMonth() + 1}/${d.getDate()}`,
+        sum: pnl,
+        count: 1,
+      })
+    }
+  }
+  const series: { date: string; value: number }[] = []
+  let runningSum = 0
+  let runningCount = 0
+  for (const key of Array.from(byDay.keys()).sort()) {
+    const bucket = byDay.get(key)!
+    runningSum += bucket.sum
+    runningCount += bucket.count
     series.push({
-      date: `${d.getMonth() + 1}/${d.getDate()}`,
-      value: +(sum / (i + 1)).toFixed(2),
+      date: bucket.label,
+      value: +(runningSum / runningCount).toFixed(2),
     })
-  })
+  }
   return series
 })
 
@@ -1323,15 +1340,29 @@ function fmtPct(v: number | null | undefined, signed = false) {
   const s = v.toFixed(2)
   return signed ? `${v >= 0 ? '+' : ''}${s}%` : `${s}%`
 }
+const MINUTE_KL_TYPES = new Set(['1m', '5m', '15m', '30m', '60m'])
+/** 买卖点时间（ms）→ 对齐买卖点页口径：分钟线显示 YYYY-MM-DD HH:mm；日/周/月线为 00:00 或存量 23:59 时仅显示 YYYY-MM-DD */
+function fmtBspTime(row: { bsp_date?: number | null; kl_type?: string }) {
+  const ts = row.bsp_date
+  if (!ts || ts <= 0) return '--'
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  const hh = p(d.getHours())
+  const mm = p(d.getMinutes())
+  if (MINUTE_KL_TYPES.has(row.kl_type || '')) return `${date} ${hh}:${mm}`
+  if ((hh === '00' && mm === '00') || (hh === '23' && mm === '59')) return date
+  return `${date} ${hh}:${mm}`
+}
 /** 买卖点时间（ms）→ YYYY-MM-DD HH:mm（design D8：收益计算起点） */
 function fmtDateTime(ts: number | null | undefined) {
-  if (ts == null) return '--'
+  if (!ts || ts <= 0) return '--'
   const d = new Date(ts)
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 function fmtDate(ts: number | null | undefined) {
-  if (ts == null) return '--'
+  if (!ts || ts <= 0) return '--'
   const d = new Date(ts)
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')

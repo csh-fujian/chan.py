@@ -567,7 +567,7 @@ SKILL_TOOL_SPECS: dict[str, dict] = {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "SKILL 名称：theme-ebb-strategy / chan-theory-analysis / mainline-and-leaders / market-regime-judge",
+                        "description": "SKILL 名称：theme-ebb-strategy / chan-theory-analysis / mainline-and-leaders / market-regime-judge / intraday-trade-screener",
                     }
                 },
                 "required": ["name"],

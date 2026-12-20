@@ -222,7 +222,7 @@ async def monitor_rename_group(group_id: int, body: dict):
 
 @router.delete("/groups/{group_id}")
 async def monitor_delete_group(group_id: int):
-    """删除分组（组内监控记录归「未分组」，不删除记录）。"""
+    """删除分组（级联删除该分组下关联的全部监控记录）。"""
     ok = delete_group(group_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"分组 {group_id} 不存在")

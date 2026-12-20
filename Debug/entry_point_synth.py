@@ -173,18 +173,18 @@ def case_t1_method1_sure_hit():
 
 
 def case_t1_method1_candidate_fractal():
-    print("\n[1买·方法1] 次级仅候选一买，但末端底分型已形成 → 命中（D4 最低层放宽）")
+    print("\n[1买·方法1] 次级已登记 T1/T1P（不在 sure_list）且末端底分型已形成 → 命中（D4 最低层放宽）")
     lst, point, seg = make_parent([(100, 101), (102, 103), (104, 105)],
                                   {"bsp1_entry": True, "bsp1_entry_qjt": True})
     cand_bi = StubBi(50, 102)
     cand = StubPoint(cand_bi, True, [BSP_TYPE.T1], fx=FX_TYPE.BOTTOM, fx_next=True)
-    sub = make_sub(candidates=[cand])
+    sub = make_sub(candidates=[cand], store=[(BSP_TYPE.T1, cand, True)])
     hit, method, lv = entry_point_result(point, sub, lst.config.GetBSConfig(True), parent_lst=lst)
-    check("候选+底分型 → hit=True", hit is True, f"实际 ({hit},{method},{lv})")
+    check("已登记候选+底分型 → hit=True", hit is True, f"实际 ({hit},{method},{lv})")
 
-    print("\n[1买·方法1] 候选一买但分型未形成（无 next）→ 不命中")
+    print("\n[1买·方法1] 已登记 T1 但分型未形成（无 next）→ 不命中")
     cand2 = StubPoint(StubBi(50, 102), True, [BSP_TYPE.T1], fx=FX_TYPE.BOTTOM, fx_next=False)
-    sub = make_sub(candidates=[cand2])
+    sub = make_sub(candidates=[cand2], store=[(BSP_TYPE.T1, cand2, True)])
     hit, method, lv = entry_point_result(point, sub, lst.config.GetBSConfig(True), parent_lst=lst)
     check("分型未形成 → hit=False", hit is False, f"实际 ({hit},{method},{lv})")
 
@@ -266,13 +266,13 @@ def case_t1_sell_mirror():
 # =============================================================================
 
 def case_t2_method1():
-    print("\n[2买·方法1] 次级在回落段内候选一买 + 底分型 → 命中")
+    print("\n[2买·方法1] 次级在回落段内已登记一买 + 底分型 → 命中")
     # 2买点落在 bi=10（锚），窗口 = bi 10 ~ seg.end_bi
     lst, point, seg = make_parent([(100, 101), (102, 103), (104, 105)],
                                   {"bsp2_entry": True, "bsp2_entry_qjt": True},
                                   parent_types=(BSP_TYPE.T2,))
     cand = StubPoint(StubBi(50, 103), True, [BSP_TYPE.T1], fx=FX_TYPE.BOTTOM, fx_next=True)
-    sub = make_sub(candidates=[cand])
+    sub = make_sub(candidates=[cand], store=[(BSP_TYPE.T1, cand, True)])
     hit, method, lv = entry_point_result(point, sub, lst.config.GetBSConfig(True), parent_lst=lst)
     check("2买方法1 命中", hit is True and method == 'qjt', f"实际 ({hit},{method},{lv})")
 
@@ -289,23 +289,23 @@ def case_t2_method2():
 
 
 def case_t3_method1():
-    print("\n[3买·方法1] 次级在回抽段内候选一买 + 底分型 → 命中")
+    print("\n[3买·方法1] 次级在回抽段内已登记一买 + 底分型 → 命中")
     lst, point, seg = make_parent([(100, 101), (102, 103), (104, 105)],
                                   {"bsp3_entry": True, "bsp3_entry_qjt": True},
                                   parent_types=(BSP_TYPE.T3A,))
     cand = StubPoint(StubBi(50, 102), True, [BSP_TYPE.T1], fx=FX_TYPE.BOTTOM, fx_next=True)
-    sub = make_sub(candidates=[cand])
+    sub = make_sub(candidates=[cand], store=[(BSP_TYPE.T1, cand, True)])
     hit, method, lv = entry_point_result(point, sub, lst.config.GetBSConfig(True), parent_lst=lst)
     check("3买方法1 命中", hit is True and method == 'qjt', f"实际 ({hit},{method},{lv})")
 
 
 def case_t3_sell_mirror():
-    print("\n[3卖·镜像] 次级同向候选一卖 + 顶分型 → 命中")
+    print("\n[3卖·镜像] 次级同向已登记一卖 + 顶分型 → 命中")
     lst, point, seg = make_parent([(100, 101), (102, 103), (104, 105)],
                                   {"bsp3_entry": True, "bsp3_entry_qjt": True},
                                   parent_types=(BSP_TYPE.T3B,), is_buy=False)
     cand = StubPoint(StubBi(50, 102), False, [BSP_TYPE.T1], fx=FX_TYPE.TOP, fx_next=True)
-    sub = make_sub(candidates=[cand])
+    sub = make_sub(candidates=[cand], store=[(BSP_TYPE.T1, cand, False)])
     hit, method, lv = entry_point_result(point, sub, lst.config.GetBSConfig(False), parent_lst=lst)
     check("3卖方法1 命中", hit is True and method == 'qjt', f"实际 ({hit},{method},{lv})")
 
@@ -393,6 +393,77 @@ def case_no_sub():
     check("None → hit=False", hit is False, f"实际 ({hit},{method},{lv})")
 
 
+# =============================================================================
+# 回归：防幽灵失败点与末端分型窗口收敛
+# =============================================================================
+
+def _attach_terminal_fractal(point, pre_ts, end_ts, next_ts, pre_prev_ts=None):
+    """给父级 point.klu 挂真实三合并 K 线分型链 [pre_klc, end_klc, next_klc]（单级别无 sub_kl_list）。"""
+    k_pre = StubKlu(pre_ts, idx=1)
+    if pre_prev_ts is not None:
+        k_pre.pre = StubKlu(pre_prev_ts, idx=0)
+    k_end = point.klu
+    k_end.sub_kl_list = []
+    k_end.time.ts = end_ts
+    k_end.pre = k_pre
+    k_next = StubKlu(next_ts, idx=3)
+    k_next.pre = k_end
+    pre_klc = StubKlc(k_pre)
+    next_klc = StubKlc(k_next)
+    end_klc = StubKlc(k_end, fx=FX_TYPE.BOTTOM, nxt=next_klc)
+    end_klc.pre = pre_klc
+    k_end.klc = end_klc
+    return end_klc
+
+
+def case_qjt_rejects_unstored_ghost_bsp1():
+    print("\n[回归] 仅在 bsp1_list 的幽灵失败点（未登记进 store）→ 不命中 qjt")
+    lst, point, seg = make_parent([(100, 101), (102, 103), (104, 105)],
+                                  {"bsp1_entry": True, "bsp1_entry_qjt": True})
+    ghost = StubPoint(StubBi(50, 102), True, [BSP_TYPE.T1P], fx=FX_TYPE.BOTTOM, fx_next=True)
+    sub = make_sub(candidates=[ghost])  # 不进 sure 也不进 store
+    hit, method, lv = entry_point_result(point, sub, lst.config.GetBSConfig(True), parent_lst=lst)
+    check("幽灵失败点 → hit=False", hit is False, f"实际 ({hit},{method},{lv})")
+
+
+def case_qjt_terminal_fractal_window():
+    print("\n[回归] 末端分型窗口收敛：排除早期已击穿点，保留末端分型内点")
+    lst, point, seg = make_parent([(100, 150), (160, 190), (200, 202)],
+                                  {"bsp1_entry": True, "bsp1_entry_qjt": True})
+    _attach_terminal_fractal(point, pre_ts=200, end_ts=201, next_ts=202, pre_prev_ts=199)
+
+    early_pt = StubPoint(StubBi(50, 102), True, [BSP_TYPE.T1], fx=FX_TYPE.BOTTOM, fx_next=True)
+    sub_early = make_sub(sure=[early_pt], store=[(BSP_TYPE.T1, early_pt, True)])
+    hit, method, lv = entry_point_result(point, sub_early, lst.config.GetBSConfig(True), parent_lst=lst)
+    check("早期点（c_window 内但不在末端分型）→ hit=False", hit is False, f"实际 ({hit},{method},{lv})")
+
+    term_pt = StubPoint(StubBi(60, 201), True, [BSP_TYPE.T1], fx=FX_TYPE.BOTTOM, fx_next=True)
+    sub_term = make_sub(sure=[term_pt], store=[(BSP_TYPE.T1, term_pt, True)])
+    hit2, method2, lv2 = entry_point_result(point, sub_term, lst.config.GetBSConfig(True), parent_lst=lst)
+    check("末端分型内点 → hit=True, method='qjt', level=1",
+          hit2 is True and method2 == 'qjt' and lv2 == 1,
+          f"实际 ({hit2},{method2},{lv2})")
+
+
+def case_aux_rejects_pre_terminal_sub_t2():
+    print("\n[回归] aux 方法左边界收紧：早于末端分型的次级 T2 不命中，之后的命中")
+    lst, point, seg = make_parent([(100, 150), (160, 190), (200, 202)],
+                                  {"bsp1_entry": True, "bsp1_entry_aux": True})
+    _attach_terminal_fractal(point, pre_ts=200, end_ts=201, next_ts=202, pre_prev_ts=198)
+    # t_lo = pre_prev_ts + 1 = 199
+    old_t2 = StubPoint(StubBi(55, 120), True, [BSP_TYPE.T2])
+    sub_old = make_sub(store=[(BSP_TYPE.T2, old_t2, True)])
+    hit, method, lv = entry_point_result(point, sub_old, lst.config.GetBSConfig(True), parent_lst=lst)
+    check("早于末端分型的旧 T2 → hit=False", hit is False, f"实际 ({hit},{method},{lv})")
+
+    new_t2 = StubPoint(StubBi(65, 205), True, [BSP_TYPE.T2])
+    sub_new = make_sub(store=[(BSP_TYPE.T2, new_t2, True)])
+    hit2, method2, lv2 = entry_point_result(point, sub_new, lst.config.GetBSConfig(True), parent_lst=lst)
+    check("末端分型之后的 T2 → hit=True, method='aux'",
+          hit2 is True and method2 == 'aux',
+          f"实际 ({hit2},{method2},{lv2})")
+
+
 def main():
     print("=" * 78)
     print("介入点候选判定：合成验证（tasks 2.2 / 2.3）")
@@ -414,6 +485,9 @@ def main():
     case_method_priority()
     case_legacy_all_off()
     case_no_sub()
+    case_qjt_rejects_unstored_ghost_bsp1()
+    case_qjt_terminal_fractal_window()
+    case_aux_rejects_pre_terminal_sub_t2()
     print()
     synth_ok = not FAILURES
     if not synth_ok:

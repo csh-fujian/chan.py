@@ -218,15 +218,96 @@ def _sub_latest_ts(sub_lst):
     return latest
 
 
+def _terminal_fractal_window(bsp):
+    """取父级买卖点末端分型三合并 K 线 (pre_klc, end_klc, next_klc) 的时间窗口。
+
+    用于收紧区间套/辅助确认的匹配范围，避免用数周前已击穿的旧次级点为当前
+    极值背书。无 `klc` 链（如极简合成桩件）时返回 None，由调用方回退到
+    `_entry_window(bsp)`。
+
+    - 多级别首选口径：收集三合并 K 线展开原始 `klu` 的 `sub_kl_list` 时间戳。
+    - 单级别回退口径（WebAPI 序列化与落库链路）：`t_hi` 取末根原始 `klu` 时刻，
+      `t_lo` 取首根原始 `klu` 的前一根 `pre.time.ts + 1`（历史首根无 `pre` 时
+      以周期估减）。
+    """
+    end_klu = getattr(bsp, 'klu', None)
+    end_klc = getattr(end_klu, 'klc', None) if end_klu is not None else None
+    if end_klc is None:
+        return None
+    try:
+        pre_klc = end_klc.pre
+    except (AssertionError, AttributeError):
+        pre_klc = None
+    next_klc = getattr(end_klc, 'next', None)
+    klus = [
+        klu
+        for klc in (pre_klc, end_klc, next_klc)
+        if klc is not None
+        for klu in getattr(klc, 'lst', ())
+    ]
+    if not klus:
+        return None
+    sub_ts = []
+    for klu in klus:
+        for sub_klu in getattr(klu, 'sub_kl_list', ()):
+            try:
+                sub_ts.append(sub_klu.time.ts)
+            except Exception:
+                continue
+    if sub_ts:
+        return min(sub_ts), max(sub_ts)
+    try:
+        t_hi = klus[-1].time.ts
+        pre_klu = getattr(klus[0], 'pre', None)
+        if pre_klu is not None:
+            t_lo = pre_klu.time.ts + 1
+        else:
+            pts = sorted(set(k.time.ts for k in klus))
+            period = (pts[1] - pts[0]) if len(pts) >= 2 else 0
+            t_lo = pts[0] - period
+        return t_lo, t_hi
+    except Exception:
+        return None
+
+
+def _iter_stored_bsp1(sub_lst, is_buy):
+    """产出次级 `bsp_store_dict` 中已登记的 T1/T1P 买卖点（按对象 id 去重）。
+
+    排除被判据否决、未进入 `bsp_store_dict`（图上不可见）却仍残留在
+    `bsp1_list` 的幽灵失败点；同时保留降级 T1P 与未过水位线的尾部成立点。
+    """
+    store = getattr(sub_lst, 'bsp_store_dict', None) or {}
+    seen = set()
+    for bsp_type in (BSP_TYPE.T1, BSP_TYPE.T1P):
+        pair = store.get(bsp_type)
+        if not pair:
+            continue
+        try:
+            pts = pair[is_buy]
+        except Exception:
+            continue
+        for pt in pts:
+            pid = id(pt)
+            if pid not in seen:
+                seen.add(pid)
+                yield pt
+
+
 def _find_entry_qjt(bsp, sub_lst, depth, is_buy):
     """方法1：区间套递归查找，返回 (命中笔索引, 实际层数) 或 (None, 0)。
 
+    窗口优先取父级买卖点末端分型三合并 K 线（`_terminal_fractal_window`）；
+    极简桩件无 `klc` 链时回退到 `_entry_window(bsp)`。
+
     中间层（depth > 1）：同向**已确认**一买（`bsp1_sure_list`，层层验证）。
-    最低层：同向**候选**一买（`bsp1_list` 家族）且其所在笔末端分型已形成
-    （design D4：介入是时机判定，等笔确认会晚一整笔）。
-    某层容器缺失时按已走到的层数判定（不惩罚级别不够）。
+    最低层：同向**已登记成立**的一买家族（`_iter_stored_bsp1`，不含被否决的
+    `bsp1_list` 幽灵失败点）且其所在笔末端分型已形成（design D4：介入是时机
+    判定，等笔确认会晚一整笔）。某层容器缺失时按已走到的层数判定（不惩罚级别
+    不够）。
     """
-    window = _entry_window(bsp)
+    window = _terminal_fractal_window(bsp)
+    if window is None:
+        window = _entry_window(bsp)
     if window is None:
         return None, 0
     t_lo, t_hi = window
@@ -247,8 +328,9 @@ def _find_entry_qjt(bsp, sub_lst, depth, is_buy):
         if hit_idx is not None:
             return sub_bsp.bi.idx, lv + 1
 
-    # 最低层：候选 + 分型（只在链的末端放宽——sure_list 无命中时才看候选）
-    for sub_bsp in sub_lst.bsp1_list:
+    # 最低层：已登记成立的一买家族（含降级 T1P 与尾部未过水位点）+ 分型；
+    # 不再扫含失败点的裸 bsp1_list
+    for sub_bsp in _iter_stored_bsp1(sub_lst, is_buy):
         if not _in_win(sub_bsp):
             continue
         if _fractal_formed(sub_bsp.bi, is_buy):
@@ -261,12 +343,16 @@ def _find_entry_aux(bsp, sub_lst, is_buy):
 
     「已成立」= 登记（is_target_bsp 成立）；水位确认不要求（design Open
     Question 的既定答案：成立即可，水位口径留作阈值级收紧）。窗口右端
-    至数据末端（次级已登记买卖点的最大时间戳）。
+    至数据末端（次级已登记买卖点的最大时间戳）；若存在末端分型窗口，
+    左边界收紧至不早于父级末端分型起点。
     """
     window = _entry_window(bsp)
     if window is None:
         return None
     t_lo, t_hi = window
+    term_win = _terminal_fractal_window(bsp)
+    if term_win is not None and term_win[0] > t_lo:
+        t_lo = term_win[0]
     latest = _sub_latest_ts(sub_lst)
     if latest is not None and latest > t_hi:
         t_hi = latest

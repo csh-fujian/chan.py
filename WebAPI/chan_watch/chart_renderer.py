@@ -126,6 +126,18 @@ def _format_bsp_code_label(bsp: dict[str, Any]) -> str:
     return base
 
 
+def _format_volume_hands(x: float) -> str:
+    """将「手」数量格式化为紧凑中文标签（手 / 万手 / 亿手）。"""
+    abs_x = abs(x)
+    if abs_x >= 1e8:
+        s = f"{x / 1e8:.2f}".rstrip("0").rstrip(".")
+        return f"{s}亿手"
+    if abs_x >= 1e4:
+        s = f"{x / 1e4:.1f}".rstrip("0").rstrip(".")
+        return f"{s}万手"
+    return f"{x:.0f}手"
+
+
 def _compute_macd(closes: list[float]) -> tuple[list[float], list[float], list[float]]:
     """按标准 (12, 26, 9) 口径计算 DIF / DEA / MACD 柱。"""
     if not closes:
@@ -334,7 +346,8 @@ def render_serialized_chart_png(
     highs = [float(k["high"]) for k in vis_klines]
     lows = [float(k["low"]) for k in vis_klines]
     closes = [float(k["close"]) for k in vis_klines]
-    volumes = [float(k.get("volume") or 0.0) for k in vis_klines]
+    # 库内统一存「股」，图表展示转为「手」（1 手 = 100 股）
+    volumes = [float(k.get("volume") or 0.0) / 100.0 for k in vis_klines]
 
     low_min = min(lows)
     high_max = max(highs)
@@ -384,11 +397,7 @@ def render_serialized_chart_png(
         return f"{x:.2f}"
 
     def _fmt_vol(x: float, _pos: Any = None) -> str:
-        if x >= 1e8:
-            return f"{x / 1e8:.1f}亿"
-        if x >= 1e4:
-            return f"{x / 1e4:.0f}万"
-        return f"{x:.0f}"
+        return _format_volume_hands(x)
 
     def _fmt_macd(x: float, _pos: Any = None) -> str:
         s = f"{x:.2f}" if abs(x) < 10 else f"{x:.1f}"

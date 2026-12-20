@@ -87,16 +87,19 @@
           <el-select v-model="query.kl_type" placeholder="周期" class="f-kl" @change="onQueryChange">
             <el-option v-for="kl in klOptions" :key="kl.value" :label="kl.label" :value="kl.value" />
           </el-select>
-          <!-- 日期范围条件（D7/D9）：默认最近三个交易日；双端齐备按闭区间过滤，清空后恢复全期 -->
+          <!-- 买卖点时间范围（支持精确到时分秒；默认最近两个交易日 00:00~23:59，清空后恢复全期） -->
           <el-date-picker
             v-model="dateRange"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
+            type="datetimerange"
+            format="YYYY-MM-DD HH:mm"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            :default-time="defaultBspTimeRange"
+            :shortcuts="bspTimeShortcuts"
+            start-placeholder="买卖点开始时间"
+            end-placeholder="买卖点结束时间"
             unlink-panels
             clearable
-            class="f-date"
+            class="f-datetime"
             @change="onQueryChange"
           />
           <el-select v-model="query.bsp_type" placeholder="买卖点类型" class="f-type" @change="onQueryChange">
@@ -122,9 +125,166 @@
             <el-option label="已确认" value="confirmed" />
             <el-option label="未确认" value="preview" />
           </el-select>
+          <!-- 第二行：证据强度（档位多选 + 分数区间）| 涨跌幅区间 | 操作按钮 -->
+          <el-select
+            v-model="gradeQuals"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            clearable
+            placeholder="证据强度"
+            class="f-grade"
+            @change="onQueryChange"
+          >
+            <el-option
+              v-for="g in gradeQualOptions"
+              :key="g.value"
+              :label="g.label"
+              :value="g.value"
+            />
+          </el-select>
+          <div class="range-pair" title="证据强度分数区间（0~100）">
+            <span class="range-pair__label">强度分</span>
+            <el-input-number
+              v-model="gradeScoreMin"
+              :min="0"
+              :max="100"
+              :precision="0"
+              :controls="false"
+              placeholder="最低"
+              class="range-pair__input"
+              @keyup.enter="onQuery"
+            />
+            <span class="range-pair__sep">~</span>
+            <el-input-number
+              v-model="gradeScoreMax"
+              :min="0"
+              :max="100"
+              :precision="0"
+              :controls="false"
+              placeholder="最高"
+              class="range-pair__input"
+              @keyup.enter="onQuery"
+            />
+          </div>
+          <div class="range-pair" title="最新涨跌幅区间（%，支持负数与小数）">
+            <span class="range-pair__label">涨跌幅%</span>
+            <el-input-number
+              v-model="changePctMin"
+              :step="0.5"
+              :precision="2"
+              :controls="false"
+              placeholder="最小"
+              class="range-pair__input range-pair__input--pct"
+              @keyup.enter="onQuery"
+            />
+            <span class="range-pair__sep">~</span>
+            <el-input-number
+              v-model="changePctMax"
+              :step="0.5"
+              :precision="2"
+              :controls="false"
+              placeholder="最大"
+              class="range-pair__input range-pair__input--pct"
+              @keyup.enter="onQuery"
+            />
+          </div>
           <div class="f-actions">
             <button class="btn btn--primary" @click="onQuery">查询</button>
             <button class="btn btn--default" @click="onReset">重置</button>
+          </div>
+        </div>
+
+        <!-- 多条件组合排序条（优先级从左到右，与表头点击联动） -->
+        <div class="toolbar bsp-sort-bar reveal reveal--2">
+          <span class="sort-bar__label">组合排序</span>
+          <div class="sort-chips">
+            <template v-if="sortRules.length > 0">
+              <span
+                v-for="(rule, idx) in sortRules"
+                :key="rule.field"
+                class="sort-chip"
+              >
+                <span class="sort-chip__idx">{{ idx + 1 }}</span>
+                <button
+                  type="button"
+                  class="sort-chip__btn"
+                  :title="`点击切换「${sortFieldLabel(rule.field)}」升/降序`"
+                  @click="toggleSortRuleDir(rule.field)"
+                >
+                  {{ sortFieldLabel(rule.field) }}
+                  <span class="sort-chip__dir">{{ rule.dir === 'asc' ? '↑' : '↓' }}</span>
+                </button>
+                <button
+                  v-if="idx > 0"
+                  type="button"
+                  class="sort-chip__move"
+                  title="提高排序优先级"
+                  @click="moveSortRule(idx, -1)"
+                >
+                  <el-icon><ArrowLeft /></el-icon>
+                </button>
+                <button
+                  v-if="idx < sortRules.length - 1"
+                  type="button"
+                  class="sort-chip__move"
+                  title="降低排序优先级"
+                  @click="moveSortRule(idx, 1)"
+                >
+                  <el-icon><ArrowRight /></el-icon>
+                </button>
+                <button
+                  type="button"
+                  class="sort-chip__del"
+                  title="移除此排序条件"
+                  @click="removeSortRule(rule.field)"
+                >
+                  <el-icon><Close /></el-icon>
+                </button>
+              </span>
+            </template>
+            <span v-else class="sort-bar__empty">默认（买卖点时间 ↓、代码 ↑）</span>
+
+            <el-dropdown
+              v-if="availableSortFields.length > 0"
+              trigger="click"
+              @command="onAddSortCommand"
+            >
+              <button type="button" class="sort-add-btn">
+                <el-icon><Plus /></el-icon> 添加排序
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-for="f in availableSortFields"
+                    :key="f.value"
+                    :command="f.value"
+                  >
+                    {{ f.label }}（{{ f.defaultDir === 'asc' ? '默认升序' : '默认降序' }}）
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+          <span class="spacer"></span>
+          <div class="sort-presets">
+            <button
+              v-for="preset in sortPresets"
+              :key="preset.label"
+              type="button"
+              class="sort-preset-btn"
+              @click="applySortPreset(preset.rules)"
+            >
+              {{ preset.label }}
+            </button>
+            <button
+              v-if="sortRules.length > 0"
+              type="button"
+              class="sort-clear-btn"
+              @click="clearSortRules"
+            >
+              清空
+            </button>
           </div>
         </div>
 
@@ -163,7 +323,13 @@
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="编码" width="110">
+                  <el-table-column label="编码" width="118">
+                    <template #header>
+                      <button type="button" class="col-sort-head" @click="cycleColumnSort('code')">
+                        <span>编码</span>
+                        <span v-if="sortBadgeOf('code')" class="col-sort-badge">{{ sortBadgeOf('code') }}</span>
+                      </button>
+                    </template>
                     <template #default="{ row }">
                       <span class="mono">{{ row.code }}</span>
                     </template>
@@ -178,7 +344,13 @@
                       <span class="num">{{ formatPrice(row.current_price) }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="涨跌幅" width="95" align="right">
+                  <el-table-column label="涨跌幅" width="106" align="right">
+                    <template #header>
+                      <button type="button" class="col-sort-head is-right" @click="cycleColumnSort('change_pct')">
+                        <span>涨跌幅</span>
+                        <span v-if="sortBadgeOf('change_pct')" class="col-sort-badge">{{ sortBadgeOf('change_pct') }}</span>
+                      </button>
+                    </template>
                     <template #default="{ row }">
                       <ChangeBadge :value="row.change_pct" />
                     </template>
@@ -224,7 +396,13 @@
                   </el-table-column>
                   <!-- 证据强度（chan-bsp-grading）：内部编号看不懂，这一列给
                        用户可直接比较的分数与操作建议。已确认的固定 100 分。 -->
-                  <el-table-column label="证据强度" width="112">
+                  <el-table-column label="证据强度" width="122">
+                    <template #header>
+                      <button type="button" class="col-sort-head" @click="cycleColumnSort('grade_score')">
+                        <span>证据强度</span>
+                        <span v-if="sortBadgeOf('grade_score')" class="col-sort-badge">{{ sortBadgeOf('grade_score') }}</span>
+                      </button>
+                    </template>
                     <template #default="{ row }">
                       <el-tooltip
                         v-if="row.grade"
@@ -240,17 +418,35 @@
                       <span v-else class="grade-cell is-none">未评估</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="买卖点价格" width="120" align="right">
+                  <el-table-column label="买卖点价格" width="126" align="right">
+                    <template #header>
+                      <button type="button" class="col-sort-head is-right" @click="cycleColumnSort('bsp_price')">
+                        <span>买卖点价格</span>
+                        <span v-if="sortBadgeOf('bsp_price')" class="col-sort-badge">{{ sortBadgeOf('bsp_price') }}</span>
+                      </button>
+                    </template>
                     <template #default="{ row }">
                       <span class="num">{{ formatPrice(row.bsp_price) }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="当前价格" width="100" align="right">
+                  <el-table-column label="当前价格" width="112" align="right">
+                    <template #header>
+                      <button type="button" class="col-sort-head is-right" @click="cycleColumnSort('current_price')">
+                        <span>当前价格</span>
+                        <span v-if="sortBadgeOf('current_price')" class="col-sort-badge">{{ sortBadgeOf('current_price') }}</span>
+                      </button>
+                    </template>
                     <template #default="{ row }">
                       <span class="num">{{ formatPrice(row.current_price) }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="买卖点时间" width="140">
+                  <el-table-column label="买卖点时间" width="150">
+                    <template #header>
+                      <button type="button" class="col-sort-head" @click="cycleColumnSort('bsp_time')">
+                        <span>买卖点时间</span>
+                        <span v-if="sortBadgeOf('bsp_time')" class="col-sort-badge">{{ sortBadgeOf('bsp_time') }}</span>
+                      </button>
+                    </template>
                     <template #default="{ row }">
                       <span class="num">{{ formatBspTime(row) }}</span>
                     </template>
@@ -724,7 +920,7 @@
           </el-table-column>
           <el-table-column label="买卖点时间" min-width="164">
             <template #default="{ row }">
-              <span class="mono">{{ toDateTimeStr(row.bsp_date) }}</span>
+              <span class="mono">{{ formatBspTime(row) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="买卖点价格" width="102" align="right">
@@ -773,12 +969,12 @@ import { ref, reactive, computed, onMounted, onActivated, onBeforeUnmount, watch
 import type { AutocompleteInstance, TableInstance } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
-import { TrendCharts, Top, Bottom, Calendar, Search, Plus } from '@element-plus/icons-vue'
+import { TrendCharts, Top, Bottom, Calendar, Search, Plus, ArrowLeft, ArrowRight, Close } from '@element-plus/icons-vue'
 import IndustryBadges from '@/components/ui/IndustryBadges.vue'
 import ChangeBadge from '@/components/ui/ChangeBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import NestingDrawer from './NestingDrawer.vue'
-import { getBspList, getBspAggregate, getPriceAt, type BspQuery } from '@/api/modules/bsp'
+import { getBspList, getBspAggregate, getPriceAt, getRecentTradingDays, type BspQuery } from '@/api/modules/bsp'
 import { getPatternList, getPatternTypes, type PatternRecord, type PatternTypeItem } from '@/api/modules/pattern'
 import { getFolders, addStock, type WatchFolder } from '@/api/modules/watchlist'
 import { createMonitor, getMonitorGroups, createMonitorGroup, type MonitorGroup } from '@/api/modules/monitor'
@@ -852,44 +1048,288 @@ function gradeTooltip(row: BspRecord): string {
   return lines.join('\n')
 }
 
-// ---- 查询 ----
-// 日期范围默认值 = 最近三个交易日（design D9）：前端跳周末近似（节假日不跳，范围过滤语义下可接受）
-// date_to = 今天，date_from = 自今天向前数第 3 个工作日（周内）
-function recentThreeWorkdays(): [string, string] {
-  const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  const to = new Date()
-  let n = 0
-  let cur = new Date(to)
-  // 向前找 2 个更早的工作日（含今天共 3 个工作日）
-  while (n < 2) {
-    cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() - 1)
-    if (cur.getDay() !== 0 && cur.getDay() !== 6) n++
-  }
-  return [fmt(cur), fmt(to)]
+// ---- 证据强度与多条件组合排序 ----
+const gradeQualOptions = [
+  { value: '很强', label: '很强 (80-100)' },
+  { value: '较强', label: '较强 (60-79)' },
+  { value: '一般', label: '一般 (40-59)' },
+  { value: '偏弱', label: '偏弱 (20-39)' },
+  { value: '很弱', label: '很弱 (0-19)' },
+]
+
+type SortField = 'grade_score' | 'bsp_time' | 'change_pct' | 'current_price' | 'bsp_price' | 'code'
+interface SortRule {
+  field: SortField
+  dir: 'asc' | 'desc'
 }
+
+const sortFieldOptions: Array<{ value: SortField; label: string; defaultDir: 'asc' | 'desc' }> = [
+  { value: 'grade_score', label: '证据强度', defaultDir: 'desc' },
+  { value: 'bsp_time', label: '买卖点时间', defaultDir: 'desc' },
+  { value: 'change_pct', label: '涨跌幅', defaultDir: 'desc' },
+  { value: 'current_price', label: '当前价格', defaultDir: 'desc' },
+  { value: 'bsp_price', label: '买卖点价格', defaultDir: 'desc' },
+  { value: 'code', label: '编码', defaultDir: 'asc' },
+]
+
+const sortPresets: Array<{ label: string; rules: SortRule[] }> = [
+  {
+    label: '强信号优先',
+    rules: [
+      { field: 'grade_score', dir: 'desc' },
+      { field: 'change_pct', dir: 'desc' },
+      { field: 'bsp_time', dir: 'desc' },
+    ],
+  },
+  {
+    label: '最新+强信号',
+    rules: [
+      { field: 'bsp_time', dir: 'desc' },
+      { field: 'grade_score', dir: 'desc' },
+    ],
+  },
+  {
+    label: '涨幅+强信号',
+    rules: [
+      { field: 'change_pct', dir: 'desc' },
+      { field: 'grade_score', dir: 'desc' },
+    ],
+  },
+]
+
+const DEFAULT_KL_TYPE = 'D'
+const DEFAULT_DIRECTION: 'buy' | 'sell' | '' = 'buy'
+const DEFAULT_GRADE_QUALS = ['很强', '较强'] as const
+const DEFAULT_TRADING_DAYS = 2
+const DEFAULT_SORT_RULES: ReadonlyArray<SortRule> = [
+  { field: 'grade_score', dir: 'desc' },
+  { field: 'bsp_time', dir: 'desc' },
+]
+
+const sortRules = ref<SortRule[]>(DEFAULT_SORT_RULES.map((r) => ({ ...r })))
+const availableSortFields = computed(() =>
+  sortFieldOptions.filter((f) => !sortRules.value.some((r) => r.field === f.value)),
+)
+
+function sortFieldLabel(field: SortField): string {
+  return sortFieldOptions.find((f) => f.value === field)?.label || field
+}
+
+function sortBadgeOf(field: SortField): string {
+  const idx = sortRules.value.findIndex((r) => r.field === field)
+  if (idx < 0) return ''
+  return `${idx + 1}${sortRules.value[idx].dir === 'asc' ? '↑' : '↓'}`
+}
+
+function serializeSortRules(): string {
+  return sortRules.value.map((r) => `${r.field}:${r.dir}`).join(',')
+}
+
+function addSortRule(field: SortField) {
+  if (sortRules.value.some((r) => r.field === field)) return
+  const def = sortFieldOptions.find((f) => f.value === field)?.defaultDir || 'desc'
+  sortRules.value.push({ field, dir: def })
+  onQueryChange()
+}
+
+function onAddSortCommand(cmd: string | number | object) {
+  addSortRule(cmd as SortField)
+}
+
+function toggleSortRuleDir(field: SortField) {
+  const target = sortRules.value.find((r) => r.field === field)
+  if (!target) return
+  target.dir = target.dir === 'asc' ? 'desc' : 'asc'
+  onQueryChange()
+}
+
+function moveSortRule(idx: number, delta: -1 | 1) {
+  const next = idx + delta
+  if (next < 0 || next >= sortRules.value.length) return
+  const copy = sortRules.value.slice()
+  const [item] = copy.splice(idx, 1)
+  copy.splice(next, 0, item)
+  sortRules.value = copy
+  onQueryChange()
+}
+
+function removeSortRule(field: SortField) {
+  sortRules.value = sortRules.value.filter((r) => r.field !== field)
+  onQueryChange()
+}
+
+function clearSortRules() {
+  sortRules.value = []
+  onQueryChange()
+}
+
+function applySortPreset(rules: SortRule[]) {
+  sortRules.value = rules.map((r) => ({ ...r }))
+  onQueryChange()
+}
+
+/** 表头点击循环：未选 → 加入（默认方向）→ 反向 → 移除 */
+function cycleColumnSort(field: SortField) {
+  const idx = sortRules.value.findIndex((r) => r.field === field)
+  const def = sortFieldOptions.find((f) => f.value === field)?.defaultDir || 'desc'
+  if (idx < 0) {
+    sortRules.value.push({ field, dir: def })
+  } else if (sortRules.value[idx].dir === def) {
+    sortRules.value[idx].dir = def === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortRules.value.splice(idx, 1)
+  }
+  onQueryChange()
+}
+
+// ---- 查询 ----
+// 日期范围默认值 = 最近两个交易日（优先调后端 /api/bsp/trading-days 走 A 股交易日历，失败回退前端跳周末）
+function fmtDateOnly(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function recentWorkdaysFallback(days = DEFAULT_TRADING_DAYS): [string, string] {
+  const picked: string[] = []
+  let cur = new Date()
+  while (picked.length < days) {
+    if (cur.getDay() !== 0 && cur.getDay() !== 6) {
+      picked.push(fmtDateOnly(cur))
+    }
+    cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() - 1)
+  }
+  picked.reverse()
+  return [picked[0], picked[picked.length - 1]]
+}
+
+function defaultDateTimeRangeFallback(days = DEFAULT_TRADING_DAYS): [string, string] {
+  const [from, to] = recentWorkdaysFallback(days)
+  return [`${from} 00:00:00`, `${to} 23:59:59`]
+}
+
+let cachedDefaultTradingRange: [string, string] | null = null
+
+async function resolveDefaultDateTimeRange(): Promise<[string, string]> {
+  try {
+    const res = await getRecentTradingDays(DEFAULT_TRADING_DAYS)
+    if (res?.time_from && res?.time_to) {
+      cachedDefaultTradingRange = [res.time_from, res.time_to]
+      return [...cachedDefaultTradingRange] as [string, string]
+    }
+  } catch {
+    // 交易日历接口不可用时静默回退到跳过周末的工作日近似
+  }
+  return defaultDateTimeRangeFallback(DEFAULT_TRADING_DAYS)
+}
+
+const defaultBspTimeRange: [Date, Date] = [
+  new Date(2000, 0, 1, 0, 0, 0),
+  new Date(2000, 0, 1, 23, 59, 59),
+]
+
+const bspTimeShortcuts = [
+  {
+    text: '近2个交易日',
+    value: () => {
+      const [fromDt, toDt] = cachedDefaultTradingRange || defaultDateTimeRangeFallback(2)
+      return [new Date(fromDt.replace(' ', 'T')), new Date(toDt.replace(' ', 'T'))]
+    },
+  },
+  {
+    text: '近3个交易日',
+    value: () => {
+      const [from, to] = recentWorkdaysFallback(3)
+      return [new Date(`${from}T00:00:00`), new Date(`${to}T23:59:59`)]
+    },
+  },
+  {
+    text: '今日全天',
+    value: () => {
+      const today = fmtDateOnly(new Date())
+      return [new Date(`${today}T00:00:00`), new Date(`${today}T23:59:59`)]
+    },
+  },
+  {
+    text: '今日上午',
+    value: () => {
+      const today = fmtDateOnly(new Date())
+      return [new Date(`${today}T09:30:00`), new Date(`${today}T11:30:00`)]
+    },
+  },
+  {
+    text: '今日下午',
+    value: () => {
+      const today = fmtDateOnly(new Date())
+      return [new Date(`${today}T13:00:00`), new Date(`${today}T15:00:00`)]
+    },
+  },
+  {
+    text: '近7天',
+    value: () => {
+      const end = new Date()
+      const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6)
+      return [new Date(`${fmtDateOnly(start)}T00:00:00`), new Date(`${fmtDateOnly(end)}T23:59:59`)]
+    },
+  },
+]
 
 const query = reactive<BspQuery>({
   page: 1,
   page_size: 20,
   keyword: '',
   bsp_type: '',
-  direction: '',
-  kl_type: '',
+  direction: DEFAULT_DIRECTION,
+  kl_type: DEFAULT_KL_TYPE,
   date_from: '',
   date_to: '',
-  // 确认状态（bsp-sure-annotation D4）：'' = 全部（不传参数），confirmed/preview 透传后端 sure 过滤
   sure: '',
-  // 级别条件（bsp-page-level-filter-and-batch-monitor D1）：'' = 全部级别（不传参数）
   ladder: '',
+  grade_qual: '',
+  time_from: '',
+  time_to: '',
+  sort: '',
 })
 
-// 日期范围控件本地状态（daterange 绑定 [start, end]，空为 null）
-const dateRange = ref<[string, string] | null>(recentThreeWorkdays())
+const dateRange = ref<[string, string] | null>(defaultDateTimeRangeFallback(DEFAULT_TRADING_DAYS))
+const gradeQuals = ref<string[]>([...DEFAULT_GRADE_QUALS])
+const gradeScoreMin = ref<number | undefined>(undefined)
+const gradeScoreMax = ref<number | undefined>(undefined)
+const changePctMin = ref<number | undefined>(undefined)
+const changePctMax = ref<number | undefined>(undefined)
 
-// 发请求前把 dateRange 同步进 query（null/空时两端都置 ''，即不过滤）
+// 发请求前把 dateRange / 强度档位 / 排序条件同步进 query
 function syncDateRangeToQuery() {
-  query.date_from = dateRange.value?.[0] || ''
-  query.date_to = dateRange.value?.[1] || ''
+  const start = dateRange.value?.[0] || ''
+  const end = dateRange.value?.[1] || ''
+  query.date_from = start ? start.slice(0, 10) : ''
+  query.date_to = end ? end.slice(0, 10) : ''
+  query.time_from = start
+  query.time_to = end
+}
+
+function buildBspParams(overrides: Partial<BspQuery> = {}): BspQuery {
+  syncDateRangeToQuery()
+  const params: BspQuery = {
+    page: query.page,
+    page_size: query.page_size,
+    keyword: query.keyword || undefined,
+    bsp_type: query.bsp_type || undefined,
+    direction: query.direction || undefined,
+    kl_type: query.kl_type || undefined,
+    date_from: query.date_from || undefined,
+    date_to: query.date_to || undefined,
+    time_from: query.time_from || undefined,
+    time_to: query.time_to || undefined,
+    sure: query.sure || undefined,
+    ladder: query.ladder || undefined,
+    grade_qual: gradeQuals.value.length > 0 ? gradeQuals.value.join(',') : undefined,
+    grade_score_min: gradeScoreMin.value !== undefined && gradeScoreMin.value !== null ? gradeScoreMin.value : undefined,
+    grade_score_max: gradeScoreMax.value !== undefined && gradeScoreMax.value !== null ? gradeScoreMax.value : undefined,
+    change_pct_min: changePctMin.value !== undefined && changePctMin.value !== null ? changePctMin.value : undefined,
+    change_pct_max: changePctMax.value !== undefined && changePctMax.value !== null ? changePctMax.value : undefined,
+    sort: serializeSortRules() || undefined,
+    ...overrides,
+  }
+  return params
 }
 syncDateRangeToQuery()
 
@@ -1054,17 +1494,15 @@ const stats = reactive({ total: 0, buy: 0, sell: 0 })
  */
 async function loadList(silent = false) {
   if (!silent) loading.value = true
-  // 每次请求前同步日期范围（控件可能被用户改写/清空）
-  syncDateRangeToQuery()
   try {
-    const res = await getBspList(query)
+    const reqParams = buildBspParams()
+    const res = await getBspList(reqParams)
     records.value = res.list
     total.value = res.total
-    // 统计（侧栏 count）：buy/sell = 同一条件下（不含方向）按方向拆分的总数
-    // total = buy + sell，确保三个统计值口径一致（不受当前 direction 筛选影响）
+    // 统计（侧栏 count）：仅需 total，置空 sort 避免多余排序开销
     const [buyRes, sellRes] = await Promise.all([
-      getBspList({ ...query, page: 1, page_size: 1, direction: 'buy' }),
-      getBspList({ ...query, page: 1, page_size: 1, direction: 'sell' }),
+      getBspList({ ...reqParams, page: 1, page_size: 1, direction: 'buy', sort: undefined }),
+      getBspList({ ...reqParams, page: 1, page_size: 1, direction: 'sell', sort: undefined }),
     ])
     stats.buy = buyRes.total
     stats.sell = sellRes.total
@@ -1149,30 +1587,39 @@ function syncKeywordToQuery() {
   query.keyword = selectedCode.value || keywordInput.value.trim()
 }
 
+let initDone = false
+let userInteractedBeforeInit = false
+
 function onQueryChange() {
+  if (!initDone) userInteractedBeforeInit = true
   query.page = 1
   loadList()
 }
 
 function onQuery() {
+  if (!initDone) userInteractedBeforeInit = true
   syncKeywordToQuery()
   query.page = 1
   loadList()
 }
 
-function onReset() {
+async function onReset() {
+  if (!initDone) userInteractedBeforeInit = true
   keywordInput.value = ''
   selectedCode.value = ''
   query.keyword = ''
   query.bsp_type = ''
-  query.direction = ''
-  query.kl_type = ''
-  // 确认状态恢复默认：全部（不传参数）
+  query.direction = DEFAULT_DIRECTION
+  query.kl_type = DEFAULT_KL_TYPE
   query.sure = ''
-  // 级别恢复默认：全部级别（不传参数）
   query.ladder = ''
-  // 日期范围恢复默认：最近三个交易日（spec「默认日期范围为最近三个交易日」）
-  dateRange.value = recentThreeWorkdays()
+  gradeQuals.value = [...DEFAULT_GRADE_QUALS]
+  gradeScoreMin.value = undefined
+  gradeScoreMax.value = undefined
+  changePctMin.value = undefined
+  changePctMax.value = undefined
+  sortRules.value = DEFAULT_SORT_RULES.map((r) => ({ ...r }))
+  dateRange.value = await resolveDefaultDateTimeRange()
   syncDateRangeToQuery()
   query.page = 1
   loadList()
@@ -1335,7 +1782,7 @@ async function confirmBatchMonitor() {
   let createFail = 0
   try {
     for (const row of batchTargets.value) {
-      const time = toDateTimeStr(row.bsp_date)
+      const time = toMonitorTimeStr(row)
       // 取价：该股票在该行周期上不晚于买卖点时间的最近一根收盘价
       let entry = row.bsp_price
       let fellBack = false
@@ -1446,6 +1893,12 @@ function toDateTimeStr(ts: number) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** 买卖点行 → 监控起始时间字符串：日/周/月线归一化为 00:00:00（消除 CTime 23:59:00 偏移），分钟线保留时分秒 */
+function toMonitorTimeStr(row: { bsp_date: number; kl_type: string }) {
+  if (!MINUTE_KL_TYPES.has(row.kl_type)) return `${formatDate(row.bsp_date)} 00:00:00`
+  return toDateTimeStr(row.bsp_date)
+}
+
 /** 按买点时间取价（design D12）：失败/404 保留原价格并提示 */
 async function fetchMonitorPrice(time: string) {
   const row = monitorRow.value
@@ -1473,8 +1926,8 @@ function onMonitorTimeChange() {
 
 function openMonitorDialog(row: BspRecord) {
   monitorRow.value = row
-  // 默认值 = 该行买卖点时间（bsp_date 为 ms 时间戳，已含时分秒）
-  monitorStartTime.value = toDateTimeStr(row.bsp_date)
+  // 默认值 = 该行买卖点时间（日/周/月线归一化为 00:00:00，分钟线保留时分秒）
+  monitorStartTime.value = toMonitorTimeStr(row)
   monitorPrice.value = row.bsp_price
   // 分组选择重置为「未分组」（null）
   monitorGroupId.value = null
@@ -1549,11 +2002,18 @@ function formatBspTime(row: { bsp_date: number; kl_type: string }) {
 // 首次挂载后首次 activated 与 onMounted 重复，跳过（见下方 onActivated）
 let activatedOnce = false
 
-onMounted(() => {
-  loadList()
+onMounted(async () => {
   loadAggregate()
   loadPatternTypes()
   loadPatternList()
+  loading.value = true
+  const resolvedRange = await resolveDefaultDateTimeRange()
+  initDone = true
+  if (!userInteractedBeforeInit) {
+    dateRange.value = resolvedRange
+    syncDateRangeToQuery()
+    await loadList()
+  }
 })
 
 // 页面缓存（design.md D10，2026-10-20 修订）：首次挂载走 onMounted；切走后再切回只触发
@@ -1664,30 +2124,225 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-panel), var(--shadow-highlight);
   gap: 8px;
 }
-.bsp-filter-bar :deep(.f-code) { width: 184px; }
-.bsp-filter-bar :deep(.f-kl) { width: 98px; }
-.bsp-filter-bar :deep(.f-date) {
-  width: 228px;
-  flex: 0 1 228px;
+.bsp-filter-bar :deep(.f-code) { width: 176px; }
+.bsp-filter-bar :deep(.f-kl) { width: 92px; }
+.bsp-filter-bar :deep(.f-datetime) {
+  width: 312px;
+  flex: 0 1 312px;
 }
-.bsp-filter-bar :deep(.f-date.el-date-editor) {
-  min-width: 210px;
+.bsp-filter-bar :deep(.f-datetime.el-date-editor) {
+  min-width: 268px;
 }
-.bsp-filter-bar :deep(.f-type) { width: 126px; }
+.bsp-filter-bar :deep(.f-type) { width: 122px; }
 .bsp-filter-bar :deep(.f-ladder) { width: 112px; }
-.bsp-filter-bar :deep(.f-dir) { width: 98px; }
-.bsp-filter-bar :deep(.f-sure) { width: 108px; }
+.bsp-filter-bar :deep(.f-dir) { width: 92px; }
+.bsp-filter-bar :deep(.f-sure) { width: 102px; }
+.bsp-filter-bar :deep(.f-grade) { width: 192px; }
 .bsp-filter-bar :deep(.el-input__wrapper),
 .bsp-filter-bar :deep(.el-select__wrapper),
 .bsp-filter-bar :deep(.el-range-editor.el-input__wrapper) {
   background: var(--bg-input) !important;
   border-radius: var(--r-md);
 }
+.range-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  height: 32px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--bg-input);
+}
+.range-pair__label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.range-pair__sep {
+  font-size: 12px;
+  color: var(--text-disabled);
+}
+.range-pair :deep(.range-pair__input) {
+  width: 54px;
+}
+.range-pair :deep(.range-pair__input--pct) {
+  width: 60px;
+}
+.range-pair :deep(.el-input__wrapper) {
+  box-shadow: none !important;
+  padding: 0 4px;
+  height: 26px;
+  background: transparent !important;
+}
+.range-pair :deep(.el-input__inner) {
+  text-align: center;
+  font-size: 12px;
+}
 .f-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+/* ---- 多条件组合排序条 ---- */
+.bsp-sort-bar {
+  padding: 6px 12px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  gap: 8px;
+  min-height: 36px;
+}
+.sort-bar__label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  font-weight: 500;
+}
+.sort-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sort-bar__empty {
+  font-size: 12px;
+  color: var(--text-disabled);
+}
+.sort-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  border-radius: var(--r-full);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+  overflow: hidden;
+  font-size: 12px;
+}
+.sort-chip__idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 100%;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent-hover);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sort-chip__btn,
+.sort-chip__move,
+.sort-chip__del {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 5px;
+  font-size: 12px;
+}
+.sort-chip__btn:hover,
+.sort-chip__move:hover,
+.sort-chip__del:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.sort-chip__dir {
+  margin-left: 3px;
+  color: var(--accent-hover);
+  font-weight: 700;
+}
+.sort-chip__move,
+.sort-chip__del {
+  padding: 0 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.sort-chip__del:hover {
+  color: var(--rise);
+}
+.sort-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-full);
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sort-add-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+.sort-presets {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.sort-preset-btn,
+.sort-clear-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sort-preset-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+.sort-clear-btn {
+  color: var(--text-muted);
+}
+.sort-clear-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+/* ---- 可点击多条件排序表头 ---- */
+.col-sort-head {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+.col-sort-head.is-right {
+  justify-content: flex-end;
+  width: 100%;
+}
+.col-sort-head:hover {
+  color: var(--accent-hover);
+}
+.col-sort-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 16px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-hover);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .bsp-action-bar {

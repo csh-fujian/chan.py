@@ -34,10 +34,12 @@
 
     `run()` 是阻塞入口（自建事件循环），**不能用**；lifespan 里用 `connect()`。
 
-流式节流（ruling）：缓冲增量，长度 ≥80 字或距上次刷新 ≥1.5 秒即发送
-（`finish=False`）；收到 `is_stream_chunk=False` 时把余量连同 `finish=True`
-一次发出，且全程只用同一个 `req_id` / 同一个 `stream_id`。结束信号只发一次
-（重复的结束调用被忽略）。时钟作为构造参数注入，测试可伪造。
+流式节流（ruling）：缓冲增量，新增长度 ≥80 字或距上次刷新 ≥1.5 秒即发送
+（`finish=False`）；收到 `is_stream_chunk=False` 时把最终状态连同 `finish=True`
+一次发出，且全程只用同一个 `req_id` / 同一个 `stream_id`。注意企微 `reply_stream`
+协议采用**覆盖式渲染**，因此每次发送的 `content` 必须是截至当前的完整累计文本
+（并在超过 20480 字节 UTF-8 上限时安全截断），而非仅发送本次增量切片。
+结束信号只发一次（重复的结束调用被忽略）。时钟作为构造参数注入，测试可伪造。
 
 状态字段（毫秒 epoch 或 None）：`state`（unconfigured|connecting|online|offline）、
 `last_connected_at`、`last_ping_at`、`last_frame_at`、`reconnect_count`、
@@ -70,6 +72,21 @@ _MEDIA_CHUNK_SIZE = 512 * 1024
 # 流式刷新阈值（ruling：80 字 / 1.5 秒）
 STREAM_FLUSH_CHARS = 80
 STREAM_FLUSH_SECONDS = 1.5
+
+# 企业微信流式消息单条 content 上限（20480 字节 UTF-8）
+_STREAM_MAX_BYTES = 20480
+_STREAM_TRUNCATE_SUFFIX = "\n\n…（内容过长已截断）"
+
+
+def _clamp_utf8_bytes(text: str, max_bytes: int = _STREAM_MAX_BYTES) -> str:
+    """按 UTF-8 字节上限安全截断文本（不劈裂多字节字符）。"""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix_bytes = _STREAM_TRUNCATE_SUFFIX.encode("utf-8")
+    budget = max(0, max_bytes - len(suffix_bytes))
+    head = raw[:budget].decode("utf-8", errors="ignore")
+    return f"{head}{_STREAM_TRUNCATE_SUFFIX}"
 
 # 连接健康巡检间隔（秒）。SDK 心跳 ack 不对外抛事件，这里用连接状态刷新
 # last_ping_at，作为对外可观测的「最近一次存活确认」。
@@ -570,12 +587,12 @@ class WeComBot:
     # ---- 回复适配 ----
 
     def _make_stream_reply(self) -> Callable[[str, bool, str], Any]:
-        """每条入站消息一个回复闭包：缓冲 + 节流 + 恰好一次 finish。"""
+        """每条入站消息一个回复闭包：全量累计（覆盖式协议）+ 节流 + 恰好一次 finish。"""
         client = self._client
         clock = self._clock
         stream_id = "stream_" + uuid.uuid4().hex
-        buffer: list[str] = []
-        buffered_chars = 0
+        accumulated: list[str] = []
+        pending_chars = 0
         last_flush = clock()
         finished = False
 
@@ -603,30 +620,28 @@ class WeComBot:
                 last_flush = clock()
 
         async def reply(text: str, is_stream_chunk: bool, req_id: str) -> None:
-            nonlocal buffered_chars, finished
+            nonlocal pending_chars, finished
             if finished:
                 return
             if text:
-                buffer.append(text)
-                buffered_chars += len(text)
+                accumulated.append(text)
+                pending_chars += len(text)
 
             if is_stream_chunk:
-                if buffered_chars and (
-                    buffered_chars >= STREAM_FLUSH_CHARS
+                if pending_chars and (
+                    pending_chars >= STREAM_FLUSH_CHARS
                     or clock() - last_flush >= STREAM_FLUSH_SECONDS
                 ):
-                    content = "".join(buffer)
-                    buffer.clear()
-                    buffered_chars = 0
-                    await _send(req_id, content, False)
+                    full_content = _clamp_utf8_bytes("".join(accumulated))
+                    pending_chars = 0
+                    await _send(req_id, full_content, False)
                 return
 
-            # 结束：余量 + finish 一次发出（即使余量为空也发，保证流闭合）
-            content = "".join(buffer)
-            buffer.clear()
-            buffered_chars = 0
+            # 结束：发送截至当前的完整累计内容 + finish=True（即使为空也发，保证流闭合）
+            full_content = _clamp_utf8_bytes("".join(accumulated))
+            pending_chars = 0
             finished = True
-            await _send(req_id, content, True)
+            await _send(req_id, full_content, True)
 
         return reply
 

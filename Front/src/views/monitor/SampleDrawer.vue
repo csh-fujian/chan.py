@@ -38,8 +38,8 @@
       <div class="attr-section">
         <span class="attr-label">盈亏</span>
         <div>
-          <span class="num" :class="item.profit >= 0 ? 'text-rise' : 'text-fall'" style="font-size:16px;font-weight:600">
-            {{ item.profit >= 0 ? '+' : '' }}{{ item.profit.toFixed(2) }}%
+          <span class="num" :class="item.profit > 0 ? 'text-rise' : item.profit < 0 ? 'text-fall' : ''" style="font-size:16px;font-weight:600">
+            {{ item.profit > 0 ? '+' : '' }}{{ item.profit.toFixed(2) }}%
           </span>
         </div>
       </div>

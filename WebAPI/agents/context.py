@@ -73,9 +73,16 @@ def build_messages(
     if include_skills:
         from . import skill_loader
 
+        blocks: list[str] = []
         catalog = skill_loader.render_skill_catalog()
         if catalog:
-            skill_block = f"\n\n{catalog}"
+            blocks.append(catalog)
+        active_skills = skill_loader.match_skills(question, agent_key=spec.key)
+        active_block = skill_loader.render_active_skills(active_skills)
+        if active_block:
+            blocks.append(active_block)
+        if blocks:
+            skill_block = "\n\n" + "\n\n".join(blocks)
     system = (
         f"{spec.default_prompt}"
         f"{skill_block}\n\n"

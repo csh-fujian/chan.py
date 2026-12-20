@@ -32,6 +32,7 @@ def test_skill_loader_and_disclaimer_compliance():
         "chan-theory-analysis",
         "mainline-and-leaders",
         "market-regime-judge",
+        "intraday-trade-screener",
     }
     assert expected.issubset(set(skills.keys()))
     for name in expected:
@@ -43,7 +44,7 @@ def test_skill_loader_and_disclaimer_compliance():
 
     listed = skill_tools.list_skills()
     assert listed["ok"] is True
-    assert listed["count"] >= 4
+    assert listed["count"] >= 5
 
 
 def test_tool_registry_mcp_and_runner_skill_unlocking():
@@ -154,25 +155,44 @@ def test_chan_watch_evaluate_all_four_events(monkeypatch):
     klu_prev = SimpleNamespace(idx=10, close=100.0, low=99.0, high=101.0, time=_MockTime("2026-12-16 10:25:00"))
     klu_curr = SimpleNamespace(idx=11, close=103.5, low=100.0, high=103.8, time=_MockTime("2026-12-16 10:30:00"))
 
+    from ChanAnalyse.Common.CEnum import MACD_ALGO
+
+    def _metric_map(area: float, peak: float, dif: float):
+        return {
+            MACD_ALGO.FULL_AREA: area,
+            MACD_ALGO.AREA: area,
+            MACD_ALGO.PEAK: peak,
+            MACD_ALGO.DIFF_PEAK: dif,
+        }
+
+    prev_metrics = _metric_map(12.0, 0.8, 0.6)
+    curr_metrics = _metric_map(6.0, 0.4, 0.3)
+
     bi_prev_same = SimpleNamespace(
         is_down=lambda: False,
+        is_sure=True,
         get_begin_klu=lambda: klu_prev,
         get_end_klu=lambda: klu_prev,
+        get_begin_val=lambda: 98.5,
         get_end_val=lambda: 102.0,
-        cal_macd_metric=lambda algo, is_reverse=False: 12.0,
+        cal_macd_metric=lambda algo, is_reverse=False: prev_metrics.get(algo),
     )
     bi_mid = SimpleNamespace(
         is_down=lambda: True,
+        is_sure=True,
         get_begin_klu=lambda: klu_prev,
         get_end_klu=lambda: klu_prev,
-        get_end_val=lambda: 98.0,
+        get_begin_val=lambda: 102.0,
+        get_end_val=lambda: 99.5,
     )
     bi_curr = SimpleNamespace(
         is_down=lambda: False,
+        is_sure=True,
         get_begin_klu=lambda: klu_prev,
         get_end_klu=lambda: klu_curr,
+        get_begin_val=lambda: 99.5,
         get_end_val=lambda: 103.5,
-        cal_macd_metric=lambda algo, is_reverse=False: 6.0,
+        cal_macd_metric=lambda algo, is_reverse=False: curr_metrics.get(algo),
     )
 
     bsp_pred = SimpleNamespace(
@@ -195,7 +215,6 @@ def test_chan_watch_evaluate_all_four_events(monkeypatch):
         kl_datas={KL_TYPE.K_15M: kl_list},
         conf=SimpleNamespace(bs_point_conf=SimpleNamespace(b_conf=SimpleNamespace(divergence_rate=0.9, macd_algo="area"))),
     )
-    monkeypatch.setattr(analyzer, "cal_last_divergence", lambda lst, conf: True)
 
     events = analyzer.evaluate_events(
         code="sz.000062",
@@ -597,25 +616,44 @@ def _make_mock_chan_bundle(
         high=curr_close_val + 0.1,
         time=_T("2026-12-17 10:20:00"),
     )
+    from ChanAnalyse.Common.CEnum import MACD_ALGO
+
+    if is_down_bi:
+        prev_metrics = {MACD_ALGO.FULL_AREA: 12.0, MACD_ALGO.AREA: 12.0, MACD_ALGO.PEAK: 0.8, MACD_ALGO.DIFF_PEAK: -0.8}
+        curr_metrics = {MACD_ALGO.FULL_AREA: 5.0, MACD_ALGO.AREA: 5.0, MACD_ALGO.PEAK: 0.4, MACD_ALGO.DIFF_PEAK: -0.3}
+        prev_begin = prev_close_val + 1.0
+        curr_begin = prev_close_val + 0.5
+    else:
+        prev_metrics = {MACD_ALGO.FULL_AREA: 12.0, MACD_ALGO.AREA: 12.0, MACD_ALGO.PEAK: 0.8, MACD_ALGO.DIFF_PEAK: 0.8}
+        curr_metrics = {MACD_ALGO.FULL_AREA: 5.0, MACD_ALGO.AREA: 5.0, MACD_ALGO.PEAK: 0.4, MACD_ALGO.DIFF_PEAK: 0.3}
+        prev_begin = prev_close_val - 1.0
+        curr_begin = prev_close_val - 0.5
+
     bi_prev = SimpleNamespace(
         is_down=lambda: is_down_bi,
+        is_sure=True,
         get_begin_klu=lambda: klu_prev,
         get_end_klu=lambda: klu_prev,
+        get_begin_val=lambda: prev_begin,
         get_end_val=lambda: prev_close_val,
-        cal_macd_metric=lambda algo, is_reverse=False: 12.0,
+        cal_macd_metric=lambda algo, is_reverse=False: prev_metrics.get(algo),
     )
     bi_mid = SimpleNamespace(
         is_down=lambda: not is_down_bi,
+        is_sure=True,
         get_begin_klu=lambda: klu_prev,
         get_end_klu=lambda: klu_prev,
-        get_end_val=lambda: prev_close_val,
+        get_begin_val=lambda: prev_close_val,
+        get_end_val=lambda: curr_begin,
     )
     bi_curr = SimpleNamespace(
         is_down=lambda: is_down_bi,
+        is_sure=True,
         get_begin_klu=lambda: klu_prev,
         get_end_klu=lambda: klu_curr,
+        get_begin_val=lambda: curr_begin,
         get_end_val=lambda: curr_close_val,
-        cal_macd_metric=lambda algo, is_reverse=False: 5.0,
+        cal_macd_metric=lambda algo, is_reverse=False: curr_metrics.get(algo),
     )
     bsp_sure_pt = SimpleNamespace(
         type=[SimpleNamespace(value="2")],
@@ -650,11 +688,9 @@ def _make_mock_chan_bundle(
     return [klu_prev, klu_curr], chan, bs_lst, bsp_sure_pt
 
 
-def test_chan_watch_5m_only_predictive_bsp(monkeypatch):
+def test_chan_watch_5m_only_predictive_bsp():
     from ChanAnalyse.Common.CEnum import KL_TYPE
     from WebAPI.chan_watch import analyzer
-
-    monkeypatch.setattr(analyzer, "cal_last_divergence", lambda lst, conf: True)
 
     klus, chan, bs_lst, bsp_sure_pt = _make_mock_chan_bundle(
         KL_TYPE.K_5M,
@@ -692,11 +728,9 @@ def test_chan_watch_5m_only_predictive_bsp(monkeypatch):
     assert events_empty == []
 
 
-def test_chan_watch_limit_up_down_skips_divergence(monkeypatch):
+def test_chan_watch_limit_up_down_skips_divergence():
     from ChanAnalyse.Common.CEnum import KL_TYPE
     from WebAPI.chan_watch import analyzer
-
-    monkeypatch.setattr(analyzer, "cal_last_divergence", lambda lst, conf: True)
 
     # 1) 主板个股涨停 (+10%: 10.00 -> 11.00)，15m/30m 跳过背驰
     klus_up, chan_up, _, _ = _make_mock_chan_bundle(
@@ -1811,3 +1845,552 @@ def test_scheduler_bear_icon_is_green_down_triangle():
     assert '<font color="info">▼ 跌幅异动(≥3.0%)</font>' in body
     assert '<font color="info">▼ 15m/30m多周期看空共振' in body
     assert '<font color="info">▼ [30m] 跌幅异动(≥3.0%)</font>' in body
+
+
+def _make_div_bi(
+    is_down: bool,
+    begin_val: float,
+    end_val: float,
+    klu_b,
+    klu_e,
+    *,
+    area: float = 0.0,
+    full_area: float = 0.0,
+    peak: float = 0.0,
+    dif: float = 0.0,
+    is_sure: bool = True,
+):
+    from ChanAnalyse.Common.CEnum import MACD_ALGO
+
+    metrics = {
+        MACD_ALGO.AREA: area,
+        MACD_ALGO.FULL_AREA: full_area,
+        MACD_ALGO.PEAK: peak,
+        MACD_ALGO.DIFF_PEAK: dif,
+    }
+    return SimpleNamespace(
+        is_down=lambda: is_down,
+        is_sure=is_sure,
+        get_begin_klu=lambda: klu_b,
+        get_end_klu=lambda: klu_e,
+        get_begin_val=lambda: begin_val,
+        get_end_val=lambda: end_val,
+        cal_macd_metric=lambda algo, is_reverse=False: metrics.get(algo),
+    )
+
+
+def _make_klu(idx: int, close: float, time_str: str, macd_val: float = 0.0):
+    class _T:
+        def __str__(self) -> str:
+            return time_str
+
+    return SimpleNamespace(
+        idx=idx,
+        close=close,
+        low=close - 0.1,
+        high=close + 0.1,
+        time=_T(),
+        macd=SimpleNamespace(macd=macd_val),
+    )
+
+
+def _wrap_chan(kl_type, bi_list, zs_list=None, rate: float = float("inf")):
+    bs_lst = SimpleNamespace(last_sure_pos=-1, getSortedBspList=lambda: [])
+    kl_list = SimpleNamespace(
+        bs_point_lst=bs_lst,
+        zs_list=zs_list or [],
+        bi_list=bi_list,
+    )
+    return SimpleNamespace(
+        kl_datas={kl_type: kl_list},
+        conf=SimpleNamespace(
+            bs_point_conf=SimpleNamespace(
+                b_conf=SimpleNamespace(divergence_rate=rate, macd_algo="area")
+            )
+        ),
+    )
+
+
+def test_divergence_rejects_no_new_low_and_half_area_trap():
+    from ChanAnalyse.Common.CEnum import KL_TYPE
+    from WebAPI.chan_watch import analyzer
+
+    # 复现 sh.600410 30m/60m：20.78 远高于 15.59，且 AREA 误算残留红柱(0.003 vs 1.647)
+    k0 = _make_klu(0, 15.59, "2026/11/23 10:30", -0.10)
+    k1 = _make_klu(1, 30.11, "2026/12/08 14:00", 0.01)
+    k2 = _make_klu(2, 20.95, "2026/12/18 15:00", 0.02)
+    bi_prev = _make_div_bi(True, 18.40, 15.59, k0, k0, area=1.647, full_area=0.257, peak=0.341, dif=0.803)
+    bi_mid = _make_div_bi(False, 15.59, 30.11, k0, k1)
+    bi_curr = _make_div_bi(True, 30.11, 20.78, k1, k2, area=0.003, full_area=24.971, peak=1.540, dif=-1.324, is_sure=False)
+    chan = _wrap_chan(KL_TYPE.K_60M, [bi_prev, bi_mid, bi_curr])
+
+    events = analyzer.evaluate_events(
+        code="sh.600410",
+        name="华胜天成",
+        target_type="stock",
+        period="60m",
+        klus=[k0, k1, k2],
+        chan=chan,
+        prev_close=21.23,
+        pct_threshold=10.0,
+    )
+    assert "bi_divergence" not in {e["event_type"] for e in events}
+
+
+def test_divergence_rejects_broken_structure_expanding_peak_and_dif_new_low():
+    from ChanAnalyse.Common.CEnum import KL_TYPE
+    from WebAPI.chan_watch import analyzer
+
+    k0 = _make_klu(0, 15.0, "2026/12/10 10:30", -0.20)
+    k1 = _make_klu(1, 16.0, "2026/12/17 14:30", -0.08)
+    k2 = _make_klu(2, 14.5, "2026/12/18 15:00", -0.03)
+    mid = _make_div_bi(False, 15.0, 17.0, k0, k1)
+
+    # 1) 结构破坏（cur_begin >= prev_begin）
+    b1_p = _make_div_bi(True, 18.0, 15.0, k0, k0, full_area=5.0, peak=0.5, dif=-0.8)
+    b1_c = _make_div_bi(True, 19.0, 14.5, k1, k2, full_area=1.0, peak=0.1, dif=-0.2)
+    assert analyzer._analyze_bi_divergence([b1_p, mid, b1_c], _wrap_chan(KL_TYPE.K_30M, [b1_p, mid, b1_c]), klus=[k0, k1, k2])["reason"] == "structure_broken"
+
+    # 2) 峰值未背驰（cur_peak > 0.90 * prev_peak）
+    b2_p = _make_div_bi(True, 18.0, 15.0, k0, k0, full_area=5.0, peak=0.5, dif=-0.8)
+    b2_c = _make_div_bi(True, 17.0, 14.5, k1, k2, full_area=1.0, peak=0.48, dif=-0.2)
+    assert analyzer._analyze_bi_divergence([b2_p, mid, b2_c], _wrap_chan(KL_TYPE.K_30M, [b2_p, mid, b2_c]), klus=[k0, k1, k2])["reason"] == "peak_not_diverged"
+
+    # 3) DIF 创新低
+    b3_p = _make_div_bi(True, 18.0, 15.0, k0, k0, full_area=5.0, peak=0.5, dif=-0.4)
+    b3_c = _make_div_bi(True, 17.0, 14.5, k1, k2, full_area=1.0, peak=0.1, dif=-0.9)
+    assert analyzer._analyze_bi_divergence([b3_p, mid, b3_c], _wrap_chan(KL_TYPE.K_30M, [b3_p, mid, b3_c]), klus=[k0, k1, k2])["reason"] == "dif_not_diverged"
+
+    # 4) DIF 位于零轴错侧（下降笔 prev_dif >= 0）
+    b4_p = _make_div_bi(True, 18.0, 15.0, k0, k0, full_area=5.0, peak=0.5, dif=0.3)
+    b4_c = _make_div_bi(True, 17.0, 14.5, k1, k2, full_area=1.0, peak=0.1, dif=0.5)
+    assert analyzer._analyze_bi_divergence([b4_p, mid, b4_c], _wrap_chan(KL_TYPE.K_30M, [b4_p, mid, b4_c]), klus=[k0, k1, k2])["reason"] == "dif_not_diverged"
+
+
+def test_divergence_unconfirmed_bi_momentum_turn_guard():
+    from ChanAnalyse.Common.CEnum import KL_TYPE
+    from WebAPI.chan_watch import analyzer
+
+    k0 = _make_klu(0, 21.35, "2026/12/16 09:45", -0.50)
+    # 绿柱仍在放大：-0.069 < -0.064 -> 拦截虚笔
+    k1_exp = _make_klu(1, 20.94, "2026/12/18 14:30", -0.064)
+    k2_exp = _make_klu(2, 20.86, "2026/12/18 15:00", -0.069)
+    bi_prev = _make_div_bi(True, 28.84, 21.35, k0, k0, full_area=5.84, peak=0.59, dif=-0.96)
+    bi_mid = _make_div_bi(False, 21.35, 22.54, k0, k1_exp)
+    bi_curr_exp = _make_div_bi(True, 22.54, 20.71, k1_exp, k2_exp, full_area=0.25, peak=0.07, dif=-0.28, is_sure=False)
+    res_exp = analyzer._analyze_bi_divergence(
+        [bi_prev, bi_mid, bi_curr_exp],
+        _wrap_chan(KL_TYPE.K_30M, [bi_prev, bi_mid, bi_curr_exp]),
+        klus=[k0, k1_exp, k2_exp],
+    )
+    assert res_exp["diverged"] is False
+    assert res_exp["reason"] == "momentum_expanding"
+
+    # 绿柱开始收敛/翻红：+0.001 > -0.014 -> 放行虚笔
+    k1_turn = _make_klu(1, 17.85, "2026/12/18 14:30", -0.014)
+    k2_turn = _make_klu(2, 17.97, "2026/12/18 15:00", 0.001)
+    bi_curr_turn = _make_div_bi(True, 22.54, 20.71, k1_turn, k2_turn, full_area=0.25, peak=0.07, dif=-0.28, is_sure=False)
+    res_turn = analyzer._analyze_bi_divergence(
+        [bi_prev, bi_mid, bi_curr_turn],
+        _wrap_chan(KL_TYPE.K_30M, [bi_prev, bi_mid, bi_curr_turn]),
+        klus=[k0, k1_turn, k2_turn],
+    )
+    assert res_turn["diverged"] is True
+    assert res_turn["reason"] == "ok"
+
+
+def test_divergence_zs_mode_uses_bi_in_and_formats_detail():
+    from ChanAnalyse.Common.CEnum import KL_TYPE
+    from WebAPI.chan_watch import analyzer
+
+    k0 = _make_klu(0, 18.67, "2026/12/10 10:30", -0.60)
+    k1 = _make_klu(1, 18.00, "2026/12/18 14:00", -0.14)
+    k2 = _make_klu(2, 17.97, "2026/12/18 15:00", -0.11)
+    bi_in = _make_div_bi(True, 28.64, 18.67, k0, k0, full_area=20.054, peak=1.438, dif=-0.831)
+    bi_mid1 = _make_div_bi(False, 18.67, 20.00, k0, k1)
+    bi_small = _make_div_bi(True, 20.00, 18.80, k0, k1, full_area=1.0, peak=0.1, dif=-0.1)
+    bi_mid2 = _make_div_bi(False, 18.80, 19.99, k0, k1)
+    bi_out = _make_div_bi(True, 19.99, 17.72, k1, k2, full_area=2.120, peak=0.190, dif=-0.134, is_sure=False)
+    zs = SimpleNamespace(low=18.67, high=19.99, bi_in=bi_in, bi_out=bi_out)
+    chan = _wrap_chan(KL_TYPE.K_60M, [bi_in, bi_mid1, bi_small, bi_mid2, bi_out], zs_list=[zs])
+
+    events = analyzer.evaluate_events(
+        code="sh.600418",
+        name="江淮汽车",
+        target_type="stock",
+        period="60m",
+        klus=[k0, k1, k2],
+        chan=chan,
+        prev_close=18.0,
+        pct_threshold=10.0,
+    )
+    div_evs = [e for e in events if e["event_type"] == "bi_divergence"]
+    assert len(div_evs) == 1
+    detail = div_evs[0]["detail"]
+    assert "中枢进入笔" in detail
+    assert "中枢背驰" in detail
+    assert "绿柱面积" in detail
+    assert "峰值" in detail
+    assert "DIF" in detail
+
+
+def test_divergence_real_sh600410_duckdb_regression():
+    import os
+    from ChanAnalyse.DataAPI.KLineStore import KLineStore
+    from WebAPI.chan_service import _duckdb_path
+    from WebAPI.chan_watch import analyzer
+
+    db_path = _duckdb_path()
+    if not os.path.exists(db_path):
+        pytest.skip("local DuckDB not present")
+    with KLineStore(db_path, read_only=True) as store:
+        df30 = store.query("sh.600410", "K_30M", "NONE")
+        if df30.empty or len(df30) < 100:
+            pytest.skip("sh.600410 30m data missing in DuckDB")
+
+    # 仅在本地快照仍停在 2026-12-18 收盘时做确定性回归
+    klus_30, pc_30, td_30 = analyzer.load_intraday_klus("sh.600410", "30m", fetch_live=False)
+    if td_30 != "2026-12-18":
+        pytest.skip(f"sh.600410 snapshot moved to {td_30}")
+
+    chan_30 = analyzer.run_chan_in_memory("sh.600410", "30m", klus_30)
+    evs_30 = analyzer.evaluate_events("sh.600410", "华胜天成", "stock", "30m", klus_30, chan_30, pc_30, 10.0)
+    assert "bi_divergence" not in {e["event_type"] for e in evs_30}
+
+    klus_60, pc_60, _ = analyzer.load_intraday_klus("sh.600410", "60m", fetch_live=False)
+    chan_60 = analyzer.run_chan_in_memory("sh.600410", "60m", klus_60)
+    evs_60 = analyzer.evaluate_events("sh.600410", "华胜天成", "stock", "60m", klus_60, chan_60, pc_60, 10.0)
+    assert "bi_divergence" not in {e["event_type"] for e in evs_60}
+
+    klus_15, pc_15, _ = analyzer.load_intraday_klus("sh.600410", "15m", fetch_live=False)
+    chan_15 = analyzer.run_chan_in_memory("sh.600410", "15m", klus_15)
+    evs_15 = analyzer.evaluate_events("sh.600410", "华胜天成", "stock", "15m", klus_15, chan_15, pc_15, 10.0)
+    div_15 = [e for e in evs_15 if e["event_type"] == "bi_divergence"]
+    assert len(div_15) == 1
+    assert div_15[0]["category_label"] == "底背驰"
+
+
+def test_screener_loads_skill_and_filters_targets(monkeypatch):
+    import json
+    from WebAPI.chan_watch import screener
+    from WebAPI.disclaimer import assert_no_forbidden
+
+    captured: dict = {}
+
+    class _FakeMgr:
+        def get_index_quotes(self):
+            return [
+                {"code": "sh.000001", "name": "上证指数", "price": 3350.0, "pct_chg": -0.85, "prev_close": 3378.7},
+                {"code": "sz.399006", "name": "创业板指", "price": 2180.0, "pct_chg": -1.42, "prev_close": 2211.4},
+                {"code": "sh.000688", "name": "科创50", "price": 980.0, "pct_chg": -1.10, "prev_close": 990.9},
+            ]
+
+        def get_breadth(self):
+            return {"up_count": 1200, "down_count": 3800, "zt_count": 28, "dt_count": 19}
+
+        def get_sector_ranking(self, limit=5):
+            return [{"name": "算力", "pct_chg": 2.1}, {"name": "银行", "pct_chg": 0.6}]
+
+    monkeypatch.setattr(screener, "_is_llm_configured", lambda: True)
+    monkeypatch.setattr(screener, "_get_or_load_level_summary", lambda *a, **kw: {"last_close": 20.95, "position_vs_zs": "中枢上方"})
+    import WebAPI.data as data_mod
+
+    monkeypatch.setattr(data_mod, "get_manager", lambda: _FakeMgr())
+
+    def fake_complete(system, prompt, timeout, config=None, scene=None):
+        captured["system"] = system
+        captured["prompt"] = prompt
+        captured["scene"] = scene
+        return json.dumps(
+            {
+                "market_regime": "弱势退潮",
+                "market_strength": "弱",
+                "market_summary": "三大指数同步承压，下跌家数占优，仅保留高确定性风控与强结构观察。",
+                "decisions": [
+                    {
+                        "code": "sh.600410",
+                        "send": True,
+                        "action": "buy_watch",
+                        "confidence": 72,
+                        "reason": "推荐买入：弱势中仍守住日线支撑且15m底背驰，留意21.62突破确认。",
+                    },
+                    {
+                        "code": "sz.002843",
+                        "send": False,
+                        "action": "ignore",
+                        "confidence": 30,
+                        "reason": "弱势退潮期孤立3%涨幅异动，缺少缠论买卖点共振。",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(screener.llm_client, "complete", fake_complete)
+
+    candidates = [
+        {
+            "code": "sh.600410",
+            "name": "华胜天成",
+            "target_type": "stock",
+            "events": [
+                {
+                    "period": "15m",
+                    "event_type": "bi_divergence",
+                    "direction": "bull",
+                    "category_label": "底背驰",
+                    "bar_time": "2026/12/18 15:00",
+                    "detail": "15m 盘整底背驰",
+                }
+            ],
+        },
+        {
+            "code": "sz.002843",
+            "name": "泰嘉股份",
+            "target_type": "stock",
+            "events": [
+                {
+                    "period": "5m",
+                    "event_type": "pct_move",
+                    "direction": "bull",
+                    "category_label": "涨幅异动(≥3.0%)",
+                    "bar_time": "2026/12/18 15:00",
+                    "detail": "较昨收上涨 3.2%",
+                }
+            ],
+        },
+    ]
+
+    res = screener.screen_alert_targets(
+        candidates,
+        now=datetime(2026, 12, 18, 15, 0, tzinfo=_BJ),
+        active_periods=["15m", "30m"],
+        chan_cache={},
+    )
+    assert res["status"] == "ok"
+    assert res["skill_name"] == "intraday-trade-screener"
+    assert captured["scene"] == "chan_watch_screen"
+    assert "资深缠论分析师" in captured["system"]
+    assert "sh.000001" in captured["prompt"]
+    assert "market_breadth" in captured["prompt"]
+    assert res["approved_codes"] == {"sh.600410"}
+    assert res["passed_count"] == 1
+    assert res["filtered_count"] == 1
+    # 禁词自动脱敏
+    assert_no_forbidden(res["decisions_by_code"]["sh.600410"]["reason"])
+    assert "推荐买入" not in res["decisions_by_code"]["sh.600410"]["reason"]
+
+
+def test_screener_fallback_on_llm_error_and_bad_json(monkeypatch):
+    from WebAPI.chan_watch import screener
+    from WebAPI.llm_client import LLMError
+
+    monkeypatch.setattr(screener, "_is_llm_configured", lambda: True)
+    monkeypatch.setattr(screener, "collect_market_context", lambda *a, **kw: {})
+    monkeypatch.setattr(screener, "build_candidate_payload", lambda *a, **kw: [])
+
+    candidates = [{"code": "sh.600410", "name": "华胜天成", "target_type": "stock", "events": []}]
+
+    def raise_err(*a, **kw):
+        raise LLMError("timeout")
+
+    monkeypatch.setattr(screener.llm_client, "complete", raise_err)
+    res_err = screener.screen_alert_targets(
+        candidates,
+        now=datetime(2026, 12, 18, 15, 0, tzinfo=_BJ),
+        active_periods=["30m"],
+    )
+    assert res_err["status"] == "fallback"
+    assert res_err["approved_codes"] == {"sh.600410"}
+
+    monkeypatch.setattr(screener.llm_client, "complete", lambda *a, **kw: "not json at all")
+    res_bad = screener.screen_alert_targets(
+        candidates,
+        now=datetime(2026, 12, 18, 15, 0, tzinfo=_BJ),
+        active_periods=["30m"],
+    )
+    assert res_bad["status"] == "fallback"
+    assert res_bad["approved_codes"] == {"sh.600410"}
+
+
+def test_scheduler_run_once_applies_llm_screener_and_skips_filtered_charts(monkeypatch):
+    from WebAPI.chan_watch import analyzer, chart_renderer, scheduler, screener, watch_store
+    from WebAPI.disclaimer import assert_no_forbidden
+
+    watch_store.clear_memory_store()
+    scheduler._LAST_EXECUTED_SLOTS.clear()
+    monkeypatch.setattr(watch_store, "PG_DSN", "")
+    monkeypatch.setattr(watch_store, "_tables_ensured_key", None)
+    monkeypatch.setattr(watch_store, "list_active_owner_ids", lambda: [1])
+
+    watch_store.upsert_subscription(1, "sh.600410", name="华胜天成", target_type="stock", periods=["30m"])
+    watch_store.upsert_subscription(1, "sz.002843", name="泰嘉股份", target_type="stock", periods=["30m"])
+
+    sent_msgs: list = []
+    rendered_codes: list[str] = []
+    monkeypatch.setattr(scheduler.notifier, "notify", lambda msg: sent_msgs.append(msg) or [])
+    monkeypatch.setattr(
+        analyzer,
+        "load_intraday_klus",
+        lambda code, period, target_type="stock", history_limit=240, now=None, *, fetch_live=True: (
+            [SimpleNamespace(close=20.0, time="2026-12-18 14:30:00")],
+            20.0,
+            "2026-12-18",
+        ),
+    )
+    monkeypatch.setattr(analyzer, "run_chan_in_memory", lambda code, period, klus: object())
+
+    def fake_eval(code, name, target_type, period, klus, chan, prev_close=None, pct_threshold=None, **kw):
+        if code in ("sh.600410", "sz.002843"):
+            return [
+                {
+                    "event_type": "bi_divergence",
+                    "event_key": f"div:{code}:{period}",
+                    "bar_time": "2026/12/18 14:30",
+                    "period": period,
+                    "direction": "bull",
+                    "category_label": "底背驰",
+                    "detail": f"{name} 触发测试底背驰",
+                    "title": "t",
+                    "summary": "s",
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(analyzer, "evaluate_events", fake_eval)
+    monkeypatch.setattr(
+        chart_renderer,
+        "render_chan_chart_png",
+        lambda **kw: rendered_codes.append(kw["code"]) or b"\x89PNG\r\n\x1a\nchart",
+    )
+    monkeypatch.setattr(
+        screener,
+        "screen_alert_targets",
+        lambda candidates, **kw: {
+            "status": "ok",
+            "skill_name": "intraday-trade-screener",
+            "market_assessment": {
+                "market_regime": "震荡轮动",
+                "market_strength": "中性偏弱",
+                "market_summary": "指数中枢内震荡，只保留结构清晰标的。",
+            },
+            "approved_codes": {"sh.600410"},
+            "decisions_by_code": {
+                "sh.600410": {
+                    "code": "sh.600410",
+                    "send": True,
+                    "action": "buy_watch",
+                    "confidence": 78,
+                    "reason": "大盘震荡背景下该股结构清晰，关注前高突破。",
+                },
+                "sz.002843": {
+                    "code": "sz.002843",
+                    "send": False,
+                    "action": "ignore",
+                    "confidence": 35,
+                    "reason": "中枢内无明显盈亏比。",
+                },
+            },
+            "passed_count": 1,
+            "filtered_count": 1,
+        },
+    )
+
+    res = scheduler.run_once(
+        periods=["30m"],
+        sync_kline=False,
+        now=datetime(2026, 12, 18, 14, 30, 40, tzinfo=_BJ),
+    )
+    assert res["messages_sent"] == 1
+    assert res["screened_targets"] == 2
+    assert res["passed_targets"] == 1
+    assert res["filtered_targets"] == 1
+    assert rendered_codes == ["sh.600410"]
+    assert len(sent_msgs) == 1
+    body = sent_msgs[0].body
+    assert "🌐 **大盘强弱研判**" in body
+    assert "🧠 **交易初筛**" in body
+    assert "sh.600410" in body
+    assert "sz.002843" not in body
+    assert_no_forbidden(body)
+
+
+def test_scheduler_run_once_sends_nothing_when_all_filtered(monkeypatch):
+    from WebAPI.chan_watch import analyzer, scheduler, screener, watch_store
+
+    watch_store.clear_memory_store()
+    scheduler._LAST_EXECUTED_SLOTS.clear()
+    monkeypatch.setattr(watch_store, "PG_DSN", "")
+    monkeypatch.setattr(watch_store, "_tables_ensured_key", None)
+    monkeypatch.setattr(watch_store, "list_active_owner_ids", lambda: [1])
+
+    watch_store.upsert_subscription(1, "sz.002843", name="泰嘉股份", target_type="stock", periods=["30m"])
+
+    sent_msgs: list = []
+    monkeypatch.setattr(scheduler.notifier, "notify", lambda msg: sent_msgs.append(msg) or [])
+    monkeypatch.setattr(
+        analyzer,
+        "load_intraday_klus",
+        lambda code, period, target_type="stock", history_limit=240, now=None, *, fetch_live=True: (
+            [SimpleNamespace(close=10.0, time="2026-12-18 14:30:00")],
+            10.0,
+            "2026-12-18",
+        ),
+    )
+    monkeypatch.setattr(analyzer, "run_chan_in_memory", lambda code, period, klus: object())
+    monkeypatch.setattr(
+        analyzer,
+        "evaluate_events",
+        lambda code, name, target_type, period, klus, chan, prev_close=None, pct_threshold=None, **kw: (
+            [
+                {
+                    "event_type": "pct_move",
+                    "event_key": f"pct:{code}:{period}",
+                    "bar_time": "2026/12/18 14:30",
+                    "period": period,
+                    "direction": "bull",
+                    "category_label": "涨幅异动(≥3.0%)",
+                    "detail": "孤立异动",
+                    "title": "t",
+                    "summary": "s",
+                }
+            ]
+            if code == "sz.002843"
+            else []
+        ),
+    )
+    monkeypatch.setattr(
+        screener,
+        "screen_alert_targets",
+        lambda candidates, **kw: {
+            "status": "ok",
+            "skill_name": "intraday-trade-screener",
+            "market_assessment": {
+                "market_regime": "单边下跌",
+                "market_strength": "弱",
+                "market_summary": "普跌风险释放期，拦截个股买点噪声。",
+            },
+            "approved_codes": set(),
+            "decisions_by_code": {
+                "sz.002843": {
+                    "code": "sz.002843",
+                    "send": False,
+                    "action": "ignore",
+                    "confidence": 20,
+                    "reason": "单边下跌环境拦截孤立脉冲。",
+                }
+            },
+            "passed_count": 0,
+            "filtered_count": 1,
+        },
+    )
+
+    res = scheduler.run_once(
+        periods=["30m"],
+        sync_kline=False,
+        now=datetime(2026, 12, 18, 14, 30, 40, tzinfo=_BJ),
+    )
+    assert res["messages_sent"] == 0
+    assert res["passed_targets"] == 0
+    assert res["filtered_targets"] == 1
+    assert sent_msgs == []

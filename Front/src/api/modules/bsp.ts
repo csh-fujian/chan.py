@@ -18,6 +18,22 @@ export interface BspQuery {
   /** 确认阶梯级别过滤（bsp-page-level-filter-and-batch-monitor D1）：'L1'/'L2'/'L3'/'L4'，空=不过滤。
    *  无「未定级」取值——存量行按 is_sure 兜底后必为 L4 或 L2。 */
   ladder?: string
+  /** 证据强度定性档位（逗号分隔，多选）：'很强'/'较强'/'一般'/'偏弱'/'很弱' */
+  grade_qual?: string
+  /** 证据强度分下限（0~100） */
+  grade_score_min?: number | null
+  /** 证据强度分上限（0~100） */
+  grade_score_max?: number | null
+  /** 买卖点精确时间起点（YYYY-MM-DD HH:mm:ss） */
+  time_from?: string | null
+  /** 买卖点精确时间终点（YYYY-MM-DD HH:mm:ss） */
+  time_to?: string | null
+  /** 涨跌幅下限（%，支持小数与负数） */
+  change_pct_min?: number | null
+  /** 涨跌幅上限（%，支持小数与负数） */
+  change_pct_max?: number | null
+  /** 多条件组合排序，逗号分隔 field:asc|desc（如 grade_score:desc,change_pct:desc,bsp_time:desc） */
+  sort?: string
 }
 
 /** 买卖点列表（服务端分页） */
@@ -41,6 +57,23 @@ export function getPriceAt(code: string, klType: string, time: string) {
 /** 板块聚合 */
 export function getBspAggregate() {
   return client.get<unknown, BspAggregate[]>('/bsp/aggregate')
+}
+
+/** 最近 N 个 A 股交易日响应 */
+export interface RecentTradingDaysResult {
+  days: string[]
+  date_from: string
+  date_to: string
+  time_from: string
+  time_to: string
+  source: string
+}
+
+/** 获取最近 N 个 A 股交易日及对应时间范围（优先 PG/麦蕊交易日历，回退 exchange_calendars XSHG） */
+export function getRecentTradingDays(days = 2) {
+  return client.get<unknown, RecentTradingDaysResult>('/bsp/trading-days', {
+    params: { days },
+  })
 }
 
 /**

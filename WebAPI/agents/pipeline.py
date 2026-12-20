@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from ..wecom import session_store
 from ..wecom import settings as wecom_settings
-from . import context
+from . import context, skill_loader
 from .registry import effective_agents
 from .router import RouteResult, route
 from .runner import TIMEOUT_TEXT, AgentRunResult, run_agent
@@ -358,6 +358,11 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             session, history, text, spec, today, role, include_skills=True
         )
     )
+    active_skill_names = [
+        s.name for s in skill_loader.match_skills(text, agent_key=spec.key)
+    ]
+    if active_skill_names:
+        log.info("自动激活 SKILL: agent=%s skills=%s", spec.key, active_skill_names)
     timeout = await asyncio.to_thread(_llm_timeout, user, role)
 
     # ---- 线程增量 → 事件循环队列 → 异步 on_delta（有序无损） ----

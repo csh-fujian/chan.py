@@ -180,13 +180,28 @@ def _parent_bar_span(parent_ts: List[float]):
 # 佐证轴：子级结构佐证（D3）
 # ----------------------------------------------------------------------
 
+def _corroboration_window(bsp, fallback_lo: float, fallback_hi: float):
+    """佐证轴实际匹配窗口：优先收敛到父级买卖点末端分型三合并 K 线窗口。
+
+    复用内核 `BSPointList._terminal_fractal_window(bsp)`，防止拿数周前已击穿的
+    次级别旧买点给当前暴跌点加满分 `L2-3`/`S3`。无 `klc` 链或纯结构 mock 桩件
+    （`term[1] <= 0`）时回退 `(fallback_lo, fallback_hi)`。
+    """
+    from ChanAnalyse.BuySellPoint.BSPointList import _terminal_fractal_window
+
+    term = _terminal_fractal_window(bsp)
+    if term is not None and term[1] > 0:
+        return term
+    return fallback_lo, fallback_hi
+
+
 def corroboration_axis(bsp, sub_bs_point_lst, sub_kl=None) -> Optional[str]:
     """佐证轴三档，互斥取最高命中档。
 
     判定顺序（强 → 弱，命中即返回）：
 
-        L2-3  c 窗口映射的次级别区间内，存在**同向且已确认**的一买
-              （子级 `bsp1_sure_list`；与内核 `bsp1_qjt_hit` 同口径）
+        L2-3  末端分型窗口映射的次级别区间内，存在**同向且已确认**的一买
+              （子级 `bsp1_sure_list`；无末端分型链时回退 c 窗口）
         L2-2  同区间内存在**同向子级候选点**，且该候选点的进度轴在 L1 档
         L2-1  同区间内次级别末端形成**同向分型**
 
@@ -207,6 +222,7 @@ def corroboration_axis(bsp, sub_bs_point_lst, sub_kl=None) -> Optional[str]:
     t_lo, t_hi = _sub_time_span(seg, c_start, c_end)
     if t_lo is None:
         return None
+    t_lo, t_hi = _corroboration_window(bsp, t_lo, t_hi)
 
     is_buy = bool(bsp.is_buy)
 

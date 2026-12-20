@@ -68,6 +68,8 @@ SECTOR_AUTYPE = "NONE"
 SECTOR_SOURCE = "eastmoney"
 # 板块行在 kline 表的独立 code 空间（与个股 sz./sh. 隔离）。
 SECTOR_CODE_PREFIX = "bk."
+# 东财 K 线成交量单位为「手（100 股）」，库内统一存「股」。
+_HANDS_TO_SHARES = 100
 
 _FIELDS1 = "f1,f2,f3,f4,f5,f6"
 _FIELDS2 = "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
@@ -127,8 +129,8 @@ def parse_kline_row(raw: str) -> dict:
     """按位置解析一行东财 K 线，返回项目列名。
 
     ``raw`` 形如 ``"2026-12-11,1372.91,1374.01,1400.36,1347.75,41358751,..."``。
-    下标：0 日期、1 开盘、**2 收盘**、3 最高、4 最低、5 成交量、6 成交额、
-    10 换手率（其余振幅/涨跌幅/涨跌额不落库）。
+    下标：0 日期、1 开盘、**2 收盘**、3 最高、4 最低、5 成交量（手 → 乘 100
+    换算为股）、6 成交额、10 换手率（其余振幅/涨跌幅/涨跌额不落库）。
     """
     parts = str(raw).split(",")
     if len(parts) < 7:
@@ -141,13 +143,14 @@ def parse_kline_row(raw: str) -> dict:
     if None in (open_, close, high, low):
         raise ValueError(f"东财 K 线 OHLC 无法解析：{raw!r}")
 
+    volume_hands = _to_float(parts[5])
     return {
         "time_key": normalize_time_key(parts[0]),
         "open": open_,
         "high": high,
         "low": low,
         "close": close,
-        "volume": _to_float(parts[5]),
+        "volume": None if volume_hands is None else volume_hands * _HANDS_TO_SHARES,
         "turnover": _to_float(parts[6]),
         "turnover_rate": _to_float(parts[10]) if len(parts) > 10 else None,
     }

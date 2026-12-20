@@ -81,11 +81,12 @@ def test_mairui_source_uses_today_endpoint(mairui_client):
     assert mairui_client["calls"] == [
         {"path": f"/hsstock/today/000001.SZ/5/{LICENCE}", "params": {}, "pro": False}
     ]
-    # 返回行按时间升序转成 CKLine_Unit
+    # 返回行按时间升序转成 CKLine_Unit，且成交量由「手」换算为「股」
     assert [ctime_to_str(k.time) for k in klus] == [
         "2026-12-11 09:30:00",
         "2026-12-11 09:35:00",
     ]
+    assert [k.trade_info.metric["volume"] for k in klus] == [100000.0, 100000.0]
 
     # 已落库水位（begin_date）之前的 bar 在内存丢弃：仍只调一次端点，但不重复写
     klus = list(

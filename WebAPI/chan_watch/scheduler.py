@@ -21,7 +21,7 @@ from typing import Any, Optional
 from ..chan_service import PERIOD_CANONICAL, PERIOD_MAP, resolve_sub_level
 from ..disclaimer import DISCLAIMER
 from ..notify import notifier
-from . import analyzer, chart_renderer, syncer, watch_store
+from . import analyzer, chart_renderer, screener, syncer, watch_store
 
 log = logging.getLogger("chan_watch.scheduler")
 
@@ -149,6 +149,11 @@ def mark_slot_executed(period: str, now: Optional[datetime] = None) -> None:
 
 _PERIOD_ORDER: dict[str, int] = {"5m": 0, "15m": 1, "30m": 2, "60m": 3}
 _MAX_CHUNK_BYTES = 3500
+_ACTION_LABELS: dict[str, str] = {
+    "buy_watch": "🟢 关注买点观察",
+    "sell_risk": "🔴 风险提示/止盈防守",
+    "index_alert": "🏛️ 大盘关键风向",
+}
 
 
 def _infer_direction(ev: dict[str, Any]) -> str:
@@ -273,6 +278,12 @@ def _render_target_block(target: dict[str, Any]) -> str:
             lines.append(
                 f"- <font color=\"{color}\">{icon} {head}</font>：{detail}"
             )
+    llm_review = target.get("llm_review")
+    if isinstance(llm_review, dict) and llm_review.get("reason"):
+        act_label = _ACTION_LABELS.get(str(llm_review.get("action") or ""), "交易观察")
+        conf = llm_review.get("confidence")
+        conf_part = f"（置信度 {conf}分）" if conf is not None else ""
+        lines.append(f"🧠 **交易初筛**：{act_label}{conf_part}— {llm_review['reason']}")
     return "\n".join(lines)
 
 
@@ -280,6 +291,7 @@ def _format_consolidated_alerts(
     dt: datetime,
     active_periods: list[str],
     targets: list[dict[str, Any]],
+    market_assessment: Optional[dict[str, Any]] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """将单用户本轮命中的所有指数与个股（含 5m/15m/30m）整合为结构化分组消息，按需切片防止超企微 4096 字节限制。"""
     sorted_periods = sorted(active_periods, key=lambda p: _PERIOD_ORDER.get(p, 99))
@@ -308,8 +320,18 @@ def _format_consolidated_alerts(
 
     footer = f"> 监测时间：{dt.strftime('%Y-%m-%d %H:%M')} ｜ 周期：{period_str} ｜ {DISCLAIMER}。"
 
+    banner_line: Optional[str] = None
+    if isinstance(market_assessment, dict) and (
+        market_assessment.get("market_summary") or market_assessment.get("market_regime")
+    ):
+        regime = str(market_assessment.get("market_regime") or "震荡轮动")
+        strength = str(market_assessment.get("market_strength") or "中性")
+        summary = str(market_assessment.get("market_summary") or "")
+        suffix = f" — {summary}" if summary else ""
+        banner_line = f"🌐 **大盘强弱研判**：{regime}（{strength}）{suffix}"
+
     chunks: list[dict[str, Any]] = []
-    cur_lines: list[str] = []
+    cur_lines: list[str] = [banner_line] if banner_line else []
     cur_chart_keys: list[tuple[str, str]] = []
     cur_header: Optional[str] = None
     cur_first_key = str(targets[0]["events"][0]["event_key"])
@@ -388,6 +410,10 @@ def run_once(
             "events": 0,
             "messages_sent": 0,
             "sent": 0,
+            "screened_targets": 0,
+            "passed_targets": 0,
+            "filtered_targets": 0,
+            "screener_status": "skipped",
         }
 
     # 为所有绑定企微的活跃用户确保存在默认三大指数监测
@@ -404,6 +430,10 @@ def run_once(
             "events": 0,
             "messages_sent": 0,
             "sent": 0,
+            "screened_targets": 0,
+            "passed_targets": 0,
+            "filtered_targets": 0,
+            "screener_status": "skipped",
         }
 
     # 按 (code, period) 缓存 K 线和 CChan 结果，避免多用户重复同步/计算
@@ -549,13 +579,75 @@ def run_once(
                     )
                     t_entry["events"].append(ev)
 
+    screened_targets = 0
+    passed_targets = 0
+    filtered_targets = 0
+    screener_status = "skipped"
+
     if not dry_run:
         hhmm = dt.strftime("%H:%M")
+        # 跨用户按标的代码去重汇总本轮候选，仅调用一次 LLM 初筛（加载 intraday-trade-screener SKILL）
+        unique_map: dict[str, dict[str, Any]] = {}
+        seen_ev_keys: dict[str, set[str]] = {}
+        for target_map in user_batches.values():
+            for code, t_entry in target_map.items():
+                agg = unique_map.setdefault(
+                    code,
+                    {
+                        "code": code,
+                        "name": t_entry["name"],
+                        "target_type": t_entry["target_type"],
+                        "events": [],
+                    },
+                )
+                ek_set = seen_ev_keys.setdefault(code, set())
+                for ev in t_entry.get("events") or []:
+                    ek = str(ev.get("event_key") or "")
+                    if not ek or ek not in ek_set:
+                        if ek:
+                            ek_set.add(ek)
+                        agg["events"].append(ev)
+
+        unique_candidates = list(unique_map.values())
+        market_assessment: Optional[dict[str, Any]] = None
+        approved_codes: Optional[set[str]] = None
+        decisions_by_code: dict[str, dict[str, Any]] = {}
+        if unique_candidates:
+            screen_res = screener.screen_alert_targets(
+                unique_candidates,
+                now=dt,
+                active_periods=active_periods,
+                chan_cache=chan_cache,
+            )
+            screened_targets = len(unique_candidates)
+            screener_status = str(screen_res.get("status") or "fallback")
+            passed_targets = int(screen_res.get("passed_count") or 0)
+            filtered_targets = int(screen_res.get("filtered_count") or 0)
+            if screener_status == "ok":
+                approved_codes = set(screen_res.get("approved_codes") or set())
+                decisions_by_code = dict(screen_res.get("decisions_by_code") or {})
+                market_assessment = screen_res.get("market_assessment")
+
         for uid, target_map in user_batches.items():
-            targets = list(target_map.values())
+            if approved_codes is not None:
+                targets = []
+                for code, t_entry in target_map.items():
+                    if code not in approved_codes:
+                        continue
+                    enriched = dict(t_entry)
+                    if code in decisions_by_code:
+                        enriched["llm_review"] = decisions_by_code[code]
+                    targets.append(enriched)
+            else:
+                targets = list(target_map.values())
             if not targets:
                 continue
-            _, chunks = _format_consolidated_alerts(dt, active_periods, targets)
+            _, chunks = _format_consolidated_alerts(
+                dt,
+                active_periods,
+                targets,
+                market_assessment=market_assessment,
+            )
             for chunk in chunks:
                 chunk_images: list[dict[str, Any]] = []
                 for c_code, c_period in chunk.get("chart_keys") or []:
@@ -623,6 +715,10 @@ def run_once(
         "events": total_events,
         "messages_sent": messages_sent,
         "sent": total_events if dry_run else messages_sent,
+        "screened_targets": screened_targets,
+        "passed_targets": passed_targets,
+        "filtered_targets": filtered_targets,
+        "screener_status": screener_status,
     }
 
 
@@ -710,12 +806,14 @@ async def watch_loop() -> None:
             if due:
                 res = await asyncio.to_thread(run_once, due)
                 log.info(
-                    "chan_watch 完成一轮扫描 periods=%s targets=%s synced=%s/%s events=%s sent=%s",
+                    "chan_watch 完成一轮扫描 periods=%s targets=%s synced=%s/%s events=%s screened=%s filtered=%s sent=%s",
                     res["periods"],
                     res["targets"],
                     res.get("synced_jobs", 0),
                     res.get("synced_rows", 0),
                     res["events"],
+                    res.get("screened_targets", 0),
+                    res.get("filtered_targets", 0),
                     res["sent"],
                 )
             elif is_eod_rest_due():

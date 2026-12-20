@@ -38,6 +38,14 @@ class SkillSpec:
 
 
 _CACHE: Optional[dict[str, SkillSpec]] = None
+_BASE_DIR: Optional[str] = None
+_CACHE_SIG: Optional[tuple] = None
+
+# 角色保底激活：结构解读与单股综合分析始终携带缠论 SKILL
+_ROLE_DEFAULT_SKILLS: dict[str, tuple[str, ...]] = {
+    "structure": ("chan-theory-analysis",),
+    "analysis": ("chan-theory-analysis",),
+}
 
 
 def _parse_list_value(raw: str) -> tuple[str, ...]:
@@ -106,17 +114,43 @@ def _load_all(skills_dir: Optional[str] = None) -> dict[str, SkillSpec]:
     return skills
 
 
+def _dir_signature(base: str) -> tuple:
+    """扫描 ``<base>/*/SKILL.md`` 的 ``(目录名, st_mtime_ns)`` 用于热重载判定。"""
+    if not os.path.isdir(base):
+        return ()
+    entries: list[tuple[str, int]] = []
+    for entry in sorted(os.listdir(base)):
+        sub = os.path.join(base, entry)
+        if not os.path.isdir(sub):
+            continue
+        skill_file = os.path.join(sub, "SKILL.md")
+        if not os.path.isfile(skill_file):
+            continue
+        try:
+            mtime_ns = os.stat(skill_file).st_mtime_ns
+        except OSError:
+            continue
+        entries.append((entry, mtime_ns))
+    return tuple(entries)
+
+
 def reload_skills(skills_dir: Optional[str] = None) -> dict[str, SkillSpec]:
     """重新扫描磁盘 SKILL 目录并刷新缓存（热更新或测试用）。"""
-    global _CACHE
-    _CACHE = _load_all(skills_dir)
+    global _CACHE, _BASE_DIR, _CACHE_SIG
+    base = skills_dir or _DEFAULT_SKILLS_DIR
+    _BASE_DIR = skills_dir
+    _CACHE = _load_all(base)
+    _CACHE_SIG = _dir_signature(base)
     return _CACHE
 
 
 def _ensure_loaded() -> dict[str, SkillSpec]:
-    global _CACHE
-    if _CACHE is None:
-        _CACHE = _load_all()
+    global _CACHE, _CACHE_SIG
+    base = _BASE_DIR or _DEFAULT_SKILLS_DIR
+    sig = _dir_signature(base)
+    if _CACHE is None or sig != _CACHE_SIG:
+        _CACHE = _load_all(base)
+        _CACHE_SIG = sig
     return _CACHE
 
 
@@ -129,6 +163,61 @@ def get_skill(name: str) -> Optional[SkillSpec]:
     """按名称精确查找 SKILL。"""
     key = (name or "").strip()
     return _ensure_loaded().get(key)
+
+
+def match_skills(
+    question: str,
+    *,
+    agent_key: Optional[str] = None,
+    max_skills: int = 2,
+) -> list[SkillSpec]:
+    """按角色保底与 triggers 关键词匹配需要自动激活的 SKILL（去重，最多 max_skills 个）。"""
+    if max_skills <= 0:
+        return []
+    skills = _ensure_loaded()
+    selected: list[SkillSpec] = []
+    seen: set[str] = set()
+
+    # 1) 角色保底激活
+    for default_name in _ROLE_DEFAULT_SKILLS.get((agent_key or "").strip(), ()):
+        spec = skills.get(default_name)
+        if spec is not None and spec.name not in seen:
+            selected.append(spec)
+            seen.add(spec.name)
+            if len(selected) >= max_skills:
+                return selected
+
+    # 2) 触发词匹配（大小写不敏感子串；按命中数降序，同分按名称升序）
+    text = (question or "").lower()
+    if text:
+        scored: list[tuple[int, str, SkillSpec]] = []
+        for spec in skills.values():
+            if spec.name in seen:
+                continue
+            hits = sum(1 for kw in spec.triggers if kw and kw.lower() in text)
+            if hits > 0:
+                scored.append((hits, spec.name, spec))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        for _, _, spec in scored:
+            selected.append(spec)
+            seen.add(spec.name)
+            if len(selected) >= max_skills:
+                break
+
+    return selected
+
+
+def render_active_skills(skills: list[SkillSpec]) -> str:
+    """将已自动激活的 SKILL 正文拼接为注入 system prompt 的指导块。"""
+    if not skills:
+        return ""
+    parts = [
+        "【已自动激活的专业分析技能（SKILL）】以下技能已按当前问题与角色自动加载，请直接严格遵循其规则口径与数据工具作答（无需重复调用 load_skill 加载这些技能）："
+    ]
+    for s in skills:
+        tools_str = ", ".join(s.tools) if s.tools else "无"
+        parts.append(f"### Skill: `{s.name}`\n推荐工具：{tools_str}\n{s.content}")
+    return "\n\n".join(parts)
 
 
 def render_skill_catalog() -> str:

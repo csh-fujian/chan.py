@@ -4,7 +4,7 @@ Monitor DAO — monitor 表的 PG 持久化 + 归因/盈利计算。
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from typing import Any, Optional
 
@@ -86,11 +86,43 @@ def _ensure_tables():
                 )
                 """
             )
-            # 存量库补列（幂等）：FK ON DELETE SET NULL，删除分组时记录归「未分组」
+            # 存量库补列（幂等）：FK ON DELETE CASCADE，删除分组时级联删除组内监控记录
             cur.execute(
                 """
                 ALTER TABLE monitor
-                ADD COLUMN IF NOT EXISTS group_id INT REFERENCES monitor_group(id) ON DELETE SET NULL
+                ADD COLUMN IF NOT EXISTS group_id INT REFERENCES monitor_group(id) ON DELETE CASCADE
+                """
+            )
+            # 存量库外键迁移（幂等）：将历史 ON DELETE SET NULL 升级为 ON DELETE CASCADE
+            cur.execute(
+                """
+                DO $$
+                DECLARE
+                    c_rec RECORD;
+                    has_cascade BOOLEAN := FALSE;
+                BEGIN
+                    FOR c_rec IN
+                        SELECT c.conname, c.confdeltype
+                        FROM pg_constraint c
+                        JOIN pg_attribute a
+                          ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                        WHERE c.conrelid = 'monitor'::regclass
+                          AND c.confrelid = 'monitor_group'::regclass
+                          AND c.contype = 'f'
+                          AND a.attname = 'group_id'
+                    LOOP
+                        IF c_rec.confdeltype = 'c' THEN
+                            has_cascade := TRUE;
+                        ELSE
+                            EXECUTE format('ALTER TABLE monitor DROP CONSTRAINT %I', c_rec.conname);
+                        END IF;
+                    END LOOP;
+                    IF NOT has_cascade THEN
+                        ALTER TABLE monitor
+                        ADD CONSTRAINT monitor_group_id_fkey
+                        FOREIGN KEY (group_id) REFERENCES monitor_group(id) ON DELETE CASCADE;
+                    END IF;
+                END $$;
                 """
             )
             cur.execute(
@@ -235,6 +267,10 @@ def create_monitor(
     conn = _get_pg_conn()
     if conn is None:
         return None
+    if not monitor_start_time or not str(monitor_start_time).strip():
+        monitor_start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        monitor_start_time = _normalize_time_str(monitor_start_time)
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -359,6 +395,10 @@ def settle_monitor(monitor_id: int, sold_price: float, sold_at: str, pnl_pct: fl
     conn = _get_pg_conn()
     if conn is None:
         return None
+    if not monitor_start_time or not str(monitor_start_time).strip():
+        monitor_start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        monitor_start_time = _normalize_time_str(monitor_start_time)
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -431,6 +471,10 @@ def get_monitor(monitor_id: int) -> Optional[dict]:
     conn = _get_pg_conn()
     if conn is None:
         return None
+    if not monitor_start_time or not str(monitor_start_time).strip():
+        monitor_start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        monitor_start_time = _normalize_time_str(monitor_start_time)
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -575,17 +619,22 @@ def rename_group(group_id: int, name: str) -> bool:
 
 
 def delete_group(group_id: int) -> bool:
-    """删除分组（组内监控记录由 FK ON DELETE SET NULL 置为「未分组」，不删记录）。"""
+    """删除分组并级联删除该分组下关联的全部监控记录（含归因记录）。"""
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
         return _fallback_delete_group(group_id)
     try:
         with conn.cursor() as cur:
+            # 显式先删组内监控记录（monitor_attribution 另有 FK ON DELETE CASCADE），与 FK CASCADE 双保险
+            cur.execute("DELETE FROM monitor WHERE group_id = %s", (group_id,))
             cur.execute("DELETE FROM monitor_group WHERE id = %s", (group_id,))
             ok = cur.rowcount > 0
         conn.commit()
         return ok
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -694,6 +743,10 @@ def save_attribution(monitor_id: int, reason_type: str, evidence: str) -> Option
     conn = _get_pg_conn()
     if conn is None:
         return None
+    if not monitor_start_time or not str(monitor_start_time).strip():
+        monitor_start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        monitor_start_time = _normalize_time_str(monitor_start_time)
     try:
         with conn.cursor() as cur:
             # init.sql 侧 uq_ma_monitor_id UNIQUE(monitor_id)：重复分析需替换而非追加
@@ -797,7 +850,7 @@ def get_aggregate_profit_series() -> list[dict]:
         with KLineStore(DUCKDB_PATH, read_only=True) as store:
             for item in completed:
                 code = item["code"]
-                start_time = item["monitor_start_time"]
+                start_time = _normalize_time_str(item["monitor_start_time"])[:10]
                 entry_price = item.get("entry_price", 0)
                 if not entry_price:
                     continue
@@ -898,7 +951,7 @@ def get_profit_series(monitor_id: int) -> list[dict]:
 
     # 从 DuckDB 获取自监控开始时间以来的日线收盘价
     code = monitor["code"]
-    start_time = monitor["monitor_start_time"]
+    start_time = _normalize_time_str(monitor["monitor_start_time"])[:10]
     entry_price = monitor["entry_price"]
 
     from .config import DUCKDB_PATH
@@ -936,6 +989,30 @@ def get_profit_series(monitor_id: int) -> list[dict]:
 
 # ---- 辅助 ----
 
+def _normalize_time_str(val: Any) -> str:
+    """将 PG TIMESTAMPTZ / datetime / date / ISO 字符串归一化为本地 'YYYY-MM-DD HH:MM:SS'。"""
+    if val is None:
+        return ""
+    if isinstance(val, datetime):
+        dt = val.astimezone() if val.tzinfo is not None else val
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(val, date):
+        return val.strftime("%Y-%m-%d 00:00:00")
+    s = str(val).strip()
+    if not s:
+        return ""
+    if "T" in s or s.endswith("Z") or ("+" in s[10:]) or (len(s) > 19 and "-" in s[19:]):
+        try:
+            iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone()
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return s
+    return s
+
+
 def _row_to_dict(row, stock_name: Optional[str] = None) -> dict:
     """将 DB 行转为字典。
 
@@ -948,12 +1025,12 @@ def _row_to_dict(row, stock_name: Optional[str] = None) -> dict:
         "id": row[0],
         "code": row[1],
         "kl_type": row[2],
-        "monitor_start_time": row[3],
-        "entry_price": row[4],
+        "monitor_start_time": _normalize_time_str(row[3]),
+        "entry_price": float(row[4]) if row[4] is not None else 0.0,
         "status": row[5],
-        "sold_price": row[6],
+        "sold_price": float(row[6]) if row[6] is not None else None,
         "sold_at": row[7].isoformat() if hasattr(row[7], "isoformat") and row[7] else None,
-        "pnl_pct": row[8],
+        "pnl_pct": float(row[8]) if row[8] is not None else None,
         "created_at": row[9].isoformat() if hasattr(row[9], "isoformat") else str(row[9]),
         "name": stock_name or row[1],
     }
@@ -972,12 +1049,36 @@ def _row_to_dict(row, stock_name: Optional[str] = None) -> dict:
     return d
 
 
-def _to_ms(time_str: str) -> int:
-    """时间字符串 → 毫秒时间戳（失败返回 0）。"""
-    try:
-        return int(datetime.fromisoformat(time_str).timestamp() * 1000)
-    except Exception:
+def _to_ms(time_val: Any) -> int:
+    """时间值（datetime / date / str / ms 时间戳）→ 毫秒时间戳（失败返回 0）。"""
+    if time_val is None or time_val == "":
         return 0
+    if isinstance(time_val, (int, float)):
+        return int(time_val) if time_val > 0 else 0
+    if isinstance(time_val, datetime):
+        try:
+            return int(time_val.timestamp() * 1000)
+        except Exception:
+            return 0
+    if isinstance(time_val, date):
+        try:
+            return int(datetime(time_val.year, time_val.month, time_val.day).timestamp() * 1000)
+        except Exception:
+            return 0
+    s = str(time_val).strip()
+    if not s:
+        return 0
+    try:
+        iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+        return int(datetime.fromisoformat(iso).timestamp() * 1000)
+    except Exception:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return int(datetime.strptime(s, fmt).timestamp() * 1000)
+        except Exception:
+            continue
+    return 0
 
 
 def _fill_bsp_context(items: list[dict]) -> None:
@@ -1001,17 +1102,27 @@ def _fill_bsp_context(items: list[dict]) -> None:
 
     chan_items = [it for it in items if (it.get("source_type") or "chan") == "chan"]
     strategy_items = [it for it in items if (it.get("source_type") or "chan") == "strategy"]
+    other_items = [
+        it for it in items
+        if (it.get("source_type") or "chan") not in ("chan", "strategy")
+    ]
 
-    # chan 来源：bsp_index 回查（每 (code, kl_type) 取 monitor_start_time 前最近一条）
+    # chan 来源：bsp_date 始终优先保留用户/买卖点页传入的 monitor_start_time（避免被
+    # 重算或历史回查覆盖成几个月前的旧信号日期，也保留 30m/60m 时分）；
+    # bsp_type / direction 由 bsp_index 回查补齐，仅在 monitor_start_time 无效时兜底 bsp_date。
     try:
         conn = _get_pg_conn()
         if conn is not None:
             try:
                 with conn.cursor() as cur:
                     for it in chan_items:
+                        start_str = _normalize_time_str(it.get("monitor_start_time"))
+                        it["monitor_start_time"] = start_str
+                        start_ms = _to_ms(start_str)
+                        upper_bound = f"{start_str} 23:59:59" if len(start_str) == 10 else start_str
                         cur.execute(
                             """
-                            SELECT b.bsp_type, b.is_buy, b.bsp_date
+                            SELECT b.bsp_type, b.is_buy, b.time_key
                             FROM bsp_index b
                             LEFT JOIN stock s ON b.code = s.code
                             WHERE b.code = %s AND b.kl_type = %s AND b.time_key <= %s
@@ -1019,30 +1130,42 @@ def _fill_bsp_context(items: list[dict]) -> None:
                             ORDER BY b.time_key DESC
                             LIMIT 1
                             """.format(st_exclude=ST_EXCLUDE_SQL),
-                            (it["code"], it["kl_type"], it["monitor_start_time"]),
+                            (it["code"], it["kl_type"], upper_bound),
                         )
                         row = cur.fetchone()
                         if row:
                             it["bsp_type"] = row[0]
                             it["direction"] = "buy" if row[1] else "sell"
-                            it["bsp_date"] = _to_ms(row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2]))
+                            it["bsp_date"] = start_ms if start_ms > 0 else _to_ms(row[2])
                         else:
                             it["bsp_type"] = ""
                             it["direction"] = "buy"
-                            it["bsp_date"] = _to_ms(it["monitor_start_time"])
+                            it["bsp_date"] = start_ms
             finally:
                 conn.close()
         else:
             for it in chan_items:
+                start_str = _normalize_time_str(it.get("monitor_start_time"))
+                it["monitor_start_time"] = start_str
                 it["bsp_type"] = ""
                 it["direction"] = "buy"
-                it["bsp_date"] = _to_ms(it["monitor_start_time"])
+                it["bsp_date"] = _to_ms(start_str)
     except Exception:
         log.exception("补齐买卖点上下文失败，使用兜底值")
         for it in chan_items:
+            start_str = _normalize_time_str(it.get("monitor_start_time"))
+            it["monitor_start_time"] = start_str
             it.setdefault("bsp_type", "")
             it.setdefault("direction", "buy")
-            it.setdefault("bsp_date", _to_ms(it["monitor_start_time"]))
+            it["bsp_date"] = it.get("bsp_date") or _to_ms(start_str)
+
+    # 非 chan / strategy 来源（如 watchlist）：沿用 monitor_start_time 作为 bsp_date
+    for it in other_items:
+        start_str = _normalize_time_str(it.get("monitor_start_time"))
+        it["monitor_start_time"] = start_str
+        it.setdefault("bsp_type", "")
+        it.setdefault("direction", "buy")
+        it.setdefault("bsp_date", _to_ms(start_str))
 
     # strategy 来源：strategy_signal 按 (task_id, signal_date, code) 定位
     # （downstream spec「策略监控回查」：上下文来自信号行，非 bsp_index，任务维度）
@@ -1163,7 +1286,7 @@ def _enrich_with_real_time_pnl(items: list[dict]) -> None:
 
         for item in items:
             code = item["code"]
-            entry = item.get("entry_price") or 0
+            entry = float(item.get("entry_price") or 0)
             two = latest_two.get(code, [])
             item["current_price"] = two[0] if two else None
             # 收益率：自买卖点（入场价）起持有至今的累计涨跌
@@ -1176,11 +1299,11 @@ def _enrich_with_real_time_pnl(items: list[dict]) -> None:
             else:
                 item["change_pct"] = 0
 
-            # 监控期间极值（series 为时间降序；只取 monitor_start_time 之后的行）
-            start = item.get("monitor_start_time") or ""
+            # 监控期间极值（series 为时间降序；按日期对比以包含入场日日线）
+            start_date = _normalize_time_str(item.get("monitor_start_time"))[:10]
             highs = [
                 c for tk, c in series.get(code, [])
-                if c and entry and tk >= start
+                if c and entry and tk >= start_date
             ]
             if highs and entry:
                 item["max_profit"] = round((max(highs) - entry) / entry * 100, 2)

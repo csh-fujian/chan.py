@@ -17,7 +17,6 @@ import math
 import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from types import SimpleNamespace
 from typing import Any, Optional
 
 from ChanAnalyse.Chan import CChan
@@ -32,7 +31,7 @@ from ..bsp_ladder import cal_ladder
 from ..bsp_sure import bsp_is_sure
 from ..chan_config_store import build_conf
 from ..chan_service import PERIOD_MAP, _duckdb_path
-from ..serializer import _cfg_for, _serialize_pattern, cal_last_divergence
+from ..serializer import _cfg_for, _serialize_pattern, analyze_bi_divergence
 
 log = logging.getLogger("chan_watch.analyzer")
 
@@ -284,22 +283,79 @@ def run_chan_in_memory(
     return chan
 
 
-def _bi_divergence_flag(bi_list: list[Any], chan: Optional[Any]) -> Optional[bool]:
-    if len(bi_list) < 3:
-        return None
+def _extract_divergence_context(
+    bi_list: list[Any],
+    chan: Optional[Any],
+    zs_list: Optional[list[Any]] = None,
+    klus: Optional[list[Any]] = None,
+) -> tuple[Optional[list[Any]], Optional[list[Any]], float]:
+    """推断中枢列表、K线列表与面积阈值上限（默认 0.85）。"""
+    eff_zs = zs_list
+    eff_klus = klus
+    if chan is not None and (eff_zs is None or eff_klus is None):
+        kl_datas = getattr(chan, "kl_datas", None) or {}
+        for kl_list in kl_datas.values():
+            cand_bis = getattr(kl_list, "bi_list", None)
+            if cand_bis is bi_list or (
+                cand_bis is not None and len(cand_bis) == len(bi_list) and (not bi_list or cand_bis[-1] is bi_list[-1])
+            ):
+                if eff_zs is None:
+                    eff_zs = list(getattr(kl_list, "zs_list", None) or [])
+                if eff_klus is None and hasattr(kl_list, "klu_iter"):
+                    try:
+                        eff_klus = list(kl_list.klu_iter())
+                    except Exception:  # noqa: BLE001
+                        eff_klus = None
+                break
+
+    area_rate = 0.85
     b_conf = getattr(getattr(getattr(chan, "conf", None), "bs_point_conf", None), "b_conf", None)
-    if b_conf is not None:
-        res = cal_last_divergence(bi_list, b_conf)
-        if res is not None:
-            return res
-    # 当全局配置为 legacy (divergence_rate=inf) 时，用严格量比 0.9 + MACD_ALGO.AREA 兜底监测背驰
-    fallback_conf = SimpleNamespace(divergence_rate=0.9, macd_algo=MACD_ALGO.AREA)
-    return cal_last_divergence(bi_list, fallback_conf)
+    user_rate = getattr(b_conf, "divergence_rate", None) if b_conf is not None else None
+    if user_rate is not None:
+        try:
+            f_rate = float(user_rate)
+            if 0 < f_rate and not math.isinf(f_rate) and not math.isnan(f_rate):
+                area_rate = min(0.85, f_rate)
+        except (TypeError, ValueError):
+            pass
+    return eff_zs, eff_klus, area_rate
+
+
+def _analyze_bi_divergence(
+    bi_list: list[Any],
+    chan: Optional[Any],
+    zs_list: Optional[list[Any]] = None,
+    klus: Optional[list[Any]] = None,
+    *,
+    require_momentum_turn: bool = True,
+) -> dict[str, Any]:
+    if len(bi_list) < 3:
+        return {"diverged": None, "reason": "insufficient_bi", "mode": ""}
+    eff_zs, eff_klus, area_rate = _extract_divergence_context(
+        bi_list, chan, zs_list=zs_list, klus=klus
+    )
+    return analyze_bi_divergence(
+        bi_list,
+        zs_list=eff_zs,
+        klus=eff_klus,
+        area_rate=area_rate,
+        peak_rate=0.90,
+        require_momentum_turn=require_momentum_turn,
+    )
+
+
+def _bi_divergence_flag(
+    bi_list: list[Any],
+    chan: Optional[Any],
+    zs_list: Optional[list[Any]] = None,
+    klus: Optional[list[Any]] = None,
+) -> Optional[bool]:
+    return _analyze_bi_divergence(bi_list, chan, zs_list=zs_list, klus=klus).get("diverged")
 
 
 def _format_bi_metric(bi: Any) -> Optional[float]:
     try:
-        return float(bi.cal_macd_metric(MACD_ALGO.AREA, is_reverse=False))
+        return float(bi.cal_macd_metric(MACD_ALGO.FULL_AREA, is_reverse=False))
     except Exception:  # noqa: BLE001
         return None
 
@@ -589,11 +645,10 @@ def evaluate_events(
                     }
                 )
 
-    # 4. 与最近一个同向笔出现背驰（仅 15m/30m；5m 不推，涨跌停个股跳过背驰）
+    # 4. 与对比同向笔出现背驰（仅 15m/30m/60m；5m 不推，涨跌停个股跳过背驰）
     bi_list = list(getattr(kl_list, "bi_list", None) or [])
     if not is_5m and len(bi_list) >= 3:
         cur_bi = bi_list[-1]
-        prev_same_bi = bi_list[-3]
         latest_idx = getattr(last_klu, "idx", len(klus) - 1)
         cur_end_klu = cur_bi.get_end_klu()
         cur_end_idx = getattr(cur_end_klu, "idx", -1)
@@ -603,25 +658,42 @@ def evaluate_events(
             code, name, target_type, float(cur_end_klu.close), prev_close
         )
         if cur_end_idx >= latest_idx - 2 and not at_limit:
-            diverged = _bi_divergence_flag(bi_list, chan)
-            if diverged is True:
+            div_info = _analyze_bi_divergence(
+                bi_list, chan, zs_list=zs_list, klus=klus
+            )
+            if div_info.get("diverged") is True:
+                prev_ref_bi = div_info.get("prev_bi") or bi_list[-3]
+                mode = str(div_info.get("mode") or "3bi")
                 is_down_bi = bool(cur_bi.is_down())
-                dir_cn = "向下笔(底背驰观察)" if is_down_bi else "向上笔(顶背驰观察)"
+                is_sure = bool(getattr(cur_bi, "is_sure", False))
+                status_cn = "已确认" if is_sure else ("底背驰观察" if is_down_bi else "顶背驰观察")
+                dir_cn = f"{'向下笔' if is_down_bi else '向上笔'}({status_cn})"
                 dir_flag = "bull" if is_down_bi else "bear"
                 cat_label = "底背驰" if is_down_bi else "顶背驰"
+                ref_label = "中枢进入笔" if mode == "zs" else "前一同向笔"
+                div_kind = "中枢背驰" if mode == "zs" else "盘整背驰"
+                action_cn = "跌破" if is_down_bi else "突破"
+                bar_color_cn = "绿柱面积" if is_down_bi else "红柱面积"
                 cur_begin_t = str(cur_bi.get_begin_klu().time)
                 cur_end_t = str(cur_end_klu.time)
-                cur_m = _format_bi_metric(cur_bi)
-                prev_m = _format_bi_metric(prev_same_bi)
-                metric_note = (
-                    f"，MACD面积对比 {cur_m:.3f} vs 前同向笔 {prev_m:.3f}"
-                    if cur_m is not None and prev_m is not None
-                    else ""
-                )
+                metric_parts: list[str] = []
+                cur_area = div_info.get("cur_area")
+                prev_area = div_info.get("prev_area")
+                if cur_area is not None and prev_area is not None:
+                    metric_parts.append(f"{bar_color_cn} {cur_area:.3f} vs {prev_area:.3f}")
+                cur_peak = div_info.get("cur_peak")
+                prev_peak = div_info.get("prev_peak")
+                if cur_peak is not None and prev_peak is not None:
+                    metric_parts.append(f"峰值 {cur_peak:.3f} vs {prev_peak:.3f}")
+                cur_dif = div_info.get("cur_dif")
+                prev_dif = div_info.get("prev_dif")
+                if cur_dif is not None and prev_dif is not None:
+                    metric_parts.append(f"DIF {cur_dif:+.3f} vs {prev_dif:+.3f}")
+                metric_note = f"，{'，'.join(metric_parts)}" if metric_parts else ""
                 detail = (
                     f"当前{dir_cn}（{cur_begin_t} -> {cur_end_t}，"
-                    f"末值 {cur_bi.get_end_val():.2f}）较前一同向笔"
-                    f"（末值 {prev_same_bi.get_end_val():.2f}）出现力度背驰"
+                    f"末值 {cur_bi.get_end_val():.2f}）{action_cn}{ref_label}"
+                    f"（末值 {prev_ref_bi.get_end_val():.2f}）并出现{div_kind}"
                     f"{metric_note}"
                 )
                 events.append(
@@ -633,7 +705,7 @@ def evaluate_events(
                         "direction": dir_flag,
                         "category_label": cat_label,
                         "detail": detail,
-                        "title": f"{name}({code}) [{period}] 同向笔出现背驰",
+                        "title": f"{name}({code}) [{period}] {div_kind}出现{cat_label}",
                         "summary": f"[{period}] {detail}",
                     }
                 )

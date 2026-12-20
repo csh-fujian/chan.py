@@ -48,7 +48,7 @@ from ChanAnalyse.DataAPI.RecomputeCursor import RecomputeCursor
 
 from .bsp_store import get_snapshot, get_snapshot_fingerprint, persist_full_set
 from .bsp_context import compute_context_score
-from .bsp_grade import grade_from_feature
+from .bsp_grade import apply_limit_veto, build_prev_close_map, grade_from_feature, is_bsp_at_limit
 from .bsp_ladder import cal_ladder
 from .bsp_sure import bsp_is_sure
 from .chan_service import period_of_db_name, resolve_period, resolve_sub_level
@@ -828,6 +828,7 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
         code = getattr(chan, "code", None)
     rows: list[tuple] = []
     bsp_list = kl.bs_point_lst.getSortedBspList()
+    prev_close_map = build_prev_close_map(kl, kl_type)
     # 同一 code 的几百个买卖点共享一份三轴取数缓存，避免逐点开库连接。
     context_data = None
     if code and bsp_list:
@@ -875,7 +876,31 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
         except Exception:
             log.exception("分级推导失败（行落 NULL）: %s %s",
                           getattr(chan, "code", "?"), time_key)
+            g = None
             grade_score, grade_qual = None, None
+        # 涨跌停封板否决：未确认买点跌停 / 未确认卖点涨停 → 撤销 ·介 并压低强度分
+        try:
+            at_limit = is_bsp_at_limit(
+                str(code or ""),
+                klu,
+                prev_close_map.get(getattr(klu, "idx", -1)),
+                is_buy=bool(bsp.is_buy),
+            )
+            if at_limit and not is_sure:
+                g, entry_hit, entry_method, entry_level = apply_limit_veto(
+                    g,
+                    bool(entry_hit),
+                    entry_method,
+                    entry_level,
+                    is_buy=bool(bsp.is_buy),
+                    is_sure=is_sure,
+                    at_limit=True,
+                )
+                if g is not None:
+                    grade_score, grade_qual = g["score"], g["grade"]
+        except Exception:
+            log.exception("涨跌停封板否决失败（保留原判定）: %s %s",
+                          getattr(chan, "code", "?"), time_key)
         # 独立上下文轴（Phase 5 Task 5.5）：在 grade 之后算，内部自带异常
         # 兜底，失败只让本行 context 两列为 NULL，不影响上面的 grade_score。
         context_score, context_json = _context_columns_live(

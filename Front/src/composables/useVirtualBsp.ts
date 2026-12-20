@@ -19,6 +19,8 @@ export interface VirtualBspPoint {
   v: number
   /** true = 模拟买入，false = 模拟卖出 */
   isBuy: boolean
+  /** 来源周期（如 'D' / '30m' / 'K_DAY'） */
+  klType?: string
 }
 
 /** 虚拟买卖点状态：code 标注数据归属，供绘制端与当前图表 code 防串号比对 */
@@ -41,16 +43,16 @@ export function mapMonitorToVirtualBsp(
   for (const row of monitoring) {
     if (row.code !== code) continue
     if (!Number.isFinite(row.bsp_date) || !Number.isFinite(row.bsp_price)) continue
-    items.push({ t: row.bsp_date, v: row.bsp_price, isBuy: true })
+    items.push({ t: row.bsp_date, v: row.bsp_price, isBuy: true, klType: row.kl_type })
   }
   // 已完成 → 模拟买入点 + 模拟卖出点
   for (const row of completed) {
     if (row.code !== code) continue
     if (Number.isFinite(row.bsp_date) && Number.isFinite(row.bsp_price)) {
-      items.push({ t: row.bsp_date, v: row.bsp_price, isBuy: true })
+      items.push({ t: row.bsp_date, v: row.bsp_price, isBuy: true, klType: row.kl_type })
     }
     if (Number.isFinite(row.end_date) && Number.isFinite(row.end_price)) {
-      items.push({ t: row.end_date, v: row.end_price, isBuy: false })
+      items.push({ t: row.end_date, v: row.end_price, isBuy: false, klType: row.kl_type })
     }
   }
   return items
