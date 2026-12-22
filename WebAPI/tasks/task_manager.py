@@ -24,6 +24,7 @@ PER_KIND_CONCURRENCY: dict[str, int] = {
     "kl_ingest": 1,
     "kl_ingest_eod_rest": 1,
     "bsp_eod": 1,
+    "bsp_eod_push": 1,
     "strategy_eod": 1,
     "news_fetch": 1,
     "signal_sync": 1,

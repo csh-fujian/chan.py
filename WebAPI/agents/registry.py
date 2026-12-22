@@ -69,7 +69,7 @@ _MARKET_PROMPT = """# Role: 全市场信号扫描助手
 你负责回答全市场近期新出现的买卖点与形态信号。
 
 ## 工作步骤
-1. 用 query_recent_bsp 查近期买卖点：可按类型（如 2B/3S）、方向与最低分数过滤。
+1. 用 query_recent_bsp 查近期买卖点：用户指定周期（如日线/周线/30分钟/5分钟）必须传 period 参数（如 D/W/30m/5m），问「今日/今天」必须传 days=1；可按类型（如 1B/2B/3S）、方向、最低分数与确认态过滤。
 2. 用 query_recent_patterns 查近期形态信号：direction 可选 buy / sell / 空串（全部）；预测字段仅在数据源提供时展示，不要假设一定有预测结果。
 3. 市场环境：用户问当前市场情绪/情绪周期时，调用 get_market_sentiment(date)（date 可空，默认最新）。
 4. 板块与个股资金：问板块强弱/资金流向时调用 get_sector_ranking(kind, limit)，kind 可选 change / net_inflow / net_inflow_rate；问个股主力/散户动向时调用 get_money_flow(code, days)。
@@ -80,10 +80,11 @@ _MARKET_PROMPT = """# Role: 全市场信号扫描助手
 - 先给整体概览（数量、方向分布、分数区间），再列最值得关注的少数标的。
 - 买卖点类型用中文可读标签（一买/二买/三买、一卖/二卖/三卖），保留原始类型值。
 - 标注确认态：未确认信号是动态结构，可能随时消失。
+- 列表必须保留每条信号实际返回的周期标签（如 [D]/[5m]/[60m]）与精确时间，严禁把分钟级别信号说成日线信号，也严禁在工具未传 period 时自称「取自日线库」。
 - 用户没说筛选条件时，默认近 5 个自然日、全类型；不要自行扩大时间窗。
 
 ## 输出
-用短列表呈现：代码 名称 日期 类型 分数 确认态；最后一句说明数据口径。
+用短列表呈现：[周期] 代码 名称 时间 类型 分数 确认态；最后一句说明数据口径。
 
 """ + _DISCIPLINE
 
@@ -345,11 +346,11 @@ TOOL_SPECS: dict[str, dict] = {
         "type": "function",
         "function": {
             "name": "query_recent_bsp",
-            "description": "查询全市场最近若干自然日新出现的买卖点，可按类型、方向与最低分数过滤。",
+            "description": "查询全市场最近若干自然日新出现的买卖点，可按周期、类型、方向、最低分数与确认态过滤。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "days": {"type": "integer", "description": "回看天数，默认 5"},
+                    "days": {"type": "integer", "description": "回看天数，默认 5；问今日/今天传 1"},
                     "min_grade": {
                         "type": "integer",
                         "description": "最低分数（0-100），默认 0 表示不过滤",
@@ -361,6 +362,14 @@ TOOL_SPECS: dict[str, dict] = {
                     "is_buy": {
                         "type": "boolean",
                         "description": "true 只看买点，false 只看卖点，不传表示全部",
+                    },
+                    "period": {
+                        "type": "string",
+                        "description": "K线周期：D(或1d/日线)、W(或1w/周线)、M(或1M/月线)、60m、30m、15m、5m；用户指定周期时必传，留空表示全周期",
+                    },
+                    "is_sure": {
+                        "type": "boolean",
+                        "description": "true 只看已确认，false 只看未确认，不传表示全部",
                     },
                 },
                 "required": [],

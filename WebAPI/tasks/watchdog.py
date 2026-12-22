@@ -303,8 +303,91 @@ def run_bsp_eod(day: str | None = None, *, trigger: str = "watchdog") -> dict | 
             )
             return result
 
-        return task_manager.record(
+        run = task_manager.record(
             "bsp_eod",
+            _fn,
+            {"trigger": trigger, "target_date": target_day},
+        )
+        if isinstance(run, dict) and run.get("status") == "succeeded":
+            try:
+                from ..wecom.pushers import eod_bsp_digest
+
+                if (
+                    eod_bsp_digest.EOD_BSP_PUSH_ENABLED
+                    and has_succeeded_for_date("kl_ingest_eod_rest", target_day)
+                    and not has_succeeded_for_date("bsp_eod_push", target_day)
+                ):
+                    run_bsp_eod_push(target_day, trigger="bsp_eod", ensure_bsp=False)
+            except Exception:
+                log.exception("bsp_eod 完成后触发高分买点推送失败 (%s)", target_day)
+        return run
+    finally:
+        lock.release()
+
+
+def run_bsp_eod_push(
+    target_date: str | None = None,
+    *,
+    trigger: str = "watchdog",
+    force: bool = False,
+    ensure_bsp: bool = True,
+) -> dict | None:
+    """全级别 K 线加载完成后，补算目标 5 级别（按需）并推送高分买点到企微机器人。"""
+    from .. import incremental_engine
+    from ..wecom.pushers import eod_bsp_digest
+
+    target_day = (target_date or date.today().isoformat())[:10]
+    if not force and has_succeeded_for_date("bsp_eod_push", target_day):
+        log.info("bsp_eod_push 当日已完成，跳过 (%s)", target_day)
+        return None
+
+    lock = _acquire_lock("bsp_eod_push")
+    if lock is None:
+        log.info("bsp_eod_push 已在运行，跳过本次触发 (%s)", trigger)
+        return None
+    try:
+        if ensure_bsp:
+            stale = incremental_engine.list_stale_keys(
+                periods=list(eod_bsp_digest.TARGET_PERIODS),
+                day=target_day,
+            )
+            if stale:
+                if _has_active_run("bsp_eod"):
+                    log.info(
+                        "bsp_eod 正在运行且尚有 %d 个目标级别键待补算，延后推送 (%s)",
+                        len(stale),
+                        target_day,
+                    )
+                    return {"status": "waiting_bsp_eod", "target_date": target_day}
+                bsp_lock = _acquire_lock("bsp_eod")
+                if bsp_lock is None:
+                    log.info("bsp_eod 锁被占用，延后推送 (%s)", target_day)
+                    return {"status": "waiting_bsp_eod", "target_date": target_day}
+                try:
+                    log.info(
+                        "bsp_eod_push 前补算目标级别买卖点: day=%s stale=%d",
+                        target_day,
+                        len(stale),
+                    )
+                    incremental_engine.catch_up(
+                        periods=list(eod_bsp_digest.TARGET_PERIODS),
+                        day=target_day,
+                    )
+                finally:
+                    bsp_lock.release()
+
+        def _fn(_run_id: int) -> dict:
+            res = eod_bsp_digest.push_eod_buy_digest(
+                target_day,
+                force=force,
+                trigger=trigger,
+            )
+            if not res.get("delivered"):
+                raise RuntimeError("企微机器人未就绪或推送失败，等待重试")
+            return res
+
+        return task_manager.record(
+            "bsp_eod_push",
             _fn,
             {"trigger": trigger, "target_date": target_day},
         )
@@ -761,6 +844,55 @@ class TaskWatchdog:
         self._set_task_state("bsp_eod", "triggered", target_date=target_date)
         return {"status": "triggered", "target_date": target_date}
 
+    async def _patrol_bsp_eod_push(self, now: datetime) -> dict[str, Any]:
+        from ..wecom.pushers import eod_bsp_digest
+
+        today = now.date().isoformat()
+        if not eod_bsp_digest.EOD_BSP_PUSH_ENABLED:
+            self._set_task_state("bsp_eod_push", "disabled", target_date=today)
+            return {"status": "disabled", "target_date": today}
+
+        all_kl_done = await asyncio.to_thread(
+            has_succeeded_for_date, "kl_ingest_eod_rest", today
+        )
+        if not all_kl_done:
+            self._set_task_state("bsp_eod_push", "waiting_all_klines", target_date=today)
+            return {"status": "waiting_all_klines", "target_date": today}
+
+        already_done = (
+            ("bsp_eod_push", today) in self._completed_in_memory
+            or await asyncio.to_thread(has_succeeded_for_date, "bsp_eod_push", today)
+        )
+        if already_done:
+            self._set_task_state("bsp_eod_push", "already_done", target_date=today)
+            return {"status": "already_done", "target_date": today}
+
+        if await asyncio.to_thread(_has_active_run, "bsp_eod_push"):
+            self._set_task_state("bsp_eod_push", "already_active", target_date=today)
+            return {"status": "already_active", "target_date": today}
+
+        if await asyncio.to_thread(_has_active_run, "bsp_eod"):
+            self._set_task_state("bsp_eod_push", "waiting_bsp_eod", target_date=today)
+            return {"status": "waiting_bsp_eod", "target_date": today}
+
+        ok, reason = self._can_attempt("bsp_eod_push", today, now)
+        if not ok:
+            self._set_task_state("bsp_eod_push", reason or "cooldown", target_date=today)
+            return {"status": reason, "target_date": today}
+
+        self._record_attempt("bsp_eod_push", today, now)
+        log.info("守护进程主动发起 bsp_eod_push: target_date=%s", today)
+        run = await asyncio.to_thread(
+            run_bsp_eod_push, today, trigger="watchdog", ensure_bsp=True
+        )
+        if isinstance(run, dict) and run.get("status") == "waiting_bsp_eod":
+            self._set_task_state("bsp_eod_push", "waiting_bsp_eod", target_date=today)
+            return {"status": "waiting_bsp_eod", "target_date": today}
+        if isinstance(run, dict) and run.get("status") == "succeeded":
+            self._completed_in_memory.add(("bsp_eod_push", today))
+        self._set_task_state("bsp_eod_push", "triggered", target_date=today)
+        return {"status": "triggered", "target_date": today}
+
     async def _patrol_strategy_eod(
         self,
         now: datetime,
@@ -981,6 +1113,10 @@ class TaskWatchdog:
                         kl_ingest_just_succeeded=kl_just_succeeded,
                         app_module=app_module,
                     ),
+                ),
+                (
+                    "bsp_eod_push",
+                    lambda: self._patrol_bsp_eod_push(current),
                 ),
                 (
                     "strategy_eod",

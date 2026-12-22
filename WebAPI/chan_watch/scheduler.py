@@ -797,6 +797,21 @@ def run_eod_rest_sync_if_due(now: Optional[datetime] = None) -> dict[str, Any]:
         return {"ran": False, "reason": "failed", "error": str(exc)}
 
 
+def _trigger_post_eod_rest_bsp_push(target_date: Optional[str]) -> Optional[dict[str, Any]]:
+    """全级别 K 线同步完成后触发高分买点汇总推送（失败只记日志）。"""
+    try:
+        from ..tasks import watchdog as watchdog_mod
+
+        return watchdog_mod.run_bsp_eod_push(
+            target_date,
+            trigger="kl_ingest_eod_rest",
+            ensure_bsp=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.exception("收盘全级别同步后触发高分买点推送失败: %s", exc)
+        return {"status": "error", "error": str(exc)}
+
+
 async def watch_loop() -> None:
     """盘中缠论走势监测后台常驻循环（由 watchdog 托管）。"""
     log.info("chan_watch 后台循环已启动（tick=%ss）", CHAN_WATCH_TICK_SECONDS)
@@ -820,6 +835,11 @@ async def watch_loop() -> None:
                 eod_res = await asyncio.to_thread(run_eod_rest_sync_if_due)
                 if eod_res.get("ran"):
                     log.info("chan_watch 收盘其余股票同步完成: %s", eod_res.get("target_date"))
+                    push_res = await asyncio.to_thread(
+                        _trigger_post_eod_rest_bsp_push,
+                        eod_res.get("target_date"),
+                    )
+                    log.info("chan_watch 触发全级别高分买点推送结果: %s", push_res)
         except asyncio.CancelledError:
             log.info("chan_watch 循环收到取消信号，准备退出")
             raise
