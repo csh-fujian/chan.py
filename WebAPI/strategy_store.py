@@ -337,6 +337,9 @@ def resolve_scope_codes(
                 page=page,
                 page_size=200,
                 is_sure=bsp_query.get("is_sure"),
+                # 与买卖点页列表同口径：未指定周期时默认不展示 5m/15m，
+                # 范围固化应匹配页面所见结果
+                exclude_minor=True,
             )
             for it in result["items"]:
                 codes.append(it["code"])

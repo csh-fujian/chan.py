@@ -56,6 +56,11 @@ ENTRY_PSEUDO_TYPES: dict[str, list[str]] = {
 }
 
 
+# 买卖点页默认不展示的细级别周期（用户约定：/api/bsp 列表在未指定 kl_type 时
+# 默认排除 5 分钟与 15 分钟；显式传 kl_type=5m/15m 时仍可查）。
+MINOR_KL_TYPES: tuple[str, ...] = ("5m", "15m")
+
+
 def resolve_bsp_type(bsp_type: str) -> tuple[list[str], Optional[bool]]:
     """bsp_type 查询参数 → (原始枚举集合, is_buy 约束)。
 
@@ -339,6 +344,7 @@ def query_bsp(
     is_sure: Optional[bool] = None,
     ladder: str = "",
     entry_only: bool = False,
+    exclude_minor: bool = False,
 ) -> dict:
     """条件查询买卖点，返回 {items, total, page, page_size}。
 
@@ -365,6 +371,11 @@ def query_bsp(
     买卖点页、区间套与行业聚合仍会展示已停止分析的 ST 标的。谓词复用
     `stock_store.ST_EXCLUDE_SQL`（单一判定来源），因此 FROM 必须 LEFT JOIN
     stock——本函数原已有该 join，仅补谓词。
+
+    exclude_minor：买卖点页列表默认不展示细级别（5m / 15m）。只在未显式指定
+    kl_type 时生效（追加 `b.kl_type NOT IN ('5m', '15m')`）；显式传 kl_type=5m/15m
+    时按明确条件查询，不排除。默认 False 以兼容信号台账、企微推送、任务范围
+    固化等内部调用方（它们需要全量周期）。
     """
     _ensure_tables()
     conn = _get_pg_conn()
@@ -377,6 +388,10 @@ def query_bsp(
     if kl_type:
         conditions.append("b.kl_type = %s")
         params.append(kl_type)
+    elif exclude_minor:
+        ph = ", ".join(["%s"] * len(MINOR_KL_TYPES))
+        conditions.append(f"b.kl_type NOT IN ({ph})")
+        params.extend(MINOR_KL_TYPES)
     _date_range_conditions(date_from, date_to, conditions, params)
     if bsp_types:
         ph = ", ".join(["%s"] * len(bsp_types))
@@ -491,6 +506,7 @@ def query_bsp_aggregate(
     date_to: str = "",
     bsp_type: str = "",
     is_buy: Optional[bool] = None,
+    exclude_minor: bool = False,
 ) -> list[dict]:
     """GROUP BY 主行业聚合买卖点。
 
@@ -499,6 +515,9 @@ def query_bsp_aggregate(
 
     **ST 过滤**：与 query_bsp 同口径（`ST_EXCLUDE_SQL`），故补 LEFT JOIN stock。
     缺失该过滤会让行业聚合把已排除分析的 ST 标的计入行业信号密度。
+
+    exclude_minor：与 query_bsp 同口径——未指定 kl_type 且为 True 时排除
+    5m / 15m（买卖点页板块聚合默认不含细级别）。
     """
     _ensure_tables()
     conn = _get_pg_conn()
@@ -513,6 +532,10 @@ def query_bsp_aggregate(
     if kl_type:
         conditions.append("b.kl_type = %s")
         params.append(kl_type)
+    elif exclude_minor:
+        ph = ", ".join(["%s"] * len(MINOR_KL_TYPES))
+        conditions.append(f"b.kl_type NOT IN ({ph})")
+        params.extend(MINOR_KL_TYPES)
     _date_range_conditions(date_from, date_to, conditions, params)
     if bsp_type:
         conditions.append("b.bsp_type = %s")

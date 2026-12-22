@@ -199,6 +199,8 @@ async def bsp_list(
         is_sure=is_sure,
         ladder=ladder if ladder else "",
         entry_only=entry_only,
+        # 买卖点页列表默认不展示 5m / 15m（未指定 kl_type 时）；显式指定周期时不排除
+        exclude_minor=True,
     )
 
     items = result["items"]
@@ -270,6 +272,8 @@ async def bsp_aggregate(
         date_to=date_to if date_to else "",
         bsp_type=bsp_type if bsp_type else "",
         is_buy=is_buy,
+        # 与列表同口径：板块聚合默认不统计 5m / 15m（未指定 kl_type 时）
+        exclude_minor=True,
     )
 
 

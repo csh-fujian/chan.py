@@ -45,7 +45,9 @@ export const bspHandlers = [
       }
     }
     if (direction) list = list.filter((r) => r.direction === direction)
+    // 与后端 query_bsp(exclude_minor=True) 同口径：未指定周期时默认不展示 5m/15m
     if (klType) list = list.filter((r) => r.kl_type === klType)
+    else list = list.filter((r) => r.kl_type !== '5m' && r.kl_type !== '15m')
     if (ladder) list = list.filter((r) => r.ladder === ladder)
     if (sure === 'confirmed') list = list.filter((r) => r.is_sure === true)
     else if (sure === 'preview') list = list.filter((r) => r.is_sure === false)
