@@ -151,6 +151,7 @@ function genZs(bi: Bi[], level: 'bi' | 'seg' = 'bi'): ZS[] {
  * ladder（bsp-ladder-change 3.3）：is_sure=true → 'L4'；未确认行在 'L1'/'L2'/'L3' 轮转
  * 覆盖四态（真实形态 L4 占大头、未确认聚尾部），hover 演示可命中各级别 */
 const UNSURE_LADDERS = ['L1', 'L2', 'L3'] as const
+const UNSURE_SCORES = [67, 52, 38] as const
 let unsureIdx = 0
 function genBsp(bi: Bi[]): BspPoint[] {
   const bsp: BspPoint[] = []
@@ -160,13 +161,33 @@ function genBsp(bi: Bi[]): BspPoint[] {
     const b = bi[i]
     const isBuy = b.dir === 'UP'
     const isSure = b.is_sure
+    const uIdx = unsureIdx
+    const ladder = isSure ? 'L4' : UNSURE_LADDERS[unsureIdx++ % UNSURE_LADDERS.length]
+    const score = isSure ? 100 : UNSURE_SCORES[uIdx % UNSURE_SCORES.length]
+    const entry = isSure ? false : uIdx % 2 === 1
     bsp.push({
       t: b.begin.t,
       v: b.begin.v,
       is_buy: isBuy,
       types: [types[i % types.length]],
       is_sure: isSure,
-      ladder: isSure ? 'L4' : UNSURE_LADDERS[unsureIdx++ % UNSURE_LADDERS.length],
+      ladder,
+      entry,
+      grade: isSure
+        ? {
+            score: 100,
+            grade: '很强',
+            advice: isBuy ? '已确认成立，可按计划建仓' : '已确认成立，可按计划减仓离场',
+            confirmed: true,
+            blocked_by: null,
+          }
+        : {
+            score,
+            grade: score >= 60 ? '较强' : score >= 40 ? '一般' : '偏弱',
+            advice: score >= 60 ? '结构成立，等最后确认再动手' : '证据不足，先观察',
+            confirmed: false,
+            blocked_by: '尚未最终确认',
+          },
     })
   }
   return bsp

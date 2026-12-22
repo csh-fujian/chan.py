@@ -14,6 +14,7 @@
 import { computed } from 'vue'
 import type { LegendBar } from '@/composables/useChartLegend'
 import ChangeBadge from '@/components/ui/ChangeBadge.vue'
+import { formatSharesAsHands } from '@/utils/formatVolume'
 
 const props = defineProps<{
   /** 当前展示 K 线（悬停优先、回退最新）；null = K 线数据未就绪 */
@@ -52,8 +53,7 @@ function fmtPrice(v: number): string {
 }
 
 function fmtVolume(v: number | null): string {
-  if (v === null || !Number.isFinite(v)) return PLACEHOLDER
-  return v.toLocaleString('zh-CN')
+  return formatSharesAsHands(v)
 }
 
 /** YYYY-MM-DD HH:mm；日线 bar（时间 00:00）只显示日期 */

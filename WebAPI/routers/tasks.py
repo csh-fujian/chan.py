@@ -21,6 +21,7 @@ from fastapi.responses import StreamingResponse
 from ..auth import get_current_user
 from ..config import PG_DSN
 from ..tasks import task_manager, task_store
+from ..tasks import watchdog as watchdog_mod
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -100,6 +101,20 @@ async def _ensure_reachable() -> None:
     _require_pg()
     if not await asyncio.to_thread(task_store.is_available):
         raise HTTPException(status_code=503, detail=_NO_PG)
+
+
+@router.get("/watchdog")
+async def watchdog_status(user: dict = Depends(get_current_user)):
+    """后台任务守护进程状态（受管循环存活、巡检与补跑状态）。"""
+    return watchdog_mod.watchdog.get_status()
+
+
+@router.post("/watchdog/patrol")
+async def trigger_watchdog_patrol(user: dict = Depends(get_current_user)):
+    """手动触发一次守护进程即时巡检；需 ``manage`` 权限或管理员。"""
+    if not (user.get("is_admin") or "manage" in (user.get("perms") or [])):
+        raise HTTPException(status_code=403, detail="无管理权限")
+    return watchdog_mod.watchdog.trigger_patrol()
 
 
 @router.post("/{run_id}/cancel")

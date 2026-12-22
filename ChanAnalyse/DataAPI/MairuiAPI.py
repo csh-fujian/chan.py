@@ -80,6 +80,11 @@ _BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
 #: 证书只从环境变量读取，绝不落代码/日志。
 _LICENCE_ENV = "MAIRUI_LICENCE"
 
+#: 麦蕊 ``/hsstock/history``、``/hsindex/history``、``/hsstock/today`` 的 ``v``
+#: 字段单位均为「手（100 股）」；库内统一存「股」（与历史 BaoStock 及
+#: ``WebAPI/data/providers/mairui.py::_HANDS_TO_SHARES`` 口径一致）。
+_HANDS_TO_SHARES = 100
+
 #: 共享 HTTP 客户端默认的内层重试次数（不含首次）。灌数侧会显式设为 0，
 #: 把重试统一交给 ``download_kl.fetch_with_retry`` 的外层退避（I-5）。
 _DEFAULT_CLIENT_RETRIES = 3
@@ -542,7 +547,7 @@ def _create_item_dict(row: dict, code: str, *, k_type: KL_TYPE) -> dict | None:
         DATA_FIELD.FIELD_CLOSE: prices["c"],
     }
     if "v" in row:
-        item[DATA_FIELD.FIELD_VOLUME] = _num(row["v"])
+        item[DATA_FIELD.FIELD_VOLUME] = _num(row["v"]) * _HANDS_TO_SHARES
     if "a" in row:
         item[DATA_FIELD.FIELD_TURNOVER] = _num(row["a"])
     _repair_ohlc(item)

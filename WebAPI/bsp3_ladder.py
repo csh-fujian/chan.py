@@ -116,6 +116,7 @@ def _corroboration_axis_bsp3(bsp, sub_bs_point_lst, sub_kl=None) -> Optional[str
     最低误差买点）。判定核心直接复用 bsp_ladder 的既有函数——单点口径。
     """
     from .bsp_ladder import (
+        _corroboration_window,
         _in_window_and_same_dir,
         _sub_has_fractal_in_window,
         _sub_progress_is_early,
@@ -128,10 +129,11 @@ def _corroboration_axis_bsp3(bsp, sub_bs_point_lst, sub_kl=None) -> Optional[str
     seg = getattr(bi, 'parent_seg', None)
     if seg is None:
         return None
-    # 回抽笔单笔窗口：区间就是这一笔（bsp3_bi.idx ~ bsp3_bi.idx）
+    # 回抽笔单笔窗口：区间就是这一笔（bsp3_bi.idx ~ bsp3_bi.idx），再收敛到末端分型
     t_lo, t_hi = _sub_time_span(seg, bi.idx, bi.idx)
     if t_lo is None:
         return None
+    t_lo, t_hi = _corroboration_window(bsp, t_lo, t_hi)
 
     is_buy = bool(bsp.is_buy)
 

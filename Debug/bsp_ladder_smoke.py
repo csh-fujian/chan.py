@@ -257,6 +257,30 @@ def check_corroboration():
     r.append(("corrob no sub container → None",
               corroboration_axis(bsp, None) is None,
               corroboration_axis(bsp, None)))
+
+    # ---- 回归：佐证窗口收敛到父级末端分型（防旧买点给新极值加满分）----
+    # 父级末端分型三合并 K 线真实时间戳：pre=186 / end=188 / next=190，
+    # 前一根父级 bar 结束于 180 → 末端分型窗口 [181, 190]；c 窗口仍为 [150, 190]
+    k_prev = _Klu(180)
+    k_pre = _Klu(186)
+    k_end = _Klu(188)
+    k_next = _Klu(190)
+    k_pre.pre = k_prev
+    k_end.pre = k_pre
+    k_next.pre = k_end
+    c_pre, c_end, c_next = _Klc([k_pre]), _Klc([k_end]), _Klc([k_next])
+    _chain(c_pre, c_end, c_next)
+    k_pre.klc, k_end.klc, k_next.klc = c_pre, c_end, c_next
+    bsp_t = _Bsp(bi, is_buy=True, feats=FEAT_ALL_PASS, klu=k_end)
+
+    old_sure = _BspList(0, bsp1_sure_list=[sub_point(150)])
+    r.append(("corrob old sure point (in c window, before terminal fractal) → None",
+              corroboration_axis(bsp_t, old_sure) is None,
+              corroboration_axis(bsp_t, old_sure)))
+    new_sure = _BspList(0, bsp1_sure_list=[sub_point(189)])
+    r.append(("corrob sure point inside terminal fractal → L2-3",
+              corroboration_axis(bsp_t, new_sure) == 'L2-3',
+              corroboration_axis(bsp_t, new_sure)))
     return r
 
 

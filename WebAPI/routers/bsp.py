@@ -26,10 +26,13 @@ from ..bsp_store import (
     get_bsp_by_code,
     get_industries_for_codes,
     get_price_at,
+    get_recent_trading_days,
+    parse_bsp_sort,
     query_bsp,
     query_bsp_aggregate,
     resolve_bsp_type,
     ENTRY_PSEUDO_TYPES,
+    VALID_GRADE_QUALS,
 )
 from ..chan_service import resolve_period
 from ..incremental_engine import catch_up
@@ -48,6 +51,34 @@ def _check_date_param(value: str, name: str) -> str:
     except ValueError:
         raise HTTPException(status_code=422, detail=f"{name} 需为 YYYY-MM-DD 日期")
     return value
+
+
+def _normalize_time_param(value: str, name: str, *, is_end: bool = False) -> str:
+    """买卖点时间查询参数校验与归一化。
+
+    支持：
+    - ``YYYY-MM-DD`` → ``YYYY-MM-DD 00:00:00``（起）/ ``23:59:59``（止）
+    - ``YYYY-MM-DD HH:MM`` → 补 ``:00``（起）/ ``:59``（止）
+    - ``YYYY-MM-DD HH:MM:SS`` → 原样校验后返回
+    非法格式抛 422。
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    for fmt, suffix in (
+        ("%Y-%m-%d", " 23:59:59" if is_end else " 00:00:00"),
+        ("%Y-%m-%d %H:%M", ":59" if is_end else ":00"),
+        ("%Y-%m-%d %H:%M:%S", ""),
+    ):
+        try:
+            datetime.strptime(raw, fmt)
+            return raw + suffix
+        except ValueError:
+            continue
+    raise HTTPException(
+        status_code=422,
+        detail=f"{name} 需为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM[:SS]",
+    )
 
 
 def _to_ms(bsp_date_iso: str, time_key: str) -> int:
@@ -141,24 +172,81 @@ async def bsp_list(
     date_to: str = Query(""),
     sure: str = Query(""),
     ladder: str = Query(""),
+    grade_qual: str = Query(""),
+    grade_score_min: Optional[int] = Query(None),
+    grade_score_max: Optional[int] = Query(None),
+    time_from: str = Query(""),
+    time_to: str = Query(""),
+    change_pct_min: Optional[float] = Query(None),
+    change_pct_max: Optional[float] = Query(None),
+    sort: str = Query(""),
 ):
-    """买卖点列表（分页 + 筛选；date_from/date_to 为 YYYY-MM-DD 日期范围，
-    双端齐备按闭区间 [date_from, date_to] 匹配，只传一端单边过滤，双空不过滤）。
+    """买卖点列表（分页 + 多条件筛选 + 多条件组合排序）。
 
-    sure（bsp-sure-annotation D3）：确认状态过滤，取值 confirmed（只看已确认）/
-    preview（只看未确认）；缺省不过滤；非法取值返回 400（三态字符串与
-    direction 同风格，缺省语义显式无歧义）。
-
-    ladder（bsp-page-level-filter-and-batch-monitor D1）：确认阶梯级别过滤，
-    取值 L1/L2/L3/L4；缺省不过滤（无「未定级」桶——存量行按 is_sure 兜底后
-    必为 L4 或 L2）。过滤下推同一 WHERE，与列表「级别」列回显同口径。
-
-    响应契约 PageRes<BspRecord>：{list, total, page, page_size}，每行携带
-    is_sure（记录确认状态，spec「记录携带确认状态」）；id 为由记录自身字段
-    拼成的稳定复合键（spec「记录标识稳定」），非行号占位。
+    新增参数：
+    - ``grade_qual``：逗号分隔的证据强度定性档位（很强/较强/一般/偏弱/很弱），非法 400
+    - ``grade_score_min`` / ``grade_score_max``：强度分区间（0~100），越界或逆序 422
+    - ``time_from`` / ``time_to``：买卖点精确时间区间（YYYY-MM-DD 或 YYYY-MM-DD HH:MM[:SS]）
+    - ``change_pct_min`` / ``change_pct_max``：涨跌幅区间（%，含小数与负数），逆序 422
+    - ``sort``：多条件组合排序，如 ``grade_score:desc,change_pct:desc,bsp_time:desc``，非法 400
     """
-    _check_date_param(date_from, "date_from")
-    _check_date_param(date_to, "date_to")
+    eff_date_from = date_from if isinstance(date_from, str) else ""
+    eff_date_to = date_to if isinstance(date_to, str) else ""
+    _check_date_param(eff_date_from, "date_from")
+    _check_date_param(eff_date_to, "date_to")
+
+    eff_time_from = _normalize_time_param(
+        time_from if isinstance(time_from, str) else "", "time_from", is_end=False
+    )
+    eff_time_to = _normalize_time_param(
+        time_to if isinstance(time_to, str) else "", "time_to", is_end=True
+    )
+    if eff_time_from and eff_time_to and eff_time_from > eff_time_to:
+        raise HTTPException(status_code=422, detail="time_from 不能晚于 time_to")
+
+    eff_grade_qual_raw = grade_qual if isinstance(grade_qual, str) else ""
+    grade_quals = [t.strip() for t in eff_grade_qual_raw.split(",") if t.strip()]
+    invalid_quals = [t for t in grade_quals if t not in VALID_GRADE_QUALS]
+    if invalid_quals:
+        raise HTTPException(
+            status_code=400,
+            detail=f"grade_qual 含非法取值: {', '.join(invalid_quals)}",
+        )
+
+    eff_score_min = (
+        grade_score_min
+        if isinstance(grade_score_min, int) and not isinstance(grade_score_min, bool)
+        else None
+    )
+    eff_score_max = (
+        grade_score_max
+        if isinstance(grade_score_max, int) and not isinstance(grade_score_max, bool)
+        else None
+    )
+    for val, name in ((eff_score_min, "grade_score_min"), (eff_score_max, "grade_score_max")):
+        if val is not None and not (0 <= val <= 100):
+            raise HTTPException(status_code=422, detail=f"{name} 需在 0~100 之间")
+    if eff_score_min is not None and eff_score_max is not None and eff_score_min > eff_score_max:
+        raise HTTPException(status_code=422, detail="grade_score_min 不能大于 grade_score_max")
+
+    eff_chg_min = (
+        float(change_pct_min)
+        if isinstance(change_pct_min, (int, float)) and not isinstance(change_pct_min, bool)
+        else None
+    )
+    eff_chg_max = (
+        float(change_pct_max)
+        if isinstance(change_pct_max, (int, float)) and not isinstance(change_pct_max, bool)
+        else None
+    )
+    if eff_chg_min is not None and eff_chg_max is not None and eff_chg_min > eff_chg_max:
+        raise HTTPException(status_code=422, detail="change_pct_min 不能大于 change_pct_max")
+
+    eff_sort_raw = sort if isinstance(sort, str) else ""
+    try:
+        sort_specs = parse_bsp_sort(eff_sort_raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     is_buy = None
     if direction == "buy":
@@ -177,30 +265,33 @@ async def bsp_list(
     elif isinstance(sure, str) and sure != "":
         raise HTTPException(status_code=400, detail="sure 需为 confirmed 或 preview")
 
-    # 过滤下推（2.3/2.6）：keyword/kl_type/bsp_type/direction/date_from~date_to
-    # 同一 WHERE，COUNT 与分页共用，total = 过滤后总数；无命中 list=[] 且 total=0
-    # bsp_type 支持方向化标签（2B/3S/PZ-B...，design D11）与原始枚举直传，
-    # 以及介入点伪类型（entry/entry1/entry2/entry3，chan-entry-point-candidate
-    # 4.3：翻译为 entry_point=TRUE + 家族类型约束，方向由行自身 is_buy 承载）
     bsp_types, label_is_buy = resolve_bsp_type(bsp_type) if bsp_type else ([], None)
     if label_is_buy is not None:
         is_buy = label_is_buy  # 标签自带方向语义，覆盖 direction 参数
     entry_only = bool(bsp_type) and bsp_type in ENTRY_PSEUDO_TYPES
 
     result = query_bsp(
-        kl_type=kl_type if kl_type else "",
-        date_from=date_from if date_from else "",
-        date_to=date_to if date_to else "",
+        kl_type=kl_type if isinstance(kl_type, str) and kl_type else "",
+        date_from=eff_date_from,
+        date_to=eff_date_to,
         bsp_types=bsp_types,
         is_buy=is_buy,
-        keyword=keyword if keyword else "",
+        keyword=keyword if isinstance(keyword, str) and keyword else "",
         page=page,
         page_size=page_size,
         is_sure=is_sure,
-        ladder=ladder if ladder else "",
+        ladder=ladder if isinstance(ladder, str) and ladder else "",
         entry_only=entry_only,
         # 买卖点页列表默认不展示 5m / 15m（未指定 kl_type 时）；显式指定周期时不排除
         exclude_minor=True,
+        grade_quals=grade_quals or None,
+        grade_score_min=eff_score_min,
+        grade_score_max=eff_score_max,
+        time_from=eff_time_from,
+        time_to=eff_time_to,
+        change_pct_min=eff_chg_min,
+        change_pct_max=eff_chg_max,
+        sort_specs=sort_specs or None,
     )
 
     items = result["items"]
@@ -208,12 +299,16 @@ async def bsp_list(
     # 行业（rank≤3）按页批量单条 SQL（替代 N+1）
     industries_map = get_industries_for_codes([i["code"] for i in items])
 
-    # 现价/涨跌幅按页批量取 DuckDB 最新两根 K 线；失败降级 0（列表照常渲染）
-    price_map = fetch_current_prices([(i["code"], i["kl_type"]) for i in items])
+    # 若 store 已通过 px CTE 联查回填 current_price/change_pct，则直接复用避免重复查 DuckDB
+    has_inline_prices = bool(items) and "current_price" in items[0] and "change_pct" in items[0]
+    price_map = {} if has_inline_prices else fetch_current_prices([(i["code"], i["kl_type"]) for i in items])
 
     records = []
     for it in items:
-        current_price, change_pct = price_map.get((it["code"], it["kl_type"]), (0.0, 0.0))
+        if "current_price" in it and "change_pct" in it:
+            current_price, change_pct = float(it["current_price"]), float(it["change_pct"])
+        else:
+            current_price, change_pct = price_map.get((it["code"], it["kl_type"]), (0.0, 0.0))
         records.append({
             "id": _record_id(it),  # 稳定复合键（D4，替代行号占位）
             "code": it["code"],
@@ -335,6 +430,14 @@ async def bsp_price_at(
             detail=f"{code} 在 {time} 之前无 {kl_type} K 线数据",
         )
     return result
+
+
+@router.get("/trading-days")
+async def bsp_recent_trading_days(
+    days: int = Query(2, ge=1, le=30, description="最近 N 个交易日（含当日，若当日为交易日）"),
+):
+    """返回最近 N 个 A 股交易日及对应时间范围（优先 PG/麦蕊交易日历，回退 exchange_calendars XSHG，再回退工作日）。"""
+    return await asyncio.to_thread(get_recent_trading_days, days)
 
 
 @router.get("/{code}")

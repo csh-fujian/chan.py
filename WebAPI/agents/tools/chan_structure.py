@@ -131,7 +131,15 @@ def _render_bsp(ctx: dict) -> Optional[str]:
     for i, bsp in enumerate(ctx.get("bsp", [])[-CTX_BSP:], 1):
         kind = "买" if bsp["is_buy"] else "卖"
         types = "/".join(bsp.get("types") or [])
-        rows.append(f"  {i}. {kind} {types} @{_fmt_ts(bsp['t'])} 价格={bsp['v']}")
+        meta: list[str] = []
+        if bsp.get("is_sure") is not None:
+            meta.append("已确认" if bsp["is_sure"] else "未确认")
+        grade = bsp.get("grade")
+        score = grade.get("score") if isinstance(grade, dict) else None
+        if score is not None:
+            meta.append(f"评分={score}")
+        suffix = f"（{' '.join(meta)}）" if meta else ""
+        rows.append(f"  {i}. {kind} {types} @{_fmt_ts(bsp['t'])} 价格={bsp['v']}{suffix}")
     if not rows:
         return None
     return "\n".join(["六、买卖点:", *rows])

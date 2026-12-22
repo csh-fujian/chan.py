@@ -30,41 +30,92 @@ function render() {
   if (!props.series || props.series.length === 0) return
   const p = getEchartsPalette()
   const values = props.series.map((pt) => pt.value)
-  // 分段着色模式（D8）：>0 红 / <0 绿（visualMap 覆盖逐段线色）；缺省整条红系
+  // 分段着色模式（D8）：>0 红 / <0 绿；缺省整条红系
   const split = props.splitColor === true
+  const hasPos = values.some((v) => v > 0)
+  const hasNeg = values.some((v) => v < 0)
+
+  let lineStyle: Record<string, unknown> = { color: p.rise, width: 2.2 }
+  let itemStyle: Record<string, unknown> = { color: p.rise, borderColor: p.symbolBorder, borderWidth: 2 }
+  let areaStyle: Record<string, unknown> = {
+    color: {
+      type: 'linear',
+      x: 0, y: 0, x2: 0, y2: 1,
+      colorStops: [
+        { offset: 0, color: 'rgba(246,70,93,0.22)' },
+        { offset: 1, color: 'rgba(246,70,93,0)' },
+      ],
+    },
+  }
+  let visualMap: Record<string, unknown> | undefined
+
+  if (split) {
+    if (hasNeg && !hasPos) {
+      // 全亏/负值：整条线与阴影统一绿色
+      lineStyle = { color: p.fall, width: 2.2 }
+      itemStyle = { color: p.fall, borderColor: p.symbolBorder, borderWidth: 2 }
+      areaStyle = {
+        origin: 'auto',
+        color: {
+          type: 'linear',
+          x: 0, y: 0, x2: 0, y2: 1,
+          colorStops: [
+            { offset: 0, color: 'rgba(46,189,133,0.04)' },
+            { offset: 1, color: 'rgba(46,189,133,0.22)' },
+          ],
+        },
+      }
+    } else if (hasPos && !hasNeg) {
+      // 全盈/正值：整条线与阴影统一红色
+      lineStyle = { color: p.rise, width: 2.2 }
+      itemStyle = { color: p.rise, borderColor: p.symbolBorder, borderWidth: 2 }
+      areaStyle = {
+        origin: 'auto',
+        color: {
+          type: 'linear',
+          x: 0, y: 0, x2: 0, y2: 1,
+          colorStops: [
+            { offset: 0, color: 'rgba(246,70,93,0.22)' },
+            { offset: 1, color: 'rgba(246,70,93,0.02)' },
+          ],
+        },
+      }
+    } else if (!hasPos && !hasNeg) {
+      // 全零：中性灰
+      lineStyle = { color: p.axisLabelDim, width: 2.2 }
+      itemStyle = { color: p.axisLabelDim, borderColor: p.symbolBorder, borderWidth: 2 }
+      areaStyle = { origin: 'auto', opacity: 0.08, color: p.axisLabelDim }
+    } else {
+      // 正负混杂：不硬编码 color，交给 visualMap 分段着红/绿
+      lineStyle = { width: 2.2 }
+      itemStyle = { borderColor: p.symbolBorder, borderWidth: 2 }
+      areaStyle = { origin: 'auto', opacity: 0.16 }
+      // 注意：必须含一个有限 value 段（value: 0），避免 echarts 5.6 piecewise
+      // getVisualGradient colorStopsInRange[0] 越界报错
+      visualMap = {
+        show: false,
+        type: 'piecewise',
+        dimension: 1,
+        pieces: [
+          { lt: 0, color: p.fall },
+          { value: 0, color: p.fall },
+          { gt: 0, color: p.rise },
+        ],
+      }
+    }
+  }
+
   const seriesOption: Record<string, unknown> = {
     type: 'line',
     smooth: true,
     symbol: 'circle',
     symbolSize: 6,
-    showSymbol: false,
+    showSymbol: props.series.length <= 2,
     data: values,
-    // 收益曲线恒为红系（语义色，主题无关；spec「主题无关的语义色」）；
-    // splitColor 模式下逐段着色由 visualMap 覆盖（D8 红涨绿跌）
-    lineStyle: { color: p.rise, width: 2.2 },
-    itemStyle: { color: p.rise, borderColor: p.symbolBorder, borderWidth: 2 },
+    lineStyle,
+    itemStyle,
     emphasis: { focus: 'series' },
-    areaStyle: split
-      ? {
-          color: {
-            type: 'linear',
-            x: 0, y: 0, x2: 0, y2: 1,
-            colorStops: [
-              { offset: 0, color: 'rgba(246,70,93,0.16)' },
-              { offset: 1, color: 'rgba(46,189,133,0.10)' },
-            ],
-          },
-        }
-      : {
-          color: {
-            type: 'linear',
-            x: 0, y: 0, x2: 0, y2: 1,
-            colorStops: [
-              { offset: 0, color: 'rgba(246,70,93,0.22)' },
-              { offset: 1, color: 'rgba(246,70,93,0)' },
-            ],
-          },
-        },
+    areaStyle,
     markLine: {
       silent: true,
       symbol: 'none',
@@ -80,7 +131,7 @@ function render() {
       backgroundColor: p.tooltipBg,
       borderColor: p.tooltipBorder,
       textStyle: { color: p.tooltipText, fontSize: 12 },
-      valueFormatter: (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`,
+      valueFormatter: (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(2)}%`,
     },
     xAxis: {
       type: 'category',
@@ -104,22 +155,8 @@ function render() {
     },
     series: [seriesOption],
   }
-  if (split) {
-    // visualMap piecewise 分段着色（D8）：>0 红、<0 绿（=0 归入红段边界，不单独成段）。
-    // 注意：必须含一个有限 value 段（value: 0）。echarts 5.6 的 piecewise 若 pieces
-    // 仅有 gt/lte 两段（边界均为 ±Infinity），getVisualMeta 产出的 stops 为空数组，
-    // LineView 渲染时 getVisualGradient 内 colorStopsInRange[0] 越界，
-    // 抛 "Cannot read properties of undefined (reading 'coord')" 且中断整个
-    // mounted flush 队列（同页 ElTable/ElTableHeader 连带渲染失败 → 表格空白）。
-    option.visualMap = {
-      show: false,
-      type: 'piecewise',
-      pieces: [
-        { lt: 0, color: p.fall },
-        { value: 0, color: p.fall },
-        { gt: 0, color: p.rise },
-      ],
-    }
+  if (visualMap) {
+    option.visualMap = visualMap
   }
   setOption(option)
 }

@@ -26,13 +26,18 @@ from ChanAnalyse.KLine.KLine_Unit import CKLine_Unit
 from .CommonStockAPI import CCommonStockApi
 
 
-def create_item_dict(row, autype):
+#: 东财个股接口 ``stock_zh_a_hist`` 成交量单位为「手」，库内统一存「股」。
+_HANDS_TO_SHARES = 100
+
+
+def create_item_dict(row, autype, volume_scale: int = 1):
     """
     将 DataFrame 行转换为 K 线单元所需的字典格式
 
     参数:
         row: DataFrame 的一行数据（pd.Series 或类似字典的对象）
         autype: 复权类型
+        volume_scale: 成交量换算系数（东财个股返回「手」传 100，新浪指数已是「股」传 1）
 
     返回:
         {DATA_FIELD: 值} 字典
@@ -71,7 +76,7 @@ def create_item_dict(row, autype):
     item[DATA_FIELD.FIELD_HIGH] = str2float(row['最高'])
     item[DATA_FIELD.FIELD_LOW] = str2float(row['最低'])
     item[DATA_FIELD.FIELD_CLOSE] = str2float(row['收盘'])
-    item[DATA_FIELD.FIELD_VOLUME] = str2float(row['成交量'])
+    item[DATA_FIELD.FIELD_VOLUME] = str2float(row['成交量']) * volume_scale
     item[DATA_FIELD.FIELD_TURNOVER] = str2float(row.get('成交额', 0))
 
     # 换手率可能不存在，存在时才添加
@@ -160,8 +165,10 @@ class CAkshare(CCommonStockApi):
 
         # 遍历每一行生成K线单元
         # _ 是 Python 约定，表示不使用的变量（这里忽略行索引）
+        # 东财个股 stock_zh_a_hist 返回「手」，新浪指数 stock_zh_index_daily 返回「股」
+        volume_scale = _HANDS_TO_SHARES if self.is_stock else 1
         for _, row in df.iterrows():
-            yield CKLine_Unit(create_item_dict(row, self.autype))
+            yield CKLine_Unit(create_item_dict(row, self.autype, volume_scale=volume_scale))
 
     def SetBasciInfo(self):
         """

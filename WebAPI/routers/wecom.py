@@ -74,6 +74,13 @@ class BlockedBody(BaseModel):
     blocked: bool
 
 
+class EodBspDigestBody(BaseModel):
+    target_date: Optional[str] = None
+    force: bool = False
+    dry_run: bool = False
+    ensure_bsp: bool = False
+
+
 # ---------------------------------------------------------------------------
 # 小工具
 # ---------------------------------------------------------------------------
@@ -530,3 +537,46 @@ async def wecom_logs(
         _read_interaction_logs, user_id, date, level, capped
     )
     return {"items": items}
+
+
+@router.post("/push/eod-bsp-digest")
+async def wecom_push_eod_bsp_digest(
+    body: EodBspDigestBody = Body(default_factory=EodBspDigestBody),
+    current_user: dict = Depends(require_manage),
+):
+    """手动预览或推送全级别（月/周/日 ≥60，60m/30m >65）买点汇总到企微机器人。"""
+    if body.target_date:
+        try:
+            datetime.strptime(body.target_date[:10], "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=422, detail="target_date 需为 YYYY-MM-DD")
+
+    from ..wecom.pushers import eod_bsp_digest
+
+    if body.dry_run:
+        return await asyncio.to_thread(
+            eod_bsp_digest.push_eod_buy_digest,
+            body.target_date,
+            force=body.force,
+            dry_run=True,
+            trigger="manual_api",
+        )
+
+    if body.ensure_bsp:
+        from ..tasks import watchdog as watchdog_mod
+
+        return await asyncio.to_thread(
+            watchdog_mod.run_bsp_eod_push,
+            body.target_date,
+            trigger="manual_api",
+            force=body.force,
+            ensure_bsp=True,
+        )
+
+    return await asyncio.to_thread(
+        eod_bsp_digest.push_eod_buy_digest,
+        body.target_date,
+        force=body.force,
+        dry_run=False,
+        trigger="manual_api",
+    )

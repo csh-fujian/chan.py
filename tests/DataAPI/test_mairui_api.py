@@ -132,7 +132,7 @@ def test_get_kl_data_maps_fields_to_ckline_unit(api_calls):
     assert (klu.open, klu.high, klu.low, klu.close) == (10.20, 10.40, 10.10, 10.30)
     assert (klu.time.year, klu.time.month, klu.time.day) == (2026, 12, 11)
     assert (klu.time.hour, klu.time.minute) == (10, 30)
-    assert klu.trade_info.metric[DATA_FIELD.FIELD_VOLUME] == 1200
+    assert klu.trade_info.metric[DATA_FIELD.FIELD_VOLUME] == 120000.0
     assert klu.trade_info.metric[DATA_FIELD.FIELD_TURNOVER] == 12360.0
     # pc/sf 是麦蕊 K 线语义（前收价/停牌标志），CKLine_Unit 无对应字段
     assert not hasattr(klu, "pc")
@@ -273,3 +273,17 @@ def test_date_bounds_are_compact_ymd(api_calls):
         begin_date="2024-01-01", end_date="2024-01-31 15:00:00",
     ))
     assert calls[-1]["params"] == {"st": "20240101", "et": "20240131150000"}
+
+
+def test_index_and_zero_volume_scaled_to_shares(api_calls):
+    _, response = api_calls
+    response["rows"] = [
+        {"t": "2026-12-17", "o": 3600.0, "h": 3630.0, "l": 3590.0, "c": 3616.0, "v": 0, "a": 100.0},
+        {"t": "2026-12-18", "o": 3610.0, "h": 3630.0, "l": 3600.0, "c": 3619.74, "v": 423009350, "a": 620427172292.1},
+    ]
+
+    klus = consume(CMairui("sh.000001", k_type=KL_TYPE.K_DAY))
+
+    assert len(klus) == 2
+    assert klus[0].trade_info.metric[DATA_FIELD.FIELD_VOLUME] == 0.0
+    assert klus[1].trade_info.metric[DATA_FIELD.FIELD_VOLUME] == 42300935000.0

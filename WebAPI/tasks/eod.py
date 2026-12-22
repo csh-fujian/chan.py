@@ -423,7 +423,34 @@ def _notify_failure(kind: str, error: BaseException) -> None:
         log.exception("任务失败通知发送失败: %s", kind)
 
 
-def run_post_chain(today: str) -> None:
+def _run_date_matches(run: dict, target_date: str) -> bool:
+    """判断 task_run 记录是否归属 ``target_date``（优先 params.target_date，其次 started_at/ended_at）。"""
+    params = run.get("params") or {}
+    if isinstance(params, dict) and params.get("target_date") == target_date:
+        return True
+    for key in ("started_at", "ended_at"):
+        ts = run.get(key)
+        if ts is None:
+            continue
+        try:
+            if datetime.fromtimestamp(float(ts) / 1000.0).date().isoformat() == target_date:
+                return True
+        except (TypeError, ValueError, OSError):
+            continue
+    return False
+
+
+def _has_succeeded_on_date(kind: str, target_date: str) -> bool:
+    """查询 ``kind`` 在 ``target_date`` 是否已有 ``succeeded`` 记录；查询失败返回 False。"""
+    try:
+        runs = task_store.list_runs(kind, "succeeded", 10)
+    except Exception:
+        log.exception("查询任务成功记录失败: kind=%s", kind)
+        return False
+    return any(_run_date_matches(run, target_date) for run in (runs or []))
+
+
+def run_post_chain(today: str, *, skip_succeeded_today: bool = False) -> None:
     """日终后链：无当日日线则记 skipped；否则顺序执行且单步失败不中断。"""
     if not has_today_daily_bar(today):
         log.warning("当日（%s）无日线，跳过信号同步/结果评估/日终预警", today)
@@ -431,6 +458,9 @@ def run_post_chain(today: str) -> None:
         return
 
     for kind, fn in POST_STEPS:
+        if skip_succeeded_today and _has_succeeded_on_date(kind, today):
+            log.info("日终链路步骤当日已成功，跳过: %s (%s)", kind, today)
+            continue
         try:
             task_manager.record(
                 kind, lambda run_id, _fn=fn, _today=today: _fn(_today)
@@ -457,16 +487,23 @@ def _has_active_ingest() -> bool:
     return False
 
 
-async def _run_scheduled_ingest() -> None:
-    """到点灌数；已有排队/运行任务时跳过本次，避免与手动灌数并发写 DuckDB。"""
+async def _run_scheduled_ingest(params: dict | None = None) -> bool:
+    """到点/补跑灌数；已有排队/运行任务时跳过本次，避免与手动灌数并发写 DuckDB。"""
     if await asyncio.to_thread(_has_active_ingest):
         log.warning("已有灌数任务在排队或运行，跳过本次定时灌数")
-        return
+        return False
     try:
-        await asyncio.to_thread(task_manager.record, "kl_ingest", run_kl_ingest)
+        if params is None:
+            await asyncio.to_thread(task_manager.record, "kl_ingest", run_kl_ingest)
+        else:
+            await asyncio.to_thread(
+                task_manager.record, "kl_ingest", run_kl_ingest, params
+            )
+        return True
     except Exception as e:
         log.exception("日终链路步骤失败: kl_ingest")
         _notify_failure("kl_ingest", e)
+        return False
 
 
 async def eod_loop() -> None:

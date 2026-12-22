@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from ..wecom import session_store
 from ..wecom import settings as wecom_settings
-from . import context
+from . import context, skill_loader
 from .registry import effective_agents
 from .router import RouteResult, route
 from .runner import TIMEOUT_TEXT, AgentRunResult, run_agent
@@ -354,8 +354,15 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
     spec = agents[route_result.agent_key]
     today = time.strftime("%Y-%m-%d")
     messages = await asyncio.to_thread(
-        context.build_messages, session, history, text, spec, today, role
+        lambda: context.build_messages(
+            session, history, text, spec, today, role, include_skills=True
+        )
     )
+    active_skill_names = [
+        s.name for s in skill_loader.match_skills(text, agent_key=spec.key)
+    ]
+    if active_skill_names:
+        log.info("自动激活 SKILL: agent=%s skills=%s", spec.key, active_skill_names)
     timeout = await asyncio.to_thread(_llm_timeout, user, role)
 
     # ---- 线程增量 → 事件循环队列 → 异步 on_delta（有序无损） ----
@@ -380,7 +387,17 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             # run_agent 内部已按 deadline 兜底工具/流；这里再加一层硬上限，
             # 保证等待线程本身有界，取消时尽快释放 LLM 并发许可。
             run_result = await asyncio.wait_for(
-                asyncio.to_thread(run_agent, spec, messages, role, emit, timeout),
+                asyncio.to_thread(
+                    lambda: run_agent(
+                        spec,
+                        messages,
+                        role,
+                        emit,
+                        timeout,
+                        user_id=user_id,
+                        enable_skills=True,
+                    )
+                ),
                 timeout=timeout + 5,
             )
     except asyncio.TimeoutError:

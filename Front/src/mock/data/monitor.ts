@@ -74,17 +74,17 @@ export function renameGroup(id: number, name: string) {
   g.name = n
 }
 
-/** 删除分组：组内监控记录 group_id 置 null（归入「未分组」，D1 SET NULL 语义） */
+/** 删除分组：级联删除组内全部监控记录（与后端 ON DELETE CASCADE 一致） */
 export function removeGroup(id: number) {
   const idx = monitorGroups.findIndex((x) => x.id === id)
   if (idx < 0) throw new Error(`分组 ${id} 不存在`)
   monitorGroups.splice(idx, 1)
-  monitorItems.forEach((r) => {
-    if (r.group_id === id) r.group_id = null
-  })
-  completedItems.forEach((r) => {
-    if (r.group_id === id) r.group_id = null
-  })
+  for (let i = monitorItems.length - 1; i >= 0; i--) {
+    if (monitorItems[i].group_id === id) monitorItems.splice(i, 1)
+  }
+  for (let i = completedItems.length - 1; i >= 0; i--) {
+    if (completedItems[i].group_id === id) completedItems.splice(i, 1)
+  }
 }
 
 /** 重排分组顺序：按 ids 全量覆盖（下标即新序），未列出的保持在末尾 */

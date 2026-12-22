@@ -283,7 +283,8 @@ async def list_stocks_endpoint(
 ):
     """股票列表（筛选 + 分页）。"""
     try:
-        return list_stocks(
+        return await asyncio.to_thread(
+            list_stocks,
             q=q,
             exchange=exchange,
             industry=industry,

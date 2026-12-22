@@ -15,5 +15,5 @@ const cls = computed(() => {
   return 'change-badge--flat'
 })
 
-const sign = computed(() => (props.value > 0 ? '+' : ''))
+const sign = computed(() => (props.value > 0 ? '+' : props.value < 0 ? '-' : ''))
 </script>

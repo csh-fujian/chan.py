@@ -36,7 +36,7 @@ from datetime import date, datetime
 import pandas as pd
 
 from ChanAnalyse.Common.CEnum import KL_TYPE, autype_for
-from ChanAnalyse.Common.func_util import is_index_code
+from ChanAnalyse.Common.func_util import index_display_name, is_index_code
 from ChanAnalyse.DataAPI.IngestUtil import (
     DEFAULT_BAR_LAG_MINUTES,
     DEFAULT_SOURCE,
@@ -134,8 +134,23 @@ def sync_pg_stock_master(code, kl_type_name, autype_name) -> None:
         log.debug("[%s] 跳过 PG 同步（导入失败）：%s", code, e)
         return
     try:
-        board = stock_store.INDEX_BOARD if stock_store.is_index_code(code) else ""
-        outcome = stock_store.ensure_stock_row(code=code, board=board)
+        is_idx = stock_store.is_index_code(code)
+        board = stock_store.INDEX_BOARD if is_idx else ""
+        name = index_display_name(code) if is_idx else ""
+        exchange = (
+            {"sh": "上交所", "sz": "深交所", "bj": "北交所"}.get(
+                code.split(".", 1)[0].lower(), ""
+            )
+            if is_idx
+            else ""
+        )
+        outcome = stock_store.ensure_stock_row(
+            code=code,
+            name=name,
+            exchange=exchange,
+            board=board,
+            overwrite_name=is_idx and bool(name),
+        )
         if outcome == "no-pg":
             log.debug("[%s] 跳过 PG 同步（PG 不可达）", code)
             return

@@ -41,6 +41,7 @@ from .screening import screener_store
 from .signals import sync as signal_sync
 from .tasks import task_manager
 from .tasks.eod import _seconds_until
+from .tasks.watchdog import watchdog
 
 log = logging.getLogger("meta_sync_scheduler")
 bsp_log = logging.getLogger("bsp_scheduler")
@@ -136,20 +137,12 @@ async def _bsp_eod_loop() -> None:
     入口选择：服务内日终调度为主（与 _meta_sync_scheduler 同模式），CLI
     `python -m WebAPI.incremental_engine --eod` 为 cron 兜底，两入口共用同一实现。
     """
-    from .incremental_engine import mark_eod_ok, run_eod_pipeline
+    from .tasks import watchdog as watchdog_mod
 
     while True:
         await asyncio.sleep(_seconds_until(BSP_EOD_AT))
         try:
-            result = await asyncio.to_thread(run_eod_pipeline)
-            failed = result.get("failed") or []
-            if failed:
-                bsp_log.warning(
-                    "eod pipeline had %d failure(s), not marking eod ok", len(failed)
-                )
-            else:
-                mark_eod_ok()
-            bsp_log.info("eod pipeline: scanned=%s updated=%s", result["scanned"], result["updated"])
+            await asyncio.to_thread(watchdog_mod.run_bsp_eod, trigger="schedule")
         except asyncio.CancelledError:
             bsp_log.info("bsp eod loop cancelled")
             raise
@@ -188,14 +181,12 @@ async def _strategy_eod_loop() -> None:
     bsp 日终流水线（设计 D4「失败互不影响」）。只扫 persistent 任务
     （test 任务不参与日终调度）。
     """
+    from .tasks import watchdog as watchdog_mod
+
     while True:
         await asyncio.sleep(_seconds_until(BSP_EOD_AT))
         try:
-            result = await asyncio.to_thread(_run_strategy_eod)
-            strategy_log.info(
-                "strategy eod: tasks=%s scanned=%s updated=%s failed=%s",
-                result["tasks"], result["scanned"], result["updated"], result["failed"],
-            )
+            await asyncio.to_thread(watchdog_mod.run_strategy_eod, trigger="schedule")
         except asyncio.CancelledError:
             strategy_log.info("strategy eod loop cancelled")
             raise
@@ -239,17 +230,6 @@ async def _lifespan(app: FastAPI):
         await asyncio.to_thread(system_store.ensure_permission_seeds)
     except Exception:
         log.exception("权限种子初始化失败，服务继续启动")
-    tasks = [asyncio.create_task(_meta_sync_scheduler())]
-    if BSP_CATCHUP_ENABLED:
-        tasks.append(asyncio.create_task(_bsp_tick_loop()))
-        tasks.append(asyncio.create_task(_bsp_eod_loop()))
-    else:
-        bsp_log.info("bsp catch-up scheduler disabled (BSP_CATCHUP_ENABLED=0)")
-    # 策略扫描日终调度（strategy-signal-page design D4）：独立开关，bsp 关闭不影响
-    if STRATEGY_SCAN_ENABLED:
-        tasks.append(asyncio.create_task(_strategy_eod_loop()))
-    else:
-        strategy_log.info("strategy scan scheduler disabled (STRATEGY_SCAN_ENABLED=0)")
     # 任务管理器（design D13）：清理遗留 running 行并启动队列消费协程；
     # 路由器通过 app.state.task_manager 也能取到同一实例。
     try:
@@ -267,33 +247,77 @@ async def _lifespan(app: FastAPI):
             log.info("已将 %d 条选股运行对齐到任务终态", reconciled)
     except Exception:
         log.exception("选股运行状态对齐失败，其余服务继续")
-    # 信号同步循环（design D2 / D13）：SIGNAL_SYNC_ENABLED=0 时关闭（回滚手段）。
-    if signal_sync.SIGNAL_SYNC_ENABLED:
-        tasks.append(asyncio.create_task(signal_sync.sync_loop()))
-    else:
-        log.info("signal sync scheduler disabled (SIGNAL_SYNC_ENABLED=0)")
-    # 盘中行情规则调度：只在交易时段评估，ALERT_QUOTE_ENABLED=0 时关闭。
-    if alert_engine.ALERT_QUOTE_ENABLED:
-        tasks.append(asyncio.create_task(_alert_quote_loop()))
-    else:
-        quote_log.info("alert quote scheduler disabled (ALERT_QUOTE_ENABLED=0)")
-    # 日终链路（design D13 / Task 12）：自动灌数 → 信号同步 → 结果评估 → 日终预警。
-    # EOD_CHAIN_ENABLED=0 关闭（回滚手段）；依赖 task_manager 已启动。
+
+    # 注册并启动所有受管后台循环 + 任务守护进程（协程保活 + 逾期任务主动补跑）。
     eod_log = logging.getLogger("eod.chain")
     from .tasks import eod as eod_chain
-
-    if eod_chain.EOD_CHAIN_ENABLED:
-        tasks.append(asyncio.create_task(eod_chain.eod_loop()))
-    else:
-        eod_log.info("日终链路未启用 (EOD_CHAIN_ENABLED=0)")
-    # 新闻采集（Phase 2 Task 5）：每日抓取东财公告；NEWS_ENABLED=0 关闭。
-    # 与 eod_loop 同模式：启动时建任务，关停时统一 cancel。
     from .tasks import news as news_task
 
-    if news_task.NEWS_ENABLED:
-        tasks.append(asyncio.create_task(news_task.news_loop()))
-    else:
+    watchdog.clear_loops()
+    watchdog.register_loop(
+        "meta_sync",
+        lambda: _meta_sync_scheduler(),
+        lambda: True,
+    )
+    watchdog.register_loop(
+        "bsp_tick",
+        lambda: _bsp_tick_loop(),
+        lambda: BSP_CATCHUP_ENABLED,
+    )
+    watchdog.register_loop(
+        "bsp_eod",
+        lambda: _bsp_eod_loop(),
+        lambda: BSP_CATCHUP_ENABLED,
+    )
+    if not BSP_CATCHUP_ENABLED:
+        bsp_log.info("bsp catch-up scheduler disabled (BSP_CATCHUP_ENABLED=0)")
+    watchdog.register_loop(
+        "strategy_eod",
+        lambda: _strategy_eod_loop(),
+        lambda: STRATEGY_SCAN_ENABLED,
+    )
+    if not STRATEGY_SCAN_ENABLED:
+        strategy_log.info("strategy scan scheduler disabled (STRATEGY_SCAN_ENABLED=0)")
+    watchdog.register_loop(
+        "signal_sync",
+        lambda: signal_sync.sync_loop(),
+        lambda: signal_sync.SIGNAL_SYNC_ENABLED,
+    )
+    if not signal_sync.SIGNAL_SYNC_ENABLED:
+        log.info("signal sync scheduler disabled (SIGNAL_SYNC_ENABLED=0)")
+    watchdog.register_loop(
+        "alert_quote",
+        lambda: _alert_quote_loop(),
+        lambda: alert_engine.ALERT_QUOTE_ENABLED,
+    )
+    if not alert_engine.ALERT_QUOTE_ENABLED:
+        quote_log.info("alert quote scheduler disabled (ALERT_QUOTE_ENABLED=0)")
+    watchdog.register_loop(
+        "eod_chain",
+        lambda: eod_chain.eod_loop(),
+        lambda: eod_chain.EOD_CHAIN_ENABLED,
+    )
+    if not eod_chain.EOD_CHAIN_ENABLED:
+        eod_log.info("日终链路未启用 (EOD_CHAIN_ENABLED=0)")
+    watchdog.register_loop(
+        "news_fetch",
+        lambda: news_task.news_loop(),
+        lambda: news_task.NEWS_ENABLED,
+    )
+    if not news_task.NEWS_ENABLED:
         log.info("新闻采集未启用 (NEWS_ENABLED=0)")
+
+    from .chan_watch import scheduler as chan_watch_scheduler
+
+    watchdog.register_loop(
+        "chan_watch",
+        lambda: chan_watch_scheduler.watch_loop(),
+        lambda: chan_watch_scheduler.CHAN_WATCH_ENABLED,
+    )
+
+    await watchdog.start()
+    app.state.watchdog = watchdog
+
     # 企微长连接（wecom-integration design §6）：与调度 loop 同模式启动/停止；
     # bot.start() 只建后台任务，缺配置或未装 SDK 时自身降级为 unconfigured。
     bot = None
@@ -337,13 +361,10 @@ async def _lifespan(app: FastAPI):
                 await bot.stop()
             except Exception:
                 wecom_log.exception("企微机器人停止失败")
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        try:
+            await watchdog.stop()
+        except Exception:
+            log.exception("任务守护进程停止失败")
         try:
             await task_manager.stop()
         except Exception:
@@ -360,6 +381,7 @@ app = FastAPI(
 # lifespan 未运行（如直接挂载/单测）时的安全默认；正式启动由 _lifespan 覆盖。
 app.state.wecom_bot = None
 app.state.task_manager = None
+app.state.watchdog = None
 
 # ---- CORS 中间件 ----
 # 5174 = Vite 在 5173 被占时的自动换端口（本地开发便利）

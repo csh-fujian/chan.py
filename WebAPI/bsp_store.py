@@ -5,8 +5,11 @@ BSP DAO — chan_structure / bsp_index / chan_snapshot 表的 PG 持久化。
 
 import json
 import logging
+import os
+import threading
+import time
 from datetime import date as _date
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import psycopg2
@@ -54,6 +57,142 @@ ENTRY_PSEUDO_TYPES: dict[str, list[str]] = {
     "entry2": ["2", "2s"],
     "entry3": ["3a", "3b"],
 }
+
+# ---- 证据强度定性白名单与多条件排序白名单 ----
+VALID_GRADE_QUALS: tuple[str, ...] = ("很强", "较强", "一般", "偏弱", "很弱")
+
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def get_recent_trading_days(
+    days: int = 2,
+    *,
+    as_of: Optional[_date] = None,
+    calendar=None,
+) -> dict[str, Any]:
+    """返回最近 ``days`` 个 A 股交易日及对应时间范围。
+
+    优先使用项目统一日历入口 ``ChanAnalyse.DataAPI.IngestUtil.get_calendar()``
+    （PG ``trade_calendar`` 麦蕊日历 → ``exchange_calendars`` XSHG）；
+    当日历不可用或未覆盖 ``as_of`` 时，回退到跳过周末的工作日近似。
+    """
+    if days < 1:
+        raise ValueError("days 必须 >= 1")
+
+    if as_of is None:
+        ref_date = datetime.now(_BEIJING_TZ).date()
+    elif isinstance(as_of, datetime):
+        ref_date = as_of.date()
+    else:
+        ref_date = as_of
+
+    cal = calendar
+    try:
+        if cal is None:
+            from ChanAnalyse.DataAPI.IngestUtil import get_calendar
+
+            cal = get_calendar()
+        if cal is not None:
+            import pandas as pd
+
+            sessions = pd.DatetimeIndex(cal.sessions)
+            if sessions.tz is not None:
+                sessions = sessions.tz_localize(None)
+            sessions = sessions.normalize()
+
+            last_session = pd.Timestamp(cal.last_session)
+            if last_session.tzinfo is not None:
+                last_session = last_session.tz_localize(None)
+            last_session = last_session.normalize()
+
+            ref_ts = pd.Timestamp(ref_date)
+            if ref_ts <= last_session:
+                eligible = sessions[sessions <= ref_ts]
+                if len(eligible) >= days:
+                    picked = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in eligible[-days:]]
+                    source = (
+                        "trade_calendar"
+                        if type(cal).__name__ == "MairuiCalendar"
+                        else "exchange_calendars"
+                    )
+                    return {
+                        "days": picked,
+                        "date_from": picked[0],
+                        "date_to": picked[-1],
+                        "time_from": f"{picked[0]} 00:00:00",
+                        "time_to": f"{picked[-1]} 23:59:59",
+                        "source": source,
+                    }
+    except Exception as e:
+        log.warning("获取 A 股交易日历失败，回退工作日近似: %s", e)
+
+    picked_dates: list[str] = []
+    cur = ref_date
+    while len(picked_dates) < days:
+        if cur.weekday() < 5:
+            picked_dates.append(cur.isoformat())
+        cur -= timedelta(days=1)
+    picked_dates.reverse()
+    return {
+        "days": picked_dates,
+        "date_from": picked_dates[0],
+        "date_to": picked_dates[-1],
+        "time_from": f"{picked_dates[0]} 00:00:00",
+        "time_to": f"{picked_dates[-1]} 23:59:59",
+        "source": "weekday_fallback",
+    }
+
+BSP_SORT_FIELDS: dict[str, str] = {
+    "grade_score": "b.grade_score",
+    "bsp_time": "b.time_key",
+    "change_pct": "COALESCE(px.change_pct, 0.0)",
+    "current_price": "COALESCE(px.current_price, 0.0)",
+    "bsp_price": "b.price",
+    "code": "b.code",
+}
+_PRICE_SORT_FIELDS = frozenset({"change_pct", "current_price"})
+_BSP_PERIOD_CANONICAL: tuple[str, ...] = ("D", "W", "M", "60m", "30m", "15m", "5m")
+
+_PRICE_SNAPSHOT_TTL_SECONDS = 60.0
+_PRICE_SNAPSHOT_LOCK = threading.Lock()
+# (db_path, db_mtime, kl_scope) -> (loaded_at_monotonic, {(code, period): (cur_close, change_pct)})
+_PRICE_SNAPSHOT_CACHE: dict[
+    tuple[str, float, str], tuple[float, dict[tuple[str, str], tuple[float, float]]]
+] = {}
+
+
+def parse_bsp_sort(sort_str: str) -> list[tuple[str, str]]:
+    """解析多条件组合排序参数，如 ``grade_score:desc,change_pct:desc,bsp_time:desc``。
+
+    - 支持省略方向（``code`` 默认 ``asc``，其余默认 ``desc``）；
+    - 同字段重复出现时保留首个（高优先级）；
+    - 遇到未知字段或非法方向抛出 ``ValueError``。
+    """
+    raw = (sort_str or "").strip()
+    if not raw:
+        return []
+    specs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if ":" in token:
+            field_raw, dir_raw = token.split(":", 1)
+            field = field_raw.strip()
+            direction = dir_raw.strip().lower()
+        else:
+            field = token
+            direction = "asc" if field == "code" else "desc"
+        if field not in BSP_SORT_FIELDS:
+            raise ValueError(f"不支持的排序字段: {field}")
+        if direction not in ("asc", "desc"):
+            raise ValueError(f"不支持的排序方向: {direction}")
+        if field in seen:
+            continue
+        seen.add(field)
+        specs.append((field, direction))
+    return specs
 
 
 # 买卖点页默认不展示的细级别周期（用户约定：/api/bsp 列表在未指定 kl_type 时
@@ -345,6 +484,14 @@ def query_bsp(
     ladder: str = "",
     entry_only: bool = False,
     exclude_minor: bool = False,
+    grade_quals: Optional[list[str]] = None,
+    grade_score_min: Optional[int] = None,
+    grade_score_max: Optional[int] = None,
+    time_from: str = "",
+    time_to: str = "",
+    change_pct_min: Optional[float] = None,
+    change_pct_max: Optional[float] = None,
+    sort_specs: Optional[list[tuple[str, str]]] = None,
 ) -> dict:
     """条件查询买卖点，返回 {items, total, page, page_size}。
 
@@ -376,6 +523,12 @@ def query_bsp(
     kl_type 时生效（追加 `b.kl_type NOT IN ('5m', '15m')`）；显式传 kl_type=5m/15m
     时按明确条件查询，不排除。默认 False 以兼容信号台账、企微推送、任务范围
     固化等内部调用方（它们需要全量周期）。
+
+    新增过滤与多条件组合排序：
+    - grade_quals / grade_score_min / grade_score_max：证据强度定性档位与分数区间
+    - time_from / time_to：买卖点精确时间区间（YYYY-MM-DD HH:MM:SS，同时附加 bsp_date 条件走索引）
+    - change_pct_min / change_pct_max：按 DuckDB 最新两根 K 线计算的涨跌幅区间（通过 unnest CTE 联查）
+    - sort_specs：白名单多字段排序 ``[(field, 'asc'|'desc'), ...]``
     """
     _ensure_tables()
     conn = _get_pg_conn()
@@ -393,6 +546,16 @@ def query_bsp(
         conditions.append(f"b.kl_type NOT IN ({ph})")
         params.extend(MINOR_KL_TYPES)
     _date_range_conditions(date_from, date_to, conditions, params)
+    if time_from:
+        conditions.append("b.bsp_date >= %s")
+        params.append(_date.fromisoformat(time_from[:10]))
+        conditions.append("b.time_key >= %s")
+        params.append(time_from)
+    if time_to:
+        conditions.append("b.bsp_date < %s")
+        params.append(_date.fromisoformat(time_to[:10]) + timedelta(days=1))
+        conditions.append("b.time_key <= %s")
+        params.append(time_to)
     if bsp_types:
         ph = ", ".join(["%s"] * len(bsp_types))
         conditions.append(f"b.bsp_type IN ({ph})")
@@ -412,47 +575,107 @@ def query_bsp(
         params.append(ladder)
     if entry_only:
         conditions.append("b.entry_point = TRUE")
+    if grade_quals:
+        ph = ", ".join(["%s"] * len(grade_quals))
+        conditions.append(f"b.grade_qual IN ({ph})")
+        params.extend(grade_quals)
+    if grade_score_min is not None:
+        conditions.append("b.grade_score >= %s")
+        params.append(int(grade_score_min))
+    if grade_score_max is not None:
+        conditions.append("b.grade_score <= %s")
+        params.append(int(grade_score_max))
     if keyword:
         kw = f"%{keyword}%"
         conditions.append("(b.code ILIKE %s OR s.name ILIKE %s OR s.name_py ILIKE %s)")
         params.extend([kw, kw, kw])
 
+    needs_price_join = (
+        change_pct_min is not None
+        or change_pct_max is not None
+        or any(f in _PRICE_SORT_FIELDS for f, _ in (sort_specs or []))
+    )
+
+    cte_sql = ""
+    cte_params: list[Any] = []
+    px_join_sql = ""
+    px_select_sql = ""
+    if needs_price_join:
+        price_map = fetch_all_current_prices(kl_type=kl_type)
+        px_codes: list[str] = []
+        px_kls: list[str] = []
+        px_prices: list[float] = []
+        px_pcts: list[float] = []
+        for (c_val, p_val), (cur_p, chg_p) in price_map.items():
+            px_codes.append(c_val)
+            px_kls.append(p_val)
+            px_prices.append(float(cur_p))
+            px_pcts.append(float(chg_p))
+        cte_sql = (
+            "WITH px AS ("
+            " SELECT * FROM unnest(%s::text[], %s::text[], %s::double precision[], %s::double precision[])"
+            " AS t(code, kl_type, current_price, change_pct)"
+            ") "
+        )
+        cte_params = [px_codes, px_kls, px_prices, px_pcts]
+        px_join_sql = "LEFT JOIN px ON b.code = px.code AND b.kl_type = px.kl_type"
+        px_select_sql = ", COALESCE(px.current_price, 0.0), COALESCE(px.change_pct, 0.0)"
+        if change_pct_min is not None:
+            conditions.append("COALESCE(px.change_pct, 0.0) >= %s")
+            params.append(float(change_pct_min))
+        if change_pct_max is not None:
+            conditions.append("COALESCE(px.change_pct, 0.0) <= %s")
+            params.append(float(change_pct_max))
+
     where_clause = ""
     if conditions:
         where_clause = "WHERE " + " AND ".join(conditions)
 
+    order_parts: list[str] = []
+    if sort_specs:
+        for field, direction in sort_specs:
+            expr = BSP_SORT_FIELDS[field]
+            dir_sql = "ASC" if direction == "asc" else "DESC"
+            nulls = " NULLS LAST" if field == "grade_score" else ""
+            order_parts.append(f"{expr} {dir_sql}{nulls}")
+    order_parts.append(
+        "b.bsp_date DESC, b.time_key DESC, b.code, b.kl_type, b.bsp_type, b.is_buy, b.autype"
+    )
+    order_by_sql = ", ".join(order_parts)
+
     try:
         with conn.cursor() as cur:
-            # COUNT 与分页共用同一 WHERE（keyword 依赖 stock join，故 FROM/JOIN 保持一致）
+            # COUNT 与分页共用同一 WHERE（keyword 依赖 stock join，涨跌幅依赖 px join）
             cur.execute(
                 f"""
-                SELECT COUNT(*)
+                {cte_sql}SELECT COUNT(*)
                 FROM bsp_index b
                 LEFT JOIN stock s ON b.code = s.code
+                {px_join_sql}
                 {where_clause}
                 """,
-                params,
+                cte_params + params,
             )
             total = cur.fetchone()[0]
 
             offset = (page - 1) * page_size
             cur.execute(
                 f"""
-                SELECT b.code, b.kl_type, b.autype, b.bsp_date, b.bsp_type,
+                {cte_sql}SELECT b.code, b.kl_type, b.autype, b.bsp_date, b.bsp_type,
                        b.is_buy, b.price, b.time_key,
                        COALESCE(s.name, b.code) AS stock_name,
                        b.is_sure, b.ladder,
                        b.entry_point, b.entry_method, b.entry_level,
                        b.grade_score, b.grade_qual,
-                       b.context_score, b.context_json
+                       b.context_score, b.context_json{px_select_sql}
                 FROM bsp_index b
                 LEFT JOIN stock s ON b.code = s.code
+                {px_join_sql}
                 {where_clause}
-                ORDER BY b.bsp_date DESC, b.code, b.kl_type, b.bsp_type,
-                         b.is_buy, b.time_key, b.autype
+                ORDER BY {order_by_sql}
                 LIMIT %s OFFSET %s
                 """,
-                params + [page_size, offset],
+                cte_params + params + [page_size, offset],
             )
             rows = cur.fetchall()
     finally:
@@ -460,10 +683,16 @@ def query_bsp(
 
     items = []
     for row in rows:
-        (code_val, kt, at, bd, bt, ib, price, tk, stock_name, sure, ladder_raw,
-         entry_pt, entry_m, entry_lv, grade_score, grade_qual,
-         context_score, context_json) = row
-        items.append({
+        if needs_price_join:
+            (code_val, kt, at, bd, bt, ib, price, tk, stock_name, sure, ladder_raw,
+             entry_pt, entry_m, entry_lv, grade_score, grade_qual,
+             context_score, context_json, cur_px, chg_pct) = row
+        else:
+            (code_val, kt, at, bd, bt, ib, price, tk, stock_name, sure, ladder_raw,
+             entry_pt, entry_m, entry_lv, grade_score, grade_qual,
+             context_score, context_json) = row
+            cur_px, chg_pct = None, None
+        item: dict[str, Any] = {
             "code": code_val,
             "name": stock_name,
             "kl_type": kt,
@@ -474,28 +703,19 @@ def query_bsp(
             "price": price,
             "time_key": tk,
             "is_sure": sure,
-            # ladder 原样返回（chan-bsp-ladder-change D3）：NULL 是合法值
-            # （非一买类型 / 不可评估），前端显示「未定级」。
-            # 旧 `ladder_of_legacy` 兜底已退役——旧 L1/L2/L3 语义反转，
-            # 用 is_sure 猜一个值会把「未定级」误报成「虚笔候选」。
             "ladder": ladder_raw,
-            # 介入点候选（chan-entry-point-candidate 4.3）：原样返回三列。
-            # entry_point=False 时 method/level 为 NULL（无半套数据）。
             "entry_point": entry_pt,
             "entry_method": entry_m,
             "entry_level": entry_lv,
-            # 用户可读分级（chan-bsp-grading）：只回分数与定性档位。
-            # 文案（advice / blocked_by）由路由层按当前口径现算 —— 落库只存
-            # 稳定值，避免存量行与新文案并存。两列都 NULL（本变更前的存量行）
-            # 时回 None，前端按「未评估」处理。
             "grade_score": grade_score,
             "grade_qual": grade_qual,
-            # 独立上下文轴（Phase 5 Task 5.5）：原样返回，不做文案渲染。
-            # NULL = 未评估（存量行 / 当次外部数据缺失），与 grade_score 的
-            # NULL 语义一致，前端显示「未评估」。
             "context_score": context_score,
             "context_json": context_json,
-        })
+        }
+        if needs_price_join:
+            item["current_price"] = float(cur_px or 0.0)
+            item["change_pct"] = float(chg_pct or 0.0)
+        items.append(item)
 
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
@@ -706,6 +926,7 @@ def get_industries_for_codes(codes: list[str], limit: int = 3) -> dict[str, list
     """按页批量获取股票行业名（rank 升序取前 limit 个，bsp-page-change 2.4）。
 
     单条 SQL 替代逐行 N+1 查询；返回 {code: [industry_name, ...]}，未命中行业不出现。
+    优先取旧 akshare 行（sector_type IS NULL）；某股票无旧行时回退麦蕊行业短名（sw1/sw2/csrc）。
     """
     if not codes:
         return {}
@@ -724,12 +945,36 @@ def get_industries_for_codes(codes: list[str], limit: int = 3) -> dict[str, list
                 (codes, limit),
             )
             rows = cur.fetchall()
+            result: dict[str, list[str]] = {}
+            for code_val, name in rows:
+                result.setdefault(code_val, []).append(name)
+
+            missing = [c for c in codes if c not in result]
+            if missing:
+                from .stock_store import sector_short_name
+
+                cur.execute(
+                    """
+                    SELECT code, industry_name, short_name, sector_type
+                    FROM stock_industry
+                    WHERE code = ANY(%s) AND sector_type IN ('sw1', 'sw2', 'csrc')
+                    ORDER BY code,
+                             CASE sector_type WHEN 'sw1' THEN 1 WHEN 'sw2' THEN 2 ELSE 3 END,
+                             rank,
+                             industry_name
+                    """,
+                    (missing,),
+                )
+                for code_val, full_name, short_name, stype in cur.fetchall():
+                    label = (short_name or "").strip() or sector_short_name(full_name, stype)
+                    if not label:
+                        continue
+                    bucket = result.setdefault(code_val, [])
+                    if label not in bucket and len(bucket) < limit:
+                        bucket.append(label)
     finally:
         conn.close()
 
-    result: dict[str, list[str]] = {}
-    for code_val, name in rows:
-        result.setdefault(code_val, []).append(name)
     return result
 
 
@@ -801,6 +1046,95 @@ def fetch_current_prices(keys: list[tuple[str, str]]) -> dict[tuple[str, str], t
             change_pct = 0.0
         result[(code, period)] = (cur_close, round(change_pct, 2))
     return result
+
+
+def fetch_all_current_prices(
+    kl_type: str = "",
+) -> dict[tuple[str, str], tuple[float, float]]:
+    """按周期批量取 DuckDB 全市场最新两根 K 线收盘价 → ``{(code, bsp_period): (cur_close, change_pct)}``。
+
+    带 60s 进程内缓存（key 含 DuckDB 文件 mtime，灌数更新后自动失效），供涨跌幅筛选与排序使用。
+    """
+    from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, KLineStore, path_available
+
+    from .config import DUCKDB_PATH
+
+    if kl_type and kl_type in PERIOD_MAP:
+        target_periods = [kl_type]
+        kl_scope = kl_type
+    else:
+        target_periods = list(_BSP_PERIOD_CANONICAL)
+        kl_scope = "ALL"
+
+    pairs: list[tuple[str, str, str]] = []  # (period, kl_name, autype_name)
+    for period in target_periods:
+        kt_enum = PERIOD_MAP.get(period)
+        if kt_enum is None:
+            continue
+        pairs.append((period, kt_enum.name, autype_for(kt_enum).name))
+    if not pairs:
+        return {}
+
+    db_path = DUCKDB_PATH if path_available(DUCKDB_PATH) else DEFAULT_DB_PATH
+    try:
+        db_mtime = os.path.getmtime(db_path) if path_available(db_path) else 0.0
+    except OSError:
+        db_mtime = 0.0
+
+    cache_key = (db_path, db_mtime, kl_scope)
+    now_mono = time.monotonic()
+    with _PRICE_SNAPSHOT_LOCK:
+        cached = _PRICE_SNAPSHOT_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _PRICE_SNAPSHOT_TTL_SECONDS:
+            return cached[1]
+
+    rev_map = {kl_name: period for period, kl_name, _ in pairs}
+    where_parts = ["(kl_type = ? AND autype = ?)" for _ in pairs]
+    sql_params: list[Any] = []
+    for _, kl_name, autype_name in pairs:
+        sql_params.extend([kl_name, autype_name])
+
+    closes: dict[tuple[str, str], dict[int, float]] = {}
+    try:
+        with KLineStore(db_path, read_only=True) as store:
+            rows = store.execute(
+                f"""
+                SELECT code, kl_type, close, rn FROM (
+                    SELECT code, kl_type, close,
+                           ROW_NUMBER() OVER (PARTITION BY code, kl_type, autype ORDER BY time_key DESC) AS rn
+                    FROM kline
+                    WHERE {' OR '.join(where_parts)}
+                ) t WHERE rn <= 2
+                """,
+                sql_params,
+            )
+            for code_val, kl_name, close, rn in rows:
+                period = rev_map.get(kl_name)
+                if period is not None:
+                    closes.setdefault((code_val, period), {})[int(rn)] = float(close)
+    except Exception as e:  # noqa: BLE001
+        log.warning("DuckDB 全量现价快照查询失败，降级为空映射: %s", e)
+        return {}
+
+    snapshot: dict[tuple[str, str], tuple[float, float]] = {}
+    for (code_val, period), two in closes.items():
+        cur_close = two.get(1)
+        if cur_close is None:
+            continue
+        prev_close = two.get(2)
+        change_pct = ((cur_close - prev_close) / prev_close * 100.0) if prev_close else 0.0
+        snapshot[(code_val, period)] = (cur_close, round(change_pct, 2))
+
+    with _PRICE_SNAPSHOT_LOCK:
+        # 清理过期或旧 mtime 项，防止缓存随灌数无限增长
+        stale_keys = [
+            k for k, (ts, _) in _PRICE_SNAPSHOT_CACHE.items()
+            if (now_mono - ts) >= _PRICE_SNAPSHOT_TTL_SECONDS or (k[0] == db_path and k[1] != db_mtime)
+        ]
+        for k in stale_keys:
+            _PRICE_SNAPSHOT_CACHE.pop(k, None)
+        _PRICE_SNAPSHOT_CACHE[cache_key] = (now_mono, snapshot)
+    return snapshot
 
 
 def get_price_at(code: str, kl_type: str, time_key: str) -> Optional[dict]:

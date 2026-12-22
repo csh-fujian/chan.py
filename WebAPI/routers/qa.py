@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .. import qa_store
+from ..agents import skill_loader
 from ..agents.tools.chan_structure import build_structure_context
 from ..auth import get_current_user
 from ..llm_client import complete_stream
@@ -102,10 +103,16 @@ async def qa_ask(
     if not question:
         raise HTTPException(status_code=422, detail="question is required")
 
-    # 1. 系统提示词（用户配置，空/缺省回退默认常量）
+    # 1. 系统提示词（用户配置，空/缺省回退默认常量）+ 自动激活匹配的 SKILL
     system_prompt = (
         qa_store.get_setting(current_user["id"], "system_prompt") or DEFAULT_SYSTEM_PROMPT
     )
+    active_skills = skill_loader.match_skills(
+        question, agent_key="structure" if body.code else None
+    )
+    active_block = skill_loader.render_active_skills(active_skills)
+    if active_block:
+        system_prompt = f"{system_prompt}\n\n{active_block}"
 
     # 2. LLM 配置解析（PG 激活预设 > env > 503）
     llm_cfg = resolve_llm_config()

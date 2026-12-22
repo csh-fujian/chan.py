@@ -26,15 +26,19 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from .. import llm_client
-from .registry import TOOL_MIN_ROLE, TOOL_SPECS, AgentSpec
+from .registry import SKILL_ACCESSIBLE_TOOLS, SKILL_TOOL_SPECS, TOOL_MIN_ROLE, TOOL_SPECS, AgentSpec
+from .tool_registry import default_registry
 from .tools import (
     chan_structure,
+    chan_watch_tools,
     helper,
     market_scan,
     monitor,
     multi_level,
     sentiment,
     signal_outcome,
+    skill_tools,
+    skills_data,
 )
 
 log = logging.getLogger("agents.runner")
@@ -45,6 +49,10 @@ MAX_STEPS = 6
 # 固定收尾文案（与任务契约一致，测试写死）
 TIMEOUT_TEXT = "这个问题我没想完，稍后再试"
 TOOL_ERROR_TEXT = "数据暂时取不到，请稍后再试"
+LLM_UNCONFIGURED_TEXT = (
+    "当前尚未启用可用的大模型，请在系统设置 → LLM 配置中激活模型"
+    "（例如启用 DeepSeek 并确认模型名如 deepseek-chat）后再试。"
+)
 
 # 单个工具结果写回 messages 的字符上限，避免异常大输出撑爆上下文
 _TOOL_RESULT_MAX_CHARS = 8000
@@ -78,7 +86,53 @@ TOOL_FUNCS: dict[str, Callable[..., Any]] = {
     "add_watchlist": monitor.add_watchlist,
     "remove_watchlist": monitor.remove_watchlist,
     "get_help": helper.get_help,
+    "reset_session": skill_tools.reset_session,
+    "list_skills": skill_tools.list_skills,
+    "load_skill": skill_tools.load_skill,
+    "bind_chan_monitor": chan_watch_tools.bind_chan_monitor,
+    "unbind_chan_monitor": chan_watch_tools.unbind_chan_monitor,
+    "list_chan_monitors": chan_watch_tools.list_chan_monitors,
+    "send_chan_kline_chart": chan_watch_tools.send_chan_kline_chart,
+    "get_theme_ebb_context": skills_data.get_theme_ebb_context,
+    "get_mainline_and_leaders": skills_data.get_mainline_and_leaders,
+    "get_market_regime": skills_data.get_market_regime,
 }
+
+
+def _sync_default_registry() -> None:
+    """将内置与 SKILL 工具同步注册到统一 ToolRegistry（供 MCP/工具扩展共用）。"""
+    skill_set = set(SKILL_ACCESSIBLE_TOOLS)
+    for name, fn in TOOL_FUNCS.items():
+        schema = TOOL_SPECS.get(name) or SKILL_TOOL_SPECS.get(name)
+        if schema is None:
+            continue
+        min_role = TOOL_MIN_ROLE.get(f"monitor.{name}", TOOL_MIN_ROLE.get(name, "viewer"))
+        default_registry.register(
+            name,
+            schema,
+            fn,
+            min_role=min_role,
+            source="skill" if name in skill_set and name not in ("search_stock",) else "builtin",
+            is_skill_tool=name in skill_set,
+        )
+
+
+_sync_default_registry()
+
+
+def _allowed_tool_names(spec: AgentSpec, *, enable_skills: bool = False) -> list[str]:
+    names = list(spec.tools)
+    if enable_skills:
+        seen = set(names)
+        for extra in SKILL_ACCESSIBLE_TOOLS:
+            if extra not in seen:
+                names.append(extra)
+                seen.add(extra)
+        for extra in default_registry.list_skill_tool_names():
+            if extra not in seen:
+                names.append(extra)
+                seen.add(extra)
+    return names
 
 
 @dataclass
@@ -192,17 +246,35 @@ def _parse_arguments(raw: Any) -> dict:
     return data
 
 
-def _call_tool(spec: AgentSpec, name: str, raw_arguments: Any, user_role: str) -> tuple[str, bool, bool]:
+def _required_role_for(spec: AgentSpec, name: str) -> str:
+    if f"{spec.key}.{name}" in TOOL_MIN_ROLE:
+        return TOOL_MIN_ROLE[f"{spec.key}.{name}"]
+    if name in TOOL_MIN_ROLE:
+        return TOOL_MIN_ROLE[name]
+    return default_registry.min_role_for(name, "viewer")
+
+
+def _call_tool(
+    spec: AgentSpec,
+    name: str,
+    raw_arguments: Any,
+    user_role: str,
+    *,
+    user_id: Optional[int] = None,
+    enable_skills: bool = False,
+) -> tuple[str, bool, bool]:
     """
     执行一个工具调用，返回 (结果文本, 是否成功, 是否系统异常)。
 
     白名单/角色拒绝属于策略失败（ok=False），不计入「同类工具异常」；
     JSON 解析失败与工具抛异常属于系统异常，计入连续错误统计。
     """
-    if name not in spec.tools or name not in TOOL_SPECS:
+    allowed_names = set(_allowed_tool_names(spec, enable_skills=enable_skills))
+    has_schema = name in TOOL_SPECS or default_registry.has(name)
+    if name not in allowed_names or not has_schema:
         return _TOOL_NOT_ALLOWED_TEXT.format(name=name), False, False
 
-    required = _required_role(spec, name)
+    required = _required_role_for(spec, name)
     if not _role_allows(user_role, required):
         return _PERMISSION_TEXT, False, False
 
@@ -211,7 +283,11 @@ def _call_tool(spec: AgentSpec, name: str, raw_arguments: Any, user_role: str) -
     except (ValueError, TypeError, json.JSONDecodeError) as exc:
         return f"工具参数解析失败：{exc}", False, True
 
+    # TOOL_FUNCS 优先（便于测试按名替换），其次走 ToolRegistry（含动态 MCP 工具）
     func = TOOL_FUNCS.get(name)
+    if func is None:
+        entry = default_registry.get(name)
+        func = entry.handler if entry is not None else None
     if func is None:
         return f"工具「{name}」尚未实现。", False, True
 
@@ -220,9 +296,10 @@ def _call_tool(spec: AgentSpec, name: str, raw_arguments: Any, user_role: str) -
     except (TypeError, ValueError):
         signature = None
 
+    _server_only = {"user_role", "user_id"}
     if signature is None:
-        # 无法反射签名的可调用对象：仅传业务参数，绝不透传 LLM 伪造的 user_role
-        kwargs = {key: value for key, value in arguments.items() if key != "user_role"}
+        # 无法反射签名的可调用对象：仅传业务参数，绝不透传 LLM 伪造的 user_role / user_id
+        kwargs = {key: value for key, value in arguments.items() if key not in _server_only}
         try:
             return str(func(**kwargs)), True, False
         except Exception as exc:
@@ -230,17 +307,23 @@ def _call_tool(spec: AgentSpec, name: str, raw_arguments: Any, user_role: str) -
             return f"工具执行失败：{type(exc).__name__}: {exc}", False, True
 
     params = signature.parameters
-    allowed = {
-        key
-        for key, param in params.items()
-        if param.kind
-        in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-        and key != "user_role"
-    }
-    kwargs = {key: value for key, value in arguments.items() if key in allowed}
-    # 只按函数签名注入，LLM 伪造的 user_role 已被上方过滤丢弃
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_var_kw:
+        kwargs = {key: value for key, value in arguments.items() if key not in _server_only}
+    else:
+        allowed = {
+            key
+            for key, param in params.items()
+            if param.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            and key not in _server_only
+        }
+        kwargs = {key: value for key, value in arguments.items() if key in allowed}
+    # 只按函数签名注入，LLM 伪造的 user_role / user_id 已被上方过滤丢弃
     if "user_role" in params:
         kwargs["user_role"] = user_role
+    if "user_id" in params and user_id is not None:
+        kwargs["user_id"] = int(user_id)
 
     try:
         return str(func(**kwargs)), True, False
@@ -299,6 +382,9 @@ def run_agent(
     user_role: str,
     on_delta: Callable[[str], None],
     timeout: float,
+    *,
+    user_id: Optional[int] = None,
+    enable_skills: bool = False,
 ) -> AgentRunResult:
     """
     跑完一个 agent 的工具循环。
@@ -318,7 +404,13 @@ def run_agent(
     error_tool: Optional[str] = None
     error_count = 0
 
-    tool_specs = [TOOL_SPECS[name] for name in spec.tools if name in TOOL_SPECS]
+    tool_names = _allowed_tool_names(spec, enable_skills=enable_skills)
+    tool_specs = []
+    for name in tool_names:
+        schema = TOOL_SPECS.get(name) or SKILL_TOOL_SPECS.get(name) or default_registry.schema_for(name)
+        if schema is not None:
+            tool_specs.append(schema)
+    max_steps = 8 if enable_skills else MAX_STEPS
 
     # 工具的阻塞调用放进单 worker 执行器，用 future.result(timeout=剩余时间) 兜底。
     # 线程无法强杀：真正挂起的工具会留下一个孤儿线程，但 run_agent 不再等待它，
@@ -326,7 +418,7 @@ def run_agent(
     executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
     try:
-        for step in range(MAX_STEPS):
+        for step in range(max_steps):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _DeadlineExceeded("整体超时")
@@ -393,6 +485,8 @@ def run_agent(
                     name,
                     call["function"]["arguments"],
                     user_role,
+                    user_id=user_id,
+                    enable_skills=enable_skills,
                 )
                 tool_timed_out = False
                 try:
@@ -464,8 +558,13 @@ def run_agent(
         )
     except Exception as exc:  # LLMError / 断流 / 其他未预期异常
         log.exception("agent 运行失败: %s", getattr(spec, "key", "?"))
-        parts.append(TIMEOUT_TEXT)
-        _safe_delta(on_delta, TIMEOUT_TEXT)
+        fallback_msg = (
+            LLM_UNCONFIGURED_TEXT
+            if isinstance(exc, llm_client.LLMError) and "LLM 未配置" in str(exc)
+            else TIMEOUT_TEXT
+        )
+        parts.append(fallback_msg)
+        _safe_delta(on_delta, fallback_msg)
         # HTTP 读超时被 llm_client 包成 LLMError；按截止时间与 cause 链判定 timeout
         status = "timeout" if _is_timeout_failure(exc, deadline) else "error"
         return _finish(

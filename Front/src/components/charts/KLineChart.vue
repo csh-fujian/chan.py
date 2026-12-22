@@ -241,7 +241,7 @@ import {
   registerAllChanOverlays,
   chanBspLabel,
   bspBoxSize,
-  vBspRadius,
+  vBspBoxSize,
   BADGE_LANES,
   setChanBspHoverHooks,
   resetChanBspHitRects,
@@ -274,6 +274,7 @@ import {
   findAnchorBarTimestamp,
 } from '@/composables/useVirtualBsp'
 import { registerVolIndicator } from '@/components/charts/volIndicator'
+import { formatHandsAxis } from '@/utils/formatVolume'
 import { createBollIndicator } from '@/components/charts/bollIndicator'
 import {
   registerSubCandleOverlay,
@@ -436,7 +437,11 @@ const TIP_GAP = 14
  * pinned 不变 —— 否则用户钉住后滑过别的点，浮窗会被意外解钉。
  */
 function showBspLadderTip(meta: ChanBspMeta, x: number, y: number): void {
-  const label = chanBspLabel(meta.types, meta.isBuy, meta.entry)
+  const label = chanBspLabel(meta.types, meta.isBuy, {
+    entry: meta.entry,
+    isSure: Boolean(meta.isSure ?? meta.grade?.confirmed),
+    score: meta.grade?.score,
+  })
   const tipH = TIP_HEIGHT + (meta.grade ? TIP_GRADE_EXTRA : 0)
   let left = x + TIP_GAP
   let top = y - tipH / 2
@@ -948,6 +953,8 @@ function rebuildBspOverlays(): void {
     low: number
     /** 确认阶梯级别（bsp-ladder-change 3.1）：保留不再丢弃；缺失 = 未定级 */
     ladder?: string
+    /** 是否已确认（bsp-sure-annotation）：依托线段已确认为 true */
+    isSure: boolean
     /** 用户可读分级（chan-bsp-grading）：强度分 / 强弱 / 操作建议 / 卡在哪 */
     grade?: BspGrade
     /** 介入点候选（chan-entry-point-candidate 5.2）：三字段透传（tooltip 用） */
@@ -973,6 +980,7 @@ function rebuildBspOverlays(): void {
       low: bar.low,
       // 组合串原样透传（chan-bsp-ladder-change）；非法值置 undefined → 未定级兜底
       ladder: b.ladder && ladderInfos(b.ladder).length ? b.ladder : undefined,
+      isSure: Boolean(b.is_sure || b.grade?.confirmed),
       grade: b.grade ?? undefined,
       entry: b.entry ?? false,
       entryMethod: b.entry_method,
@@ -983,6 +991,7 @@ function rebuildBspOverlays(): void {
   // —— 虚拟买卖点：仅当 monitor 数据的 code 与当前图表一致（异步数据防串号）——
   interface VBspMark {
     isBuy: boolean
+    klType?: string
     v: number
     barTs: number
     high: number
@@ -999,7 +1008,7 @@ function rebuildBspOverlays(): void {
         vDropped++
         continue
       }
-      vMarks.push({ isBuy: p.isBuy, v: p.v, barTs, high: bar.high, low: bar.low })
+      vMarks.push({ isBuy: p.isBuy, klType: p.klType, v: p.v, barTs, high: bar.high, low: bar.low })
     }
   }
   if (chanDropped > 0 || vDropped > 0) {
@@ -1028,7 +1037,13 @@ function rebuildBspOverlays(): void {
       const stackIndex = stackCnt.get(key) ?? 0
       stackCnt.set(key, stackIndex + 1)
       // 共存时右移半个框宽 + 2px，与虚拟标记并排（任务 4.3）
-      const { width } = bspBoxSize(chanBspLabel(m.types, m.isBuy, m.entry))
+      const { width } = bspBoxSize(
+        chanBspLabel(m.types, m.isBuy, {
+          entry: m.entry,
+          isSure: m.isSure,
+          score: m.grade?.score,
+        }),
+      )
       const xOffset = coexistBars.has(m.barTs) ? width / 2 + 2 : 0
       bspPoints.push({ timestamp: m.barTs, value: m.v })
       bspMeta.push({
@@ -1040,6 +1055,7 @@ function rebuildBspOverlays(): void {
         stackIndex,
         xOffset,
         ladder: m.ladder,
+        isSure: m.isSure,
         grade: m.grade,
         entry: m.entry,
         entryMethod: m.entryMethod,
@@ -1063,11 +1079,14 @@ function rebuildBspOverlays(): void {
       const key = `${m.barTs}_${m.isBuy ? 'b' : 's'}`
       const stackIndex = stackCnt.get(key) ?? 0
       stackCnt.set(key, stackIndex + 1)
-      // 共存时左移半个圆框宽 + 2px（圆宽 = 2r），与缠论标记并排（任务 4.3）
-      const xOffset = coexistBars.has(m.barTs) ? -(vBspRadius(m.isBuy) + 2) : 0
+      // 共存时左移半个胶囊宽 + 2px，与缠论标记并排（任务 4.3）
+      const xOffset = coexistBars.has(m.barTs)
+        ? -(vBspBoxSize(m.isBuy, m.klType).width / 2 + 2)
+        : 0
       vPoints.push({ timestamp: m.barTs, value: m.v })
       vMeta.push({
         isBuy: m.isBuy,
+        klType: m.klType,
         pointIndex: vPoints.length - 1,
         high: m.high,
         low: m.low,
@@ -1575,7 +1594,11 @@ function initChart(): void {
   // 须在 init 之前（kline-chart-change D4 / 任务 2.2、2.3）
   registerVolIndicator()
   registerSubCandleOverlay()
-  chart = init(chartRef.value)
+  chart = init(chartRef.value, {
+    customApi: {
+      formatBigNumber: formatHandsAxis,
+    },
+  })
   if (!chart) return
 
   // 主题样式工厂（kline-chart-change 6.3）：暗色 = 原硬编码 setStyles 逐字段迁移，

@@ -264,10 +264,33 @@ def _event_types(params: dict) -> list[str]:
 
 def _event_reason(kind: str, event: dict) -> str:
     label = _KIND_LABELS.get(kind, kind)
-    reason = f"{label}新信号 {event.get('type', '')}".strip()
+    sig_type = str(event.get("type", "") or "").strip()
+    payload = event.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    entry_note = ""
+    if kind == "bsp":
+        if payload.get("entry_point"):
+            sig_type = f"{sig_type}·介" if sig_type else "介"
+            method = payload.get("entry_method")
+            method_cn = (
+                "区间套递归"
+                if method == "qjt"
+                else "辅助确认"
+                if method == "aux"
+                else "介入候选"
+            )
+            entry_note = f"，介：{method_cn}"
+        elif "entry_point" in payload:
+            entry_note = "，区间套「介」：无"
+    reason = f"{label}新信号 {sig_type}".strip()
     score = _to_float(event.get("grade_score"))
+    meta_parts: list[str] = []
     if score is not None:
-        reason += f"（评分 {score:g}）"
+        meta_parts.append(f"评分 {score:g}分")
+    if entry_note:
+        meta_parts.append(entry_note.lstrip("，"))
+    if meta_parts:
+        reason += f"（{'｜'.join(meta_parts)}）"
     return reason
 
 

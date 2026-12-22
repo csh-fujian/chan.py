@@ -19,6 +19,10 @@ from ChanAnalyse.KLine.KLine_Unit import CKLine_Unit
 from .CommonStockAPI import CCommonStockApi
 
 
+#: 东财分钟线 ``stock_zh_a_hist_min_em`` 成交量单位为「手」，库内统一存「股」。
+_HANDS_TO_SHARES = 100
+
+
 def _parse_time(val) -> CTime:
     """把 akshare 分钟线的时间列（"YYYY-MM-DD HH:MM:SS" 或 pd.Timestamp）解析为 CTime。"""
     if hasattr(val, "year"):  # pd.Timestamp / datetime
@@ -40,7 +44,7 @@ def _create_item_dict(row) -> dict:
         DATA_FIELD.FIELD_CLOSE: str2float(row["收盘"]),
     }
     if "成交量" in row:
-        d[DATA_FIELD.FIELD_VOLUME] = str2float(row["成交量"])
+        d[DATA_FIELD.FIELD_VOLUME] = str2float(row["成交量"]) * _HANDS_TO_SHARES
     if "成交额" in row:
         d[DATA_FIELD.FIELD_TURNOVER] = str2float(row["成交额"])
     return d

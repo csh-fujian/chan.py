@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 from typing import Any
 
@@ -64,6 +66,43 @@ def send_markdown(webhook_url: str, content: str) -> dict[str, Any]:
         resp = requests.post(webhook_url, json=payload, timeout=(5, 15))
     except Exception as e:
         log.warning("webhook 请求失败: %s", e)
+        return {"ok": False, "detail": "request failed: %s" % e}
+
+    if resp.status_code != 200:
+        return {"ok": False, "detail": "HTTP %s" % resp.status_code}
+
+    try:
+        body = resp.json()
+    except Exception as e:
+        return {"ok": False, "detail": "invalid response: %s" % e}
+
+    errcode = body.get("errcode", 0)
+    if errcode != 0:
+        return {
+            "ok": False,
+            "detail": "errcode=%s %s" % (errcode, body.get("errmsg", "")),
+        }
+    return {"ok": True, "detail": "ok"}
+
+
+def send_image(webhook_url: str, image_bytes: bytes) -> dict[str, Any]:
+    """发送 PNG/JPG 图片到群机器人，返回 ``{"ok": bool, "detail": str}``。"""
+    if not webhook_url:
+        return {"ok": False, "detail": "webhook not configured"}
+    if not image_bytes:
+        return {"ok": False, "detail": "empty image"}
+
+    payload = {
+        "msgtype": "image",
+        "image": {
+            "base64": base64.b64encode(image_bytes).decode("ascii"),
+            "md5": hashlib.md5(image_bytes).hexdigest(),
+        },
+    }
+    try:
+        resp = requests.post(webhook_url, json=payload, timeout=(5, 15))
+    except Exception as e:
+        log.warning("webhook 图片请求失败: %s", e)
         return {"ok": False, "detail": "request failed: %s" % e}
 
     if resp.status_code != 200:

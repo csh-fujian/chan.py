@@ -114,7 +114,8 @@ def test_field_positions_close_is_third(client_spy):
     assert row["close"] == 1374.01
     assert row["high"] == 1380.0
     assert row["low"] == 1365.0
-    assert row["volume"] == 12345.0
+    # 第 5 位东财原始为 12345 手，入库统一换算为股（× 100）
+    assert row["volume"] == 1234500.0
     assert row["turnover"] == 6789.0
     assert row["turnover_rate"] == 1.2
 
