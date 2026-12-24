@@ -223,9 +223,10 @@ async def _alert_quote_loop() -> None:
 
 
 async def _dev_outbox_loop() -> None:
-    """代码任务结果 outbox 补发循环：启动后立即扫一次，此后每 5 秒。"""
+    """代码任务结果 outbox 补发循环：等待企微长连接就绪后每 5 秒扫描。"""
     from .dev_agent import outbox as dev_outbox
 
+    await asyncio.sleep(3)
     while True:
         try:
             await asyncio.to_thread(dev_outbox.flush_outbox_once)

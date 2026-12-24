@@ -54,7 +54,15 @@ def flush_outbox_once(
         except Exception as e:  # noqa: BLE001 - notifier 永不抛，这里兜底
             log.warning("outbox 投递异常 id=%s: %s", outbox_id, type(e).__name__)
             records = []
-        ok = any((rec or {}).get("status") == "ok" for rec in (records or []))
+        wecom_failed = any(
+            (rec or {}).get("channel") == "wecom_bot"
+            and (rec or {}).get("status") == "failed"
+            for rec in (records or [])
+        )
+        ok = (
+            any((rec or {}).get("status") == "ok" for rec in (records or []))
+            and not wecom_failed
+        )
         if ok:
             job_store.mark_outbox_sent(int(outbox_id))
             result["sent"] += 1

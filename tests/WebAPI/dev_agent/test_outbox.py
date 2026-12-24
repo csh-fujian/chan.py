@@ -84,6 +84,32 @@ def test_flush_failure_records_error_and_retries_next_round(monkeypatch):
     assert len(calls) == 2  # 下一次仍会被重试
 
 
+def test_flush_retries_when_wecom_failed_even_if_in_app_ok(monkeypatch):
+    failed: list = []
+    sent: list = []
+    monkeypatch.setattr(outbox.job_store, "list_pending_outbox", lambda **k: [_row()])
+    monkeypatch.setattr(
+        outbox.job_store, "mark_outbox_sent", lambda i: sent.append(i) or True
+    )
+    monkeypatch.setattr(
+        outbox.job_store, "mark_outbox_failed", lambda i, e: failed.append((i, e)) or True
+    )
+    monkeypatch.setattr(
+        outbox,
+        "notify",
+        lambda msg: [
+            {"channel": "wecom_bot", "status": "failed", "error": "WebSocket not connected"},
+            {"channel": "in_app", "status": "ok", "error": None},
+        ],
+    )
+
+    result = outbox.flush_outbox_once()
+
+    assert result == {"scanned": 1, "sent": 0, "failed": 1}
+    assert sent == []
+    assert failed and "wecom_bot:failed:WebSocket not connected" in failed[0][1]
+
+
 def test_flush_without_rows_is_noop(monkeypatch):
     monkeypatch.setattr(outbox.job_store, "list_pending_outbox", lambda **k: [])
     assert outbox.flush_outbox_once() == {"scanned": 0, "sent": 0, "failed": 0}
