@@ -17,7 +17,7 @@ def _make_60m_bars(code: str, day: str, count: int = 4) -> list[dict]:
         ("15:00:00", 3604.60, 3608.51, 3595.80, 3603.06, 8834519600.0, 143958999786.9),
     ]
     rows = []
-    for hhmm, o, h, l, c, v, t in slots[:count]:
+    for hhmm, o, h, lo, c, v, t in slots[:count]:
         rows.append(
             {
                 "code": code,
@@ -26,7 +26,7 @@ def _make_60m_bars(code: str, day: str, count: int = 4) -> list[dict]:
                 "time_key": f"{day} {hhmm}",
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": lo,
                 "close": c,
                 "volume": v,
                 "turnover": t,

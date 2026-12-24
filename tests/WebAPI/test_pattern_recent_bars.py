@@ -31,12 +31,12 @@ class _FakeTime:
 
 
 class _FakeBar:
-    def __init__(self, idx: int, d: date, o: float, h: float, l: float, c: float, v: float = 1000.0):
+    def __init__(self, idx: int, d: date, o: float, h: float, lo: float, c: float, v: float = 1000.0):
         self.idx = idx
         self.time = _FakeTime(d)
         self.open = o
         self.high = h
-        self.low = l
+        self.low = lo
         self.close = c
         self.trade_info = SimpleNamespace(metric={"volume": v})
 
