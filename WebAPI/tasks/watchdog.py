@@ -82,6 +82,7 @@ WATCHDOG_MAX_RETRIES_PER_DAY = _env_int(
     "WATCHDOG_MAX_RETRIES_PER_DAY", 3, minimum=1
 )
 WATCHDOG_META_SYNC_ENABLED = _env_flag("WATCHDOG_META_SYNC_ENABLED", True)
+BSP_RETENTION_PRUNE_ENABLED = _env_flag("BSP_RETENTION_PRUNE_ENABLED", True)
 
 # 循环连续崩溃退避（秒）与存活重置阈值
 _LOOP_BACKOFF_BASE_SECONDS = 10.0
@@ -321,6 +322,40 @@ def run_bsp_eod(day: str | None = None, *, trigger: str = "watchdog") -> dict | 
             except Exception:
                 log.exception("bsp_eod 完成后触发高分买点推送失败 (%s)", target_day)
         return run
+    finally:
+        lock.release()
+
+
+def run_bsp_retention_prune(
+    target_date: str | None = None,
+    *,
+    trigger: str = "watchdog",
+) -> dict | None:
+    """执行一次 bsp_index 1 年窗口过期数据清理并落 ``task_run(kind='bsp_retention_prune')``。"""
+    from .. import bsp_store
+
+    target_day = (target_date or date.today().isoformat())[:10]
+    lock = _acquire_lock("bsp_retention_prune")
+    if lock is None:
+        log.info("bsp_retention_prune 已在运行，跳过本次触发 (%s)", trigger)
+        return None
+    try:
+        def _fn(_run_id: int) -> dict:
+            result = bsp_store.prune_expired_bsp_index(as_of=target_day)
+            log.info(
+                "bsp_retention_prune 完成 (%s): cutoff=%s deleted=%s batches=%s",
+                target_day,
+                result.get("cutoff_date"),
+                result.get("deleted", 0),
+                result.get("batches", 0),
+            )
+            return result
+
+        return task_manager.record(
+            "bsp_retention_prune",
+            _fn,
+            {"trigger": trigger, "target_date": target_day},
+        )
     finally:
         lock.release()
 
@@ -1079,6 +1114,119 @@ class TaskWatchdog:
         )
         return {"status": "triggered", "domains": domains, "job_id": job_id}
 
+    def _daily_tasks_all_completed(
+        self, today: str, app_module: Any
+    ) -> tuple[bool, list[str]]:
+        """检查当日全部已启用的定时任务是否均已完成且无活跃执行。"""
+        from .. import incremental_engine
+        from ..wecom.pushers import eod_bsp_digest
+
+        pending: list[str] = []
+
+        if eod.EOD_CHAIN_ENABLED:
+            watermark = kl_reader.latest_daily_bar_date()
+            kl_failed = _last_run_failed_for_date("kl_ingest", today)
+            if watermark is None or watermark < today or kl_failed or _has_active_run("kl_ingest"):
+                pending.append("kl_ingest")
+
+        if bool(getattr(app_module, "BSP_CATCHUP_ENABLED", True)):
+            ok_at = incremental_engine.get_last_eod_ok_at()
+            bsp_done = (
+                (ok_at is not None and ok_at.date().isoformat() == today)
+                or ("bsp_eod", today) in self._completed_in_memory
+                or has_succeeded_for_date("bsp_eod", today)
+            )
+            if not bsp_done or _has_active_run("bsp_eod"):
+                pending.append("bsp_eod")
+
+            if (
+                eod_bsp_digest.EOD_BSP_PUSH_ENABLED
+                and has_succeeded_for_date("kl_ingest_eod_rest", today)
+            ):
+                push_done = (
+                    ("bsp_eod_push", today) in self._completed_in_memory
+                    or has_succeeded_for_date("bsp_eod_push", today)
+                )
+                if not push_done or _has_active_run("bsp_eod_push"):
+                    pending.append("bsp_eod_push")
+
+        if bool(getattr(app_module, "STRATEGY_SCAN_ENABLED", True)):
+            strat_done = (
+                ("strategy_eod", today) in self._completed_in_memory
+                or has_succeeded_for_date("strategy_eod", today)
+            )
+            if not strat_done or _has_active_run("strategy_eod"):
+                pending.append("strategy_eod")
+
+        if eod.EOD_CHAIN_ENABLED:
+            if ("eod_post", today) not in self._completed_in_memory:
+                pending_steps = _pending_post_steps(today)
+                if pending_steps or _any_active_post_step([k for k, _ in eod.POST_STEPS]):
+                    pending.append("eod_post")
+
+        if news_task.NEWS_ENABLED:
+            news_done = (
+                ("news_fetch", today) in self._completed_in_memory
+                or has_succeeded_for_date("news_fetch", today)
+            )
+            if not news_done or _has_active_run("news_fetch"):
+                pending.append("news_fetch")
+
+        return len(pending) == 0, pending
+
+    async def _patrol_bsp_retention_prune(
+        self, now: datetime, *, app_module: Any
+    ) -> dict[str, Any]:
+        today = now.date().isoformat()
+        if not BSP_RETENTION_PRUNE_ENABLED:
+            self._set_task_state("bsp_retention_prune", "disabled", target_date=today)
+            return {"status": "disabled", "target_date": today}
+
+        if not _is_trading_day(now.date()):
+            self._set_task_state("bsp_retention_prune", "not_trading_day", target_date=today)
+            return {"status": "not_trading_day", "target_date": today}
+
+        already_done = (
+            ("bsp_retention_prune", today) in self._completed_in_memory
+            or await asyncio.to_thread(has_succeeded_for_date, "bsp_retention_prune", today)
+        )
+        if already_done:
+            self._set_task_state("bsp_retention_prune", "already_done", target_date=today)
+            return {"status": "already_done", "target_date": today}
+
+        if await asyncio.to_thread(_has_active_run, "bsp_retention_prune"):
+            self._set_task_state("bsp_retention_prune", "already_active", target_date=today)
+            return {"status": "already_active", "target_date": today}
+
+        all_done, pending = await asyncio.to_thread(
+            self._daily_tasks_all_completed, today, app_module
+        )
+        if not all_done:
+            self._set_task_state(
+                "bsp_retention_prune",
+                "waiting_tasks",
+                target_date=today,
+                detail=",".join(pending),
+            )
+            return {"status": "waiting_tasks", "target_date": today, "pending": pending}
+
+        ok, reason = self._can_attempt("bsp_retention_prune", today, now)
+        if not ok:
+            self._set_task_state(
+                "bsp_retention_prune", reason or "cooldown", target_date=today
+            )
+            return {"status": reason, "target_date": today}
+
+        self._record_attempt("bsp_retention_prune", today, now)
+        log.info("当日定时任务全部完成，触发 bsp_retention_prune: target_date=%s", today)
+        run = await asyncio.to_thread(
+            run_bsp_retention_prune, today, trigger="watchdog"
+        )
+        if isinstance(run, dict) and run.get("status") == "succeeded":
+            self._completed_in_memory.add(("bsp_retention_prune", today))
+        self._set_task_state("bsp_retention_prune", "triggered", target_date=today)
+        return {"status": "triggered", "target_date": today}
+
     async def patrol(self, now: datetime | None = None) -> dict[str, Any]:
         """执行一轮完整巡检（协程保活 + 逾期任务主动补跑）。"""
         lock = self._ensure_patrol_lock()
@@ -1130,6 +1278,10 @@ class TaskWatchdog:
                 ("eod_post", lambda: self._patrol_eod_post(current)),
                 ("news_fetch", lambda: self._patrol_news_fetch(current)),
                 ("meta_sync", lambda: self._patrol_meta_sync(current)),
+                (
+                    "bsp_retention_prune",
+                    lambda: self._patrol_bsp_retention_prune(current, app_module=app_module),
+                ),
             ):
                 try:
                     tasks_summary[key] = await fn()

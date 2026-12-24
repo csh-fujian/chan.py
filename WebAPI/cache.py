@@ -56,28 +56,39 @@ class ChanCache:
             conn = psycopg2.connect(self.pg_dsn)
             with conn.cursor() as cur:
                 cur.execute(
-                    "ALTER TABLE chan_stable_prefix "
-                    "ADD COLUMN IF NOT EXISTS klines_json JSONB")
-                cur.execute(
-                    "ALTER TABLE chan_stable_prefix "
-                    "ADD COLUMN IF NOT EXISTS pattern_json JSONB")
-                cur.execute(
-                    "ALTER TABLE chan_stable_prefix "
-                    "ADD COLUMN IF NOT EXISTS kline_last_ts BIGINT")
+                    """SELECT column_name
+                         FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'chan_stable_prefix'"""
+                )
+                existing_cols = {r[0] for r in cur.fetchall()}
+                for col, col_type in (
+                    ("klines_json", "JSONB"),
+                    ("pattern_json", "JSONB"),
+                    ("kline_last_ts", "BIGINT"),
+                ):
+                    if col not in existing_cols:
+                        cur.execute(
+                            f"ALTER TABLE chan_stable_prefix "
+                            f"ADD COLUMN IF NOT EXISTS {col} {col_type}"
+                        )
             conn.commit()
             conn.close()
         except Exception:
             pass
 
     def _ensure_conn(self) -> bool:
-        """建立 PG 连接，失败返回 False。"""
-        if self._conn is not None:
+        """建立 PG 连接（启用 autocommit 防止只读查询滞留 idle in transaction），失败返回 False。"""
+        if self._conn is not None and not getattr(self._conn, "closed", 0):
             return True
+        self._conn = None
         if not self.pg_dsn:
             return False
         try:
             import psycopg2
-            self._conn = psycopg2.connect(self.pg_dsn)
+            conn = psycopg2.connect(self.pg_dsn)
+            conn.autocommit = True
+            self._conn = conn
             return True
         except Exception:
             return False
@@ -141,6 +152,8 @@ class ChanCache:
                     "pattern": pattern_json,
                 }
         except Exception:
+            if getattr(self._conn, "closed", 0):
+                self._conn = None
             return False, None
 
     def set(self, code: str, kl_type: KL_TYPE, result: Dict[str, Any],
@@ -192,9 +205,12 @@ class ChanCache:
                         kline_last_ts,
                     ),
                 )
-            self._conn.commit()
+            if not getattr(self._conn, "autocommit", False):
+                self._conn.commit()
         except Exception:
             # 缓存写入失败不应影响请求响应
+            if getattr(self._conn, "closed", 0):
+                self._conn = None
             pass
 
     def close(self):

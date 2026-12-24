@@ -295,6 +295,337 @@ def build_eod_rest_ingest_config(
     return path, stats
 
 
+_EXPECTED_DAILY_BAR_COUNTS: dict[str, tuple[str, int]] = {
+    "5m": ("K_5M", 48),
+    "15m": ("K_15M", 16),
+    "30m": ("K_30M", 8),
+    "60m": ("K_60M", 4),
+}
+
+
+def _invalidate_recompute_cursors(
+    keys: list[tuple[str, str, str]],
+    target_date: str,
+) -> int:
+    """删除 PG ``recompute_cursor``（及 ``chan_stable_prefix`` 缓存）中受影响的记录。
+
+    删除游标可迫使 ``incremental_engine.recompute_stock`` 跳过带脏 bar 的旧
+    ``chan_snapshot`` 而走干净全量重算；同步删除 ``chan_stable_prefix`` 可避免
+    ``/api/klines`` 因末根时间戳未变而命中旧缓存。PG 不可用时只告警不抛错。
+    """
+    if not keys:
+        return 0
+    from ..config import PG_DSN
+
+    if not PG_DSN:
+        return 0
+    try:
+        import psycopg2
+    except ImportError:
+        return 0
+
+    day = str(target_date)[:10]
+    deleted = 0
+    try:
+        conn = psycopg2.connect(PG_DSN)
+        try:
+            with conn.cursor() as cur:
+                # 去重后按 (code, kl_type, autype) 分批删，避免超长 SQL
+                unique_keys = list(dict.fromkeys(keys))
+                batch_size = 500
+                for i in range(0, len(unique_keys), batch_size):
+                    batch = unique_keys[i : i + batch_size]
+                    codes = [k[0] for k in batch]
+                    kl_types = [k[1] for k in batch]
+                    autypes = [k[2] for k in batch]
+                    cur.execute(
+                        """
+                        DELETE FROM recompute_cursor rc
+                        USING unnest(%s::text[], %s::text[], %s::text[])
+                            AS t(code, kl_type, autype)
+                        WHERE rc.code = t.code
+                          AND rc.kl_type = t.kl_type
+                          AND rc.autype = t.autype
+                          AND rc.last_processed_time >= %s
+                        """,
+                        (codes, kl_types, autypes, day),
+                    )
+                    deleted += int(cur.rowcount or 0)
+            conn.commit()
+            try:
+                with conn.cursor() as cur:
+                    pair_keys = list(dict.fromkeys((k[0], k[1]) for k in unique_keys))
+                    for i in range(0, len(pair_keys), batch_size):
+                        batch = pair_keys[i : i + batch_size]
+                        cur.execute(
+                            """
+                            DELETE FROM chan_stable_prefix c
+                            USING unnest(%s::text[], %s::text[]) AS t(code, kl_type)
+                            WHERE c.code = t.code AND c.kl_type = t.kl_type
+                            """,
+                            ([p[0] for p in batch], [p[1] for p in batch]),
+                        )
+                conn.commit()
+            except Exception as cache_exc:  # noqa: BLE001
+                conn.rollback()
+                log.warning("清理 chan_stable_prefix 缓存失败（忽略）: %s", cache_exc)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("清理 recompute_cursor 失败 (day=%s, keys=%d): %s", day, len(keys), exc)
+        return 0
+    return deleted
+
+
+def backfill_incomplete_monitored_minutes(
+    monitored_codes: set[str] | list[str],
+    target_date: str,
+    *,
+    db_path: Optional[str] = None,
+    invalidate_cursors: bool = True,
+) -> dict[str, Any]:
+    """检查并补齐已监测标的在 ``target_date`` 当日缺失的尾根分钟 K 线。"""
+    day = str(target_date)[:10]
+    codes = sorted({str(c).strip() for c in (monitored_codes or []) if str(c or "").strip()})
+    if not codes:
+        return {
+            "target_date": day,
+            "checked": 0,
+            "incomplete": 0,
+            "backfilled": [],
+            "failed": [],
+            "cursors_invalidated": 0,
+        }
+
+    target_db = db_path or _duckdb_path()
+    day_start = f"{day} 00:00:00"
+    day_end = f"{day} 23:59:59"
+    expected_last = f"{day} 15:00:00"
+
+    counts_map: dict[tuple[str, str], tuple[int, Optional[str]]] = {}
+    with KLineStore(target_db, read_only=True) as store:
+        ph = ", ".join(["?"] * len(codes))
+        kl_names = [v[0] for v in _EXPECTED_DAILY_BAR_COUNTS.values()]
+        kph = ", ".join(["?"] * len(kl_names))
+        rows = store.execute(
+            f"""
+            SELECT code, kl_type, COUNT(*) AS cnt, MAX(time_key) AS max_tk
+            FROM kline
+            WHERE code IN ({ph})
+              AND kl_type IN ({kph})
+              AND autype = 'NONE'
+              AND time_key >= ? AND time_key <= ?
+            GROUP BY code, kl_type
+            """,
+            [*codes, *kl_names, day_start, day_end],
+        )
+        for code, kl_name, cnt, max_tk in rows:
+            counts_map[(str(code), str(kl_name))] = (int(cnt), str(max_tk) if max_tk else None)
+
+    missing_targets: list[tuple[str, str, str]] = []
+    for code in codes:
+        for period, (kl_name, expected_cnt) in _EXPECTED_DAILY_BAR_COUNTS.items():
+            cnt, max_tk = counts_map.get((code, kl_name), (0, None))
+            if cnt < expected_cnt or (max_tk is None or max_tk < expected_last):
+                missing_targets.append((code, period, kl_name))
+
+    backfilled: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    invalidated_keys: list[tuple[str, str, str]] = []
+
+    for code, period, kl_name in missing_targets:
+        res = sync_target_period(code, period, db_path=target_db)
+        if res.get("ok"):
+            backfilled.append(
+                {
+                    "code": code,
+                    "period": period,
+                    "synced_rows": int(res.get("synced_rows") or 0),
+                    "latest_time": res.get("latest_time"),
+                }
+            )
+            invalidated_keys.append((code, kl_name, AUTYPE.NONE.name))
+        else:
+            failed.append(
+                {
+                    "code": code,
+                    "period": period,
+                    "error": res.get("error") or res.get("reason") or "failed",
+                }
+            )
+
+    cursors_invalidated = (
+        _invalidate_recompute_cursors(invalidated_keys, day)
+        if invalidate_cursors and invalidated_keys
+        else 0
+    )
+    if missing_targets:
+        log.info(
+            "监测标的分钟线盘后补缺 day=%s incomplete=%d backfilled=%d failed=%d cursors_invalidated=%d",
+            day,
+            len(missing_targets),
+            len(backfilled),
+            len(failed),
+            cursors_invalidated,
+        )
+    return {
+        "target_date": day,
+        "checked": len(codes) * len(_EXPECTED_DAILY_BAR_COUNTS),
+        "incomplete": len(missing_targets),
+        "backfilled": backfilled,
+        "failed": failed,
+        "cursors_invalidated": cursors_invalidated,
+    }
+
+
+def reconcile_daily_from_60m(
+    target_date: str,
+    *,
+    db_path: Optional[str] = None,
+    invalidate_cursors: bool = True,
+) -> dict[str, Any]:
+    """用 ``target_date`` 当日完整的 4 根 ``K_60M`` 校验并修复缺失/截断的 ``K_DAY``。
+
+    应对麦蕊日线接口偶发冻结在盘中快照（如成交量截断 < 全天 90%、或收盘价与 15:00
+    严重偏离且伴随高低点/成交量不一致）或个别指数缺失当日日线的场景。
+    """
+    day = str(target_date)[:10]
+    day_start = f"{day} 00:00:00"
+    day_end = f"{day} 23:59:59"
+    expected_60m_last = f"{day} 15:00:00"
+    target_db = db_path or _duckdb_path()
+
+    with KLineStore(target_db) as store:
+        rows = store.execute(
+            """
+            WITH m AS (
+                SELECT code,
+                       arg_min(open, time_key) AS m_open,
+                       MAX(high) AS m_high,
+                       MIN(low) AS m_low,
+                       arg_max(close, time_key) AS m_close,
+                       SUM(volume) AS m_volume,
+                       SUM(turnover) AS m_turnover,
+                       COUNT(*) AS m_cnt,
+                       MAX(time_key) AS m_max_tk
+                FROM kline
+                WHERE kl_type = 'K_60M'
+                  AND autype = 'NONE'
+                  AND time_key >= ? AND time_key <= ?
+                  AND code NOT LIKE 'bk.%%'
+                GROUP BY code
+                HAVING COUNT(*) = 4 AND MAX(time_key) = ?
+            ),
+            d AS (
+                SELECT code, open, high, low, close, volume, turnover, turnover_rate
+                FROM kline
+                WHERE kl_type = 'K_DAY'
+                  AND autype = 'QFQ'
+                  AND time_key = ?
+            )
+            SELECT m.code,
+                   m.m_open, m.m_high, m.m_low, m.m_close, m.m_volume, m.m_turnover,
+                   d.close AS d_close, d.high AS d_high, d.low AS d_low,
+                   d.volume AS d_volume, d.turnover_rate AS d_turnover_rate
+            FROM m
+            LEFT JOIN d ON m.code = d.code
+            ORDER BY m.code
+            """,
+            [day_start, day_end, expected_60m_last, day_start],
+        )
+
+        to_upsert: list[dict[str, Any]] = []
+        missing_filled = 0
+        corrupted_fixed = 0
+        repaired_codes: list[str] = []
+
+        for (
+            code,
+            m_open, m_high, m_low, m_close, m_volume, m_turnover,
+            d_close, d_high, d_low, d_volume, d_turnover_rate,
+        ) in rows:
+            if m_open is None or m_high is None or m_low is None or m_close is None:
+                continue
+            m_o = float(m_open)
+            m_h = max(float(m_high), m_o, float(m_close))
+            m_l = min(float(m_low), m_o, float(m_close))
+            m_c = float(m_close)
+            m_v = float(m_volume or 0.0)
+            m_t = float(m_turnover) if m_turnover is not None else None
+
+            is_missing = d_close is None
+            need_fix = False
+            if is_missing:
+                need_fix = True
+            else:
+                dc = float(d_close)
+                dh = float(d_high) if d_high is not None else dc
+                dl = float(d_low) if d_low is not None else dc
+                dv = float(d_volume) if d_volume is not None else None
+                vol_truncated = m_v > 0 and (dv is None or dv < m_v * 0.90)
+                close_tol = max(0.02, abs(m_c) * 0.001)
+                close_diverged = abs(dc - m_c) > close_tol and (
+                    dh < m_h - 0.02
+                    or dl > m_l + 0.02
+                    or (m_v > 0 and (dv is None or abs(dv - m_v) > m_v * 0.05))
+                )
+                need_fix = vol_truncated or close_diverged
+
+            if not need_fix:
+                continue
+
+            if is_missing:
+                missing_filled += 1
+            else:
+                corrupted_fixed += 1
+            repaired_codes.append(str(code))
+            to_upsert.append(
+                {
+                    "code": str(code),
+                    "kl_type": KL_TYPE.K_DAY.name,
+                    "autype": AUTYPE.QFQ.name,
+                    "time_key": day_start,
+                    "open": round(m_o, 4),
+                    "high": round(m_h, 4),
+                    "low": round(m_l, 4),
+                    "close": round(m_c, 4),
+                    "volume": m_v,
+                    "turnover": round(m_t, 2) if m_t is not None else None,
+                    "turnover_rate": float(d_turnover_rate) if d_turnover_rate is not None else None,
+                    "source": "mairui_60m_agg",
+                }
+            )
+
+        if to_upsert:
+            store.upsert(pd.DataFrame(to_upsert))
+
+    cursors_invalidated = 0
+    if invalidate_cursors and repaired_codes:
+        cursors_invalidated = _invalidate_recompute_cursors(
+            [(c, KL_TYPE.K_DAY.name, AUTYPE.QFQ.name) for c in repaired_codes],
+            day,
+        )
+
+    log.info(
+        "日线 60m 对账修复完成 day=%s checked=%d repaired=%d (missing=%d corrupted=%d) cursors_invalidated=%d",
+        day,
+        len(rows),
+        len(repaired_codes),
+        missing_filled,
+        corrupted_fixed,
+        cursors_invalidated,
+    )
+    return {
+        "target_date": day,
+        "checked": len(rows),
+        "repaired": len(repaired_codes),
+        "missing_filled": missing_filled,
+        "corrupted_fixed": corrupted_fixed,
+        "cursors_invalidated": cursors_invalidated,
+        "sample_codes": repaired_codes[:10],
+    }
+
+
 def run_eod_rest_kl_ingest(
     run_id: int = 0,
     *,
@@ -332,6 +663,23 @@ def run_eod_rest_kl_ingest(
                 "收盘其余股票灌数退出码 %s: %s"
                 % (proc.returncode, res["stderr_tail"] or res["stdout_tail"])
             )
+
+        today_str = _now_bj().strftime("%Y-%m-%d")
+        try:
+            res["monitored_minute_backfill"] = backfill_incomplete_monitored_minutes(
+                monitored, today_str
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("监测标的分钟线盘后补缺失败（不阻断主同步）: %s", exc)
+            res["monitored_minute_backfill"] = {"error": str(exc)}
+        try:
+            res["daily_reconcile"] = reconcile_daily_from_60m(
+                today_str, invalidate_cursors=True
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("日线 60m 对账修复失败（不阻断主同步）: %s", exc)
+            res["daily_reconcile"] = {"error": str(exc)}
+
         return res
     finally:
         try:

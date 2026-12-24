@@ -5,6 +5,7 @@ BSP DAO — chan_structure / bsp_index / chan_snapshot 表的 PG 持久化。
 
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -62,6 +63,58 @@ ENTRY_PSEUDO_TYPES: dict[str, list[str]] = {
 VALID_GRADE_QUALS: tuple[str, ...] = ("很强", "较强", "一般", "偏弱", "很弱")
 
 _BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return int(default)
+    try:
+        val = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return int(default)
+    return val if val > 0 else int(default)
+
+
+# bsp_index 滚动保留窗口（自然日，默认近 1 年 = 365 天）
+BSP_RETENTION_DAYS = _env_positive_int("BSP_RETENTION_DAYS", 365)
+
+
+def _norm_date_str(value: Any) -> str:
+    """将 date / datetime / YYYY-MM-DD 字符串统一规范为 'YYYY-MM-DD'。"""
+    if hasattr(value, "isoformat"):
+        return value.isoformat()[:10]
+    return str(value)[:10]
+
+
+def _norm_json_obj(value: Any) -> Any:
+    """将 jsonb 读取值或 JSON 字符串规范化为 Python 对象，便于精确 diff。"""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return value
+    return value
+
+
+def bsp_retention_cutoff(
+    as_of: Optional[_date | datetime | str] = None,
+    *,
+    days: Optional[int] = None,
+) -> _date:
+    """计算 bsp_index 保留窗口的起始日期（含），早于此日期视为过期。"""
+    effective_days = BSP_RETENTION_DAYS if days is None else int(days)
+    if effective_days < 1:
+        raise ValueError("days 必须 >= 1")
+    if as_of is None:
+        ref_date = datetime.now(_BEIJING_TZ).date()
+    elif isinstance(as_of, datetime):
+        ref_date = as_of.date()
+    elif isinstance(as_of, _date):
+        ref_date = as_of
+    else:
+        ref_date = _date.fromisoformat(str(as_of)[:10])
+    return ref_date - timedelta(days=effective_days)
 
 
 def get_recent_trading_days(
@@ -438,6 +491,8 @@ def upsert_bsp_index(
     is_sure 走列默认值 TRUE（bsp-sure-annotation D2：该遗留单行写路径不携带
     确认推导，保守按已确认写入；主链路 persist_full_set 全集替换携带准确值）。
     """
+    if _norm_date_str(bsp_date) < bsp_retention_cutoff().isoformat():
+        return
     _ensure_tables()
     conn = _get_pg_conn()
     if conn is None:
@@ -1170,15 +1225,79 @@ def get_price_at(code: str, kl_type: str, time_key: str) -> Optional[dict]:
     return {"price": float(close), "time_key": str(tk)}
 
 
-# ---- 整套替换写入（幂等层 2+3，bsp-page-change D4）----
+# ---- 近 1 年窗口内增量差异同步 + 过期数据分批清理 ----
 
 
-def _delete_bsp_rows(cur, code: str, kl_type: str, autype: str) -> int:
-    cur.execute(
-        "DELETE FROM bsp_index WHERE code=%s AND kl_type=%s AND autype=%s",
-        (code, kl_type, autype),
+def _delete_bsp_keys(
+    cur, code: str, kl_type: str, autype: str, keys: list[tuple]
+) -> int:
+    """按精确唯一键删除窗口内已失效/位移的少量行。"""
+    if not keys:
+        return 0
+    cur.executemany(
+        """DELETE FROM bsp_index
+            WHERE code=%s AND kl_type=%s AND autype=%s
+              AND bsp_date=%s AND bsp_type=%s AND is_buy=%s AND time_key=%s""",
+        [(code, kl_type, autype, bd, bt, ib, tk) for (bd, bt, ib, tk) in keys],
     )
     return cur.rowcount
+
+
+def _update_bsp_rows(
+    cur, code: str, kl_type: str, autype: str, rows: list[tuple]
+) -> int:
+    """按精确唯一键更新发生属性变更的少量行。"""
+    if not rows:
+        return 0
+    cur.executemany(
+        """UPDATE bsp_index
+              SET price=%s, is_sure=%s, ladder=%s,
+                  entry_point=%s, entry_method=%s, entry_level=%s,
+                  grade_score=%s, grade_qual=%s,
+                  context_score=%s, context_json=%s::jsonb
+            WHERE code=%s AND kl_type=%s AND autype=%s
+              AND bsp_date=%s AND bsp_type=%s AND is_buy=%s AND time_key=%s""",
+        [
+            (
+                pr,
+                su,
+                ld,
+                ep,
+                em,
+                el,
+                gs,
+                gq,
+                cs,
+                None if cj is None else json.dumps(cj, ensure_ascii=False),
+                code,
+                kl_type,
+                autype,
+                bd,
+                bt,
+                ib,
+                tk,
+            )
+            for (bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq, cs, cj) in rows
+        ],
+    )
+    return cur.rowcount
+
+
+def _bsp_vals_equal(existing_vals: tuple, desired_vals: tuple) -> bool:
+    """比较同一唯一键下存量行与目标行的 10 个非键属性列是否完全一致。
+
+    列序: (price, is_sure, ladder, entry_point, entry_method, entry_level,
+           grade_score, grade_qual, context_score, context_json)
+    """
+    e_pr, e_su, e_ld, e_ep, e_em, e_el, e_gs, e_gq, e_cs, e_cj = existing_vals
+    d_pr, d_su, d_ld, d_ep, d_em, d_el, d_gs, d_gq, d_cs, d_cj = desired_vals
+    if not math.isclose(float(e_pr), float(d_pr), rel_tol=1e-9, abs_tol=1e-9):
+        return False
+    if bool(e_su) != bool(d_su) or bool(e_ep) != bool(d_ep):
+        return False
+    if (e_ld, e_em, e_el, e_gs, e_gq, e_cs) != (d_ld, d_em, d_el, d_gs, d_gq, d_cs):
+        return False
+    return _norm_json_obj(e_cj) == _norm_json_obj(d_cj)
 
 
 def _insert_bsp_rows(cur, code: str, kl_type: str, autype: str, bsp_rows) -> int:
@@ -1203,6 +1322,84 @@ def _insert_bsp_rows(cur, code: str, kl_type: str, autype: str, bsp_rows) -> int
          for (bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq, cs, cj) in bsp_rows],
     )
     return cur.rowcount
+
+
+def _sync_bsp_rows(
+    cur,
+    code: str,
+    kl_type: str,
+    autype: str,
+    bsp_rows,
+    *,
+    cutoff_date: Optional[_date | datetime | str] = None,
+) -> dict[str, int]:
+    """近 1 年窗口内差异同步 bsp_index：禁止全删再插。
+
+    - 早于 cutoff_date 的过期行既不写入，也不在本函数内删除（由日终清理任务统一清理）；
+    - 未变化的存量行零写入/零更新/零删除；
+    - 新增行增量 INSERT；属性变更行按唯一键精确 UPDATE；
+      窗口内已消失（如未确认尾点位移/失效）的行按唯一键精确 DELETE。
+    """
+    if cutoff_date is None:
+        cutoff = bsp_retention_cutoff()
+    elif isinstance(cutoff_date, datetime):
+        cutoff = cutoff_date.date()
+    elif isinstance(cutoff_date, _date):
+        cutoff = cutoff_date
+    else:
+        cutoff = _date.fromisoformat(str(cutoff_date)[:10])
+    cutoff_str = cutoff.isoformat()
+
+    desired: dict[tuple, tuple] = {}
+    for row in bsp_rows or []:
+        bd, bt, ib, pr, tk, su, ld, ep, em, el, gs, gq, cs, cj = row
+        bd_str = _norm_date_str(bd)
+        if bd_str < cutoff_str:
+            continue
+        key = (bd_str, str(bt), bool(ib), str(tk))
+        if key in desired:
+            continue  # 同键首次优先，与 ON CONFLICT DO NOTHING 口径一致
+        desired[key] = (bd_str, str(bt), bool(ib), pr, str(tk), su, ld, ep, em, el, gs, gq, cs, cj)
+
+    cur.execute(
+        """SELECT bsp_date, bsp_type, is_buy, time_key,
+                  price, is_sure, ladder, entry_point, entry_method, entry_level,
+                  grade_score, grade_qual, context_score, context_json
+             FROM bsp_index
+            WHERE code=%s AND kl_type=%s AND autype=%s
+              AND bsp_date >= %s""",
+        (code, kl_type, autype, cutoff_str),
+    )
+    existing: dict[tuple, tuple] = {}
+    for r in cur.fetchall() or []:
+        key = (_norm_date_str(r[0]), str(r[1]), bool(r[2]), str(r[3]))
+        existing[key] = tuple(r[4:])
+
+    to_delete_keys = [k for k in existing if k not in desired]
+    to_insert_rows: list[tuple] = []
+    to_update_rows: list[tuple] = []
+    unchanged = 0
+    for key, d_row in desired.items():
+        if key not in existing:
+            to_insert_rows.append(d_row)
+            continue
+        _, _, _, pr, _, su, ld, ep, em, el, gs, gq, cs, cj = d_row
+        desired_vals = (pr, su, ld, ep, em, el, gs, gq, cs, cj)
+        if _bsp_vals_equal(existing[key], desired_vals):
+            unchanged += 1
+        else:
+            to_update_rows.append(d_row)
+
+    deleted = _delete_bsp_keys(cur, code, kl_type, autype, to_delete_keys) if to_delete_keys else 0
+    updated = _update_bsp_rows(cur, code, kl_type, autype, to_update_rows) if to_update_rows else 0
+    inserted = _insert_bsp_rows(cur, code, kl_type, autype, to_insert_rows) if to_insert_rows else 0
+    return {
+        "total": len(desired),
+        "inserted": inserted,
+        "updated": updated,
+        "deleted": deleted,
+        "unchanged": unchanged,
+    }
 
 
 def _upsert_structure(cur, code: str, kl_type: str, autype: str, structure: dict) -> None:
@@ -1257,25 +1454,85 @@ def persist_full_set(
     kl_type_db: str,
     autype_db: str,
     config_fingerprint: Optional[str] = None,
+    cutoff_date: Optional[_date | datetime | str] = None,
 ) -> int:
-    """整套替换写入（幂等层 2+3）——在调用方已开启的事务内执行，不 commit。
+    """近 1 年窗口内增量差异同步（幂等）——在调用方已开启的事务内执行，不 commit。
 
-    DELETE 该 (code,kl_type,autype) 旧行 → INSERT 当前买卖点全集（层 1 ON CONFLICT
-    DO NOTHING）→ upsert chan_structure / chan_snapshot → 同事务推进 recompute_cursor。
-    任一步失败由调用方 rollback，杜绝「游标已走、数据没落」或反之。
+    不执行全量 DELETE：仅同步 [cutoff_date, ∞) 窗口内新增/变更/位移的行，
+    过期行统一由日终全部定时任务完成后的清理任务（prune_expired_bsp_index）删除。
+    随后同事务 upsert chan_structure / chan_snapshot 并推进 recompute_cursor。
 
     kl_type/autype 用 bsp 词表值（如 "D"/"QFQ"）；kl_type_db/autype_db 用 DuckDB
     枚举名（如 "K_DAY"），只出现在 recompute_cursor 边界（D1）。
 
-    返回插入的索引行数。
+    返回窗口内有效买卖点行数。
     """
     with conn.cursor() as cur:
-        _delete_bsp_rows(cur, code, kl_type, autype)
-        inserted = _insert_bsp_rows(cur, code, kl_type, autype, bsp_rows)
+        stats = _sync_bsp_rows(
+            cur, code, kl_type, autype, bsp_rows, cutoff_date=cutoff_date
+        )
         _upsert_structure(cur, code, kl_type, autype, structure)
         _upsert_snapshot(cur, code, kl_type, autype, pickle_bytes, config_fingerprint)
         _advance_cursor(cur, code, kl_type_db, autype_db, last_processed_time)
-    return inserted
+    return stats["total"]
+
+
+def prune_expired_bsp_index(
+    as_of: Optional[_date | datetime | str] = None,
+    *,
+    days: Optional[int] = None,
+    batch_size: int = 50000,
+    conn=None,
+) -> dict[str, Any]:
+    """分批删除 bsp_index 中早于近 1 年保留窗口（bsp_date < cutoff_date）的过期数据。
+
+    每批提交一次以控制事务体积与锁持有时间；传入 conn 时由调用方管理连接关闭。
+    """
+    cutoff = bsp_retention_cutoff(as_of, days=days)
+    cutoff_str = cutoff.isoformat()
+    effective_batch = max(1, int(batch_size))
+
+    owns_conn = conn is None
+    if owns_conn:
+        conn = _get_pg_conn()
+    if conn is None:
+        return {
+            "cutoff_date": cutoff_str,
+            "deleted": 0,
+            "batches": 0,
+            "skipped": "pg_unavailable",
+        }
+
+    total_deleted = 0
+    batches = 0
+    try:
+        while True:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """DELETE FROM bsp_index
+                        WHERE ctid IN (
+                            SELECT ctid
+                              FROM bsp_index
+                             WHERE bsp_date < %s
+                             LIMIT %s
+                        )""",
+                    (cutoff_str, effective_batch),
+                )
+                deleted = int(cur.rowcount or 0)
+            if owns_conn:
+                conn.commit()
+            if deleted <= 0:
+                break
+            total_deleted += deleted
+            batches += 1
+        return {
+            "cutoff_date": cutoff_str,
+            "deleted": total_deleted,
+            "batches": batches,
+        }
+    finally:
+        if owns_conn:
+            conn.close()
 
 
 # 模块加载时自动建表

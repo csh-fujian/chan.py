@@ -4711,90 +4711,123 @@ ROW_FIELDS = (
 )
 
 
-def run_detection(bi_list, kl, *, predict: bool = True) -> List[PatternHit]:
+def _set_klu_idx(c, idx: int) -> None:
+    """设置 K 线 idx（兼容无 set_idx 方法的测试桩对象）。"""
+    if hasattr(c, "set_idx"):
+        c.set_idx(idx)
+    else:
+        c.idx = idx
+
+
+def run_detection(
+    bi_list, kl, *, predict: bool = True, recent_bars: Optional[int] = None
+) -> List[PatternHit]:
     """对已最终化的 (bi_list, K线容器) 跑全部 8 买向 + 5 卖向（4 检测器）形态检测。
 
     predict=False 关闭预测计算（回测/对拍场景下不需要，省一次全段量能/MACD
     扫描）；默认开启，预测点是附加信息，计算失败只记日志不中断检测。
+    recent_bars 指定时仅对最近 N 根 K 线执行检测，命中 idx 仍回填到全量坐标系；
+    默认 None 表示全量检测（增量/日终落库链路保持不变）。
     """
     if not predict:
         global _PREDICT_DISABLED
         _PREDICT_DISABLED = True
     try:
-        return _run_detection_impl(bi_list, kl)
+        return _run_detection_impl(bi_list, kl, recent_bars=recent_bars)
     finally:
         _PREDICT_DISABLED = False
 
 
-def _run_detection_impl(bi_list, kl) -> List[PatternHit]:
+def _run_detection_impl(
+    bi_list, kl, *, recent_bars: Optional[int] = None
+) -> List[PatternHit]:
     """run_detection 的主体（predict 开关通过模块级标志透传到 _score 之后）。"""
     from .pattern_meta import DETECT_PARAMS as _P  # 参数单一出口
 
     params = {**_P}
-    candles = _klus(kl)
-    if len(candles) < params["min_pattern_bars"] * 2:
+    all_candles = _klus(kl)
+    if len(all_candles) < params["min_pattern_bars"] * 2:
         return []
     # 年代过滤：涨跌停制度实施前的 K 线不参与检测（idx 语义见下方偏移回填）
-    offset = _pre_limit_start_offset(candles)
-    candles = candles[offset:]
+    offset = _pre_limit_start_offset(all_candles)
+    # 尾部窗口截取（如 Kline 页面仅检测最近 N 根）：与制度日偏移取较晚者
+    if recent_bars is not None and recent_bars > 0:
+        offset = max(offset, len(all_candles) - recent_bars)
+    candles = all_candles[offset:]
     if len(candles) < params["min_pattern_bars"] * 2:
         return []
-    if offset:
-        # KLU.idx 在 CChan 装载时对齐【全量列表】位置（try_set_klu_idx），
-        # 截断后列表位置与 klu.idx 脱钩，检测器里 candles[klu.idx] 会越界
-        # （v_reversal 的 rec_bar.idx 用法）。重设 idx 对齐截断后列表，
-        # 命中落库前再统一回填偏移。
-        for j, c in enumerate(candles):
-            c.set_idx(j)
-    # 笔端点视图：extract_swing_points 读 klu.idx，在上面 set_idx(j) 之后
-    # 输出的已经是【截断坐标】——这里**不能再减 offset**（早先的双重偏移
-    # bug：减了 offset 后回填 +offset 恰好抵消，命中 idx 停在截断坐标被
-    # 落库侧当全量坐标用，sh.000001 周线 2013 年的 W 底整体前移 308 周
-    # 画到了 2008 年顶部）。只需把早于制度日的端点剔除（笔跨度跨年代时
-    # 极罕见，宁可整笔丢掉）。
+
+    # 笔端点视图：必须在任何 set_idx 修改之前按【原始全量坐标】提取并过滤！
+    # 若先对截断后的 candles 重设 idx 再按 p.idx < len(candles) 过滤，
+    # offset > len(candles) 时最早历史区间 [0, len(candles)) 的原始端点会被误放行。
     points = extract_swing_points(bi_list)
     if offset and points:
-        points = [p for p in points if p.idx < len(candles)]
-    hits: List[PatternHit] = []
-    for _, fn in _DETECTORS_BI:
-        try:
-            hits.extend(fn(points, candles, params))
-        except Exception:
-            log.exception("形态检测失败: %s", fn.__name__)
-    for _, fn in _DETECTORS_CANDLE:
-        try:
-            hits.extend(fn(candles, params))
-        except Exception:
-            log.exception("形态检测失败: %s", fn.__name__)
-    for _, fn in _DETECTORS_SELL:
-        try:
-            hits.extend(fn(points, candles, params))
-        except Exception:
-            log.exception("顶部形态检测失败: %s", fn.__name__)
-    # 十二种逃顶形态扩展（2026-11-29）：结构类走笔端点，蜡烛类走 K 线序列
-    for _, fn in _DETECTORS_SELL_STRUCT:
-        try:
-            hits.extend(fn(points, candles, params))
-        except Exception:
-            log.exception("顶部结构形态检测失败: %s", fn.__name__)
-    for _, fn in _DETECTORS_SELL_CANDLE:
-        try:
-            hits.extend(fn(candles, params))
-        except Exception:
-            log.exception("顶部蜡烛形态检测失败: %s", fn.__name__)
+        n_all = len(all_candles)
+        points = [
+            SwingPoint(
+                idx=p.idx - offset,
+                price=p.price,
+                is_high=p.is_high,
+                time_key=p.time_key,
+                klu=p.klu,
+            )
+            for p in points
+            if offset <= p.idx < n_all
+        ]
 
-    # 卖向预测（XXX-预）：顶部形态在跌破颈线/支撑**之前**给出「-预」试仓点。
-    # 统一在此补算（不在各检测器内逐个调）——卖向检测器数量多、收尾点分散，
-    # 集中处理保证漏改风险最低，且 pre_idx 仍处于「截断坐标」阶段，随下方
-    # offset 回填一并校正。
-    if not _PREDICT_DISABLED:
-        for h in hits:
-            if h.direction == "sell" and h.pre_idx is None:
-                try:
-                    attach_prediction(h, candles, params,
-                                      ref_at=getattr(h, "pre_ref_at", None))
-                except Exception:
-                    log.exception("卖向预测失败（不影响检测）: %s", h.pattern_type)
+    hits: List[PatternHit] = []
+    # KLU.idx 在 CChan 装载时对齐【全量列表】位置（try_set_klu_idx），
+    # 截断后列表位置与 klu.idx 脱钩，检测器里 candles[klu.idx] 会越界
+    # （v_reversal 的 rec_bar.idx 用法）。临时对齐截断后列表，结束后恢复以免污染原对象。
+    saved_idxs: Optional[List[int]] = None
+    if offset:
+        saved_idxs = [c.idx for c in candles]
+        for j, c in enumerate(candles):
+            _set_klu_idx(c, j)
+    try:
+        for _, fn in _DETECTORS_BI:
+            try:
+                hits.extend(fn(points, candles, params))
+            except Exception:
+                log.exception("形态检测失败: %s", fn.__name__)
+        for _, fn in _DETECTORS_CANDLE:
+            try:
+                hits.extend(fn(candles, params))
+            except Exception:
+                log.exception("形态检测失败: %s", fn.__name__)
+        for _, fn in _DETECTORS_SELL:
+            try:
+                hits.extend(fn(points, candles, params))
+            except Exception:
+                log.exception("顶部形态检测失败: %s", fn.__name__)
+        # 十二种逃顶形态扩展（2026-11-29）：结构类走笔端点，蜡烛类走 K 线序列
+        for _, fn in _DETECTORS_SELL_STRUCT:
+            try:
+                hits.extend(fn(points, candles, params))
+            except Exception:
+                log.exception("顶部结构形态检测失败: %s", fn.__name__)
+        for _, fn in _DETECTORS_SELL_CANDLE:
+            try:
+                hits.extend(fn(candles, params))
+            except Exception:
+                log.exception("顶部蜡烛形态检测失败: %s", fn.__name__)
+
+        # 卖向预测（XXX-预）：顶部形态在跌破颈线/支撑**之前**给出「-预」试仓点。
+        # 统一在此补算（不在各检测器内逐个调）——卖向检测器数量多、收尾点分散，
+        # 集中处理保证漏改风险最低，且 pre_idx 仍处于「截断坐标」阶段，随下方
+        # offset 回填一并校正。
+        if not _PREDICT_DISABLED:
+            for h in hits:
+                if h.direction == "sell" and h.pre_idx is None:
+                    try:
+                        attach_prediction(h, candles, params,
+                                          ref_at=getattr(h, "pre_ref_at", None))
+                    except Exception:
+                        log.exception("卖向预测失败（不影响检测）: %s", h.pattern_type)
+    finally:
+        if saved_idxs is not None:
+            for c, old_idx in zip(candles, saved_idxs):
+                _set_klu_idx(c, old_idx)
     # 索引回填：检测器产出的 idx 全部基于截断后列表，落库/序列化侧
     # 用全量列表索引 —— 不回填会整体左移 offset 根，日期全部错位。
     if offset:

@@ -96,10 +96,21 @@ def _install_clean_env(
     monkeypatch.setattr(news_task, "NEWS_ENABLED", True)
     monkeypatch.setattr(news_task, "NEWS_FETCH_AT", "18:10")
     monkeypatch.setattr(wd_mod, "WATCHDOG_META_SYNC_ENABLED", True)
+    monkeypatch.setattr(wd_mod, "BSP_RETENTION_PRUNE_ENABLED", True)
     monkeypatch.setattr(wd_mod, "WATCHDOG_RETRY_COOLDOWN_SECONDS", 1800.0)
     monkeypatch.setattr(wd_mod, "WATCHDOG_MAX_RETRIES_PER_DAY", 3)
     monkeypatch.setattr(stocks, "_SYNC_RUNNING", False)
     monkeypatch.setattr(meta_sync, "due_domains", lambda: [])
+    monkeypatch.setattr(
+        wd_mod,
+        "run_bsp_retention_prune",
+        lambda target_date=None, *, trigger="watchdog": {
+            "id": 900,
+            "kind": "bsp_retention_prune",
+            "status": "succeeded",
+            "params": {"target_date": target_date, "trigger": trigger},
+        },
+    )
 
     return wd_mod.TaskWatchdog(), state, runs
 
@@ -452,3 +463,56 @@ def test_watchdog_restarts_crashed_loop_with_backoff(monkeypatch):
 
     r1, _ = asyncio.run(scenario())
     assert any(a["loop"] == "crasher" and a["action"] == "restarted" for a in r1["loops"])
+
+
+# ---------------------------------------------------------------- 过期 BSP 清理门控
+
+
+def test_bsp_retention_prune_waits_for_all_daily_tasks_then_runs_once(monkeypatch):
+    wd, state, runs = _install_clean_env(
+        monkeypatch, watermark="2026-12-15", sessions=["2026-12-14", "2026-12-15"]
+    )
+    monkeypatch.setattr(eod, "EOD_CHAIN_ENABLED", True)
+    monkeypatch.setattr(app_module, "BSP_CATCHUP_ENABLED", True)
+    monkeypatch.setattr(app_module, "STRATEGY_SCAN_ENABLED", True)
+    monkeypatch.setattr(news_task, "NEWS_ENABLED", True)
+    monkeypatch.setattr(wd_mod, "WATCHDOG_META_SYNC_ENABLED", False)
+
+    # 先让前几项处于未完成状态：bsp_eod 未成功 → 必须 waiting_tasks，绝不提前清理
+    prune_calls: list[str] = []
+
+    def fake_prune(target_date=None, *, trigger="watchdog"):
+        prune_calls.append(f"{target_date}:{trigger}")
+        runs.setdefault("bsp_retention_prune", []).insert(
+            0, {"id": 999, "kind": "bsp_retention_prune", "status": "succeeded", "params": {"target_date": target_date}}
+        )
+        return {"id": 999, "kind": "bsp_retention_prune", "status": "succeeded"}
+
+    monkeypatch.setattr(wd_mod, "run_bsp_retention_prune", fake_prune)
+    monkeypatch.setattr(wd_mod, "run_bsp_eod", lambda *a, **kw: None)
+    monkeypatch.setattr(wd_mod, "run_strategy_eod", lambda *a, **kw: None)
+    monkeypatch.setattr(eod, "run_post_chain", lambda *a, **kw: None)
+    monkeypatch.setattr(wd_mod, "run_news_fetch_guarded", lambda *a, **kw: None)
+
+    now = datetime(2026, 12, 15, 20, 30, 0)
+    r1 = asyncio.run(wd.patrol(now=now))
+    assert r1["tasks"]["bsp_retention_prune"]["status"] == "waiting_tasks"
+    assert "bsp_eod" in r1["tasks"]["bsp_retention_prune"]["pending"]
+    assert prune_calls == []
+
+    # 标记当日全部已启用定时任务完成
+    state["eod_ok_at"] = now
+    runs["bsp_eod"] = [{"id": 1, "kind": "bsp_eod", "status": "succeeded", "params": {"target_date": "2026-12-15"}}]
+    runs["strategy_eod"] = [{"id": 2, "kind": "strategy_eod", "status": "succeeded", "params": {"target_date": "2026-12-15"}}]
+    runs["news_fetch"] = [{"id": 3, "kind": "news_fetch", "status": "succeeded", "params": {"target_date": "2026-12-15"}}]
+    for idx, (kind, _) in enumerate(eod.POST_STEPS, start=10):
+        runs[kind] = [{"id": idx, "kind": kind, "status": "succeeded", "params": {"target_date": "2026-12-15"}}]
+
+    r2 = asyncio.run(wd.patrol(now=now + timedelta(minutes=5)))
+    assert r2["tasks"]["bsp_retention_prune"]["status"] == "triggered"
+    assert prune_calls == ["2026-12-15:watchdog"]
+
+    # 再次巡检：幂等跳过
+    r3 = asyncio.run(wd.patrol(now=now + timedelta(minutes=10)))
+    assert r3["tasks"]["bsp_retention_prune"]["status"] == "already_done"
+    assert prune_calls == ["2026-12-15:watchdog"]

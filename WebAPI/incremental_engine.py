@@ -46,12 +46,18 @@ from ChanAnalyse.DataAPI import sector_code
 from ChanAnalyse.DataAPI.KLineStore import KLineStore, ctime_to_str
 from ChanAnalyse.DataAPI.RecomputeCursor import RecomputeCursor
 
-from .bsp_store import get_snapshot, get_snapshot_fingerprint, persist_full_set
+from .bsp_store import (
+    bsp_retention_cutoff,
+    get_snapshot,
+    get_snapshot_fingerprint,
+    persist_full_set,
+    prune_expired_bsp_index,
+)
 from .bsp_context import compute_context_score
 from .bsp_grade import apply_limit_veto, build_prev_close_map, grade_from_feature, is_bsp_at_limit
 from .bsp_ladder import cal_ladder
 from .bsp_sure import bsp_is_sure
-from .chan_service import period_of_db_name, resolve_period, resolve_sub_level
+from .chan_service import PERIOD_MAP, period_of_db_name, resolve_period, resolve_sub_level
 from .config import DUCKDB_PATH, PG_DSN
 from .config_fingerprint import config_fingerprint
 from .serializer import _serialize_bi, _serialize_seg, _serialize_zs
@@ -794,7 +800,8 @@ def _context_columns_live(code, bsp_date, is_buy, data=None):
 
 
 def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
-                      code: Optional[str] = None) -> list[tuple]:
+                      code: Optional[str] = None,
+                      cutoff_date: Optional[date | str] = None) -> list[tuple]:
     """bs_point_lst 当前全集 → bsp_index 行 (bsp_date, bsp_type, is_buy, price, time_key, is_sure, ladder, entry_point, entry_method, entry_level, grade_score, grade_qual, context_score, context_json)。
 
     **按笔去重**（chan-standard-bsp D22）：一个位置可以同时属于多个类型
@@ -830,6 +837,13 @@ def _extract_bsp_rows(chan: CChan, kl_type, sub_result=None,
         code = getattr(chan, "code", None)
     rows: list[tuple] = []
     bsp_list = kl.bs_point_lst.getSortedBspList()
+    if cutoff_date is not None:
+        cutoff_str = (
+            cutoff_date.isoformat()[:10]
+            if hasattr(cutoff_date, "isoformat")
+            else str(cutoff_date)[:10]
+        )
+        bsp_list = [b for b in bsp_list if b.klu.time.toDateStr("-") >= cutoff_str]
     prev_close_map = build_prev_close_map(kl, kl_type)
     # 同一 code 的几百个买卖点共享一份三轴取数缓存，避免逐点开库连接。
     context_data = None
@@ -926,7 +940,8 @@ def _extract_structure(chan: CChan, kl_type) -> dict:
     }
 
 
-def _compute_sub_for_l1(code: str, kl_type, autype: str, canonical: str):
+def _compute_sub_for_l1(code: str, kl_type, autype: str, canonical: str,
+                        fp: Optional[str] = None):
     """阶梯佐证轴的子级别计算（chan-bsp-ladder-change D3）。
 
     对有子级别的周期（30m/60m→5m、D→30m / W→D / M→W）额外计算子级别买卖点，
@@ -957,10 +972,14 @@ def _compute_sub_for_l1(code: str, kl_type, autype: str, canonical: str):
         src = source_watermark(code, sub_kl_type.name, sub_autype)
         if src is None:
             return None  # DuckDB 无子级别 K 线 → 不计算佐证轴
+        expected_fp = fp if fp is not None else config_fingerprint(_make_chan_config())
         sub_cursor = _get_cursor(code, sub_kl_type.name, sub_autype)
         snapshot = None
         if sub_cursor is not None:
-            snapshot = get_snapshot(code, sub_canonical, sub_autype)
+            if get_snapshot_fingerprint(code, sub_canonical, sub_autype) != expected_fp:
+                log.info("子级别配置指纹不匹配，回退全量计算: %s %s", code, sub_canonical)
+            else:
+                snapshot = get_snapshot(code, sub_canonical, sub_autype)
         chan = None
         if snapshot and sub_cursor is not None:
             try:
@@ -1075,13 +1094,16 @@ def recompute_stock(
 
     # 阶梯佐证轴（chan-bsp-ladder-change D3）：主级别计算完成后，额外计算子级别
     # 买卖点全集（只读，不落库不推游标），供 ladder 落库判定共振。
-    sub_result = _compute_sub_for_l1(code, kl_type, autype, canonical)
+    sub_result = _compute_sub_for_l1(code, kl_type, autype, canonical, fp=fp)
 
-    bsp_rows = _extract_bsp_rows(chan, kl_type, sub_result=sub_result, code=code)
+    cutoff = bsp_retention_cutoff()
+    bsp_rows = _extract_bsp_rows(
+        chan, kl_type, sub_result=sub_result, code=code, cutoff_date=cutoff
+    )
     structure = _extract_structure(chan, kl_type)
     pickle_bytes = _dump_pickle_bytes(chan)
 
-    # 事务：DELETE→INSERT 全集 + 结构/快照 upsert + 推进游标（D4 层 2+3）
+    # 事务：近 1 年窗口内增量差异同步 + 结构/快照 upsert + 推进游标（D4 层 2+3）
     conn = psycopg2.connect(PG_DSN)
     try:
         inserted = persist_full_set(
@@ -1096,6 +1118,7 @@ def recompute_stock(
             last_processed_time=src,
             kl_type_db=kl_type_db,
             autype_db=autype_db,
+            cutoff_date=cutoff,
         )
         conn.commit()
     except Exception:
@@ -1146,6 +1169,21 @@ def _load_cursor_map() -> dict[tuple[str, str, str], str]:
     finally:
         conn.close()
     return {(c, k, a): t for c, k, a, t in rows}
+
+
+def _period_sort_rank(period: str) -> tuple[int, str]:
+    """周期依赖排序键：按 KL_TYPE 枚举值由小到大（5m→15m→30m→60m→D→W→M）。
+
+    保证同一股票子级别先于父级别完成补算与快照刷新，避免父级
+    `_compute_sub_for_l1` 读到尚未更新的子级旧快照。未知词表排在末尾。
+    """
+    kl = PERIOD_MAP.get(period)
+    if kl is None:
+        try:
+            kl = KL_TYPE[period]
+        except KeyError:
+            return (999, str(period))
+    return (kl.value, str(period))
 
 
 def _is_minute_kl_name(kl_type_db: str) -> bool:
@@ -1239,7 +1277,7 @@ def list_stale_keys(
     # exclude-st-stocks D6：limit 截断之前过滤 ST（保证 limit 语义是「有效键数」；
     # PG 不可用抛 StockNameSourceUnavailable，catch_up 据此失败关闭不写入任何结果）。
     stale = _exclude_st_keys(stale)
-    stale.sort()
+    stale.sort(key=lambda item: (item[0], _period_sort_rank(item[1]), item[2]))
     if limit and limit > 0:
         stale = stale[:limit]
     return stale
@@ -1325,6 +1363,8 @@ def _parse_args(argv):
     p.add_argument("--day", default="", help="YYYY-MM-DD（--eod 默认今天；--catch-up 作过滤）")
     p.add_argument("--limit", type=int, default=0, help="本批最多处理键数（0=不限）")
     p.add_argument("--force", action="store_true", help="跳过水位门，范围内全部整套重写")
+    p.add_argument("--prune", action="store_true", help="清理 bsp_index 中早于保留窗口的过期数据")
+    p.add_argument("--retention-days", type=int, default=None, help="保留天数（默认读 BSP_RETENTION_DAYS=365）")
     return p.parse_args(argv)
 
 
@@ -1335,12 +1375,18 @@ def main(argv=None) -> int:
     periods = [s.strip() for s in args.periods.split(",") if s.strip()] or None
     day = args.day or None
 
+    if args.prune:
+        res = prune_expired_bsp_index(as_of=day, days=args.retention_days)
+        print(
+            f"pruned cutoff={res['cutoff_date']} deleted={res['deleted']} batches={res['batches']}"
+        )
+        return 0
     if args.eod:
         result = run_eod_pipeline(day=day, codes=codes, limit=args.limit)
     elif args.catch_up:
         result = catch_up(codes=codes, periods=periods, day=day, limit=args.limit, force=args.force)
     else:
-        print("需指定 --catch-up 或 --eod（--help 查看用法）")
+        print("需指定 --catch-up、--eod 或 --prune（--help 查看用法）")
         return 2
 
     print(f"scanned={result['scanned']} updated={result['updated']} failed={len(result['failed'])}")

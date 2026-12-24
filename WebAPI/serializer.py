@@ -602,8 +602,13 @@ def serialize_chan(chan: CChan, kl_type: KL_TYPE, sub_chan: CChan = None, sub_kl
 # 检测窗口不受此限制——M 只控制提示时效。
 PATTERN_NEW_BARS = 5
 
+# Kline 页面形态检测窗口：仅取最近 N 根 K 线计算（降低长历史/分钟级实时计算耗时）。
+# 最长形态（杯柄）前置背景 60 + 杯体 120 + 柄 25 + 确认/失效 45 = 250 根为硬下限；
+# 取 500 根可保证最近 ~250 根（日线约 1 年）内所有大跨度形态 100% 完整无截断。
+PATTERN_RECENT_BARS = 500
 
-def _serialize_pattern(kl_list) -> list:
+
+def _serialize_pattern(kl_list, *, recent_bars: Optional[int] = PATTERN_RECENT_BARS) -> list:
     """对当前 chan 的 (bi_list, K线) 现算形态检测 → pattern[]（降级路径：
     无 PG/无落库也能展示）。失败返回空数组，不阻断 klines 响应。"""
     try:
@@ -614,7 +619,7 @@ def _serialize_pattern(kl_list) -> list:
         n = len(candles)
         if n == 0:
             return []
-        hits = run_detection(kl_list.bi_list, kl_list)
+        hits = run_detection(kl_list.bi_list, kl_list, recent_bars=recent_bars)
         new_boundary = n - PATTERN_NEW_BARS  # confirm_idx >= 此值 → is_new
         # 展示分数下限与预测 failed 隐藏（2026-12-01 买点验证报告结论）：
         # 与 pattern_detector.run_pattern_detection 的落库过滤同口径 ——
