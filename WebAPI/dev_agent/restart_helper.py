@@ -147,6 +147,7 @@ def start_backend(root: Path, port: int) -> subprocess.Popen:
             ["bash", "Script/start_backend.sh"],
             cwd=str(root),
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,

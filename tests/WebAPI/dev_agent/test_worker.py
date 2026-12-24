@@ -336,5 +336,6 @@ def test_ensure_worker_spawns_detached_with_pid_env(monkeypatch, tmp_path):
     worker.ensure_worker(5, backend_pid=777)
 
     assert captured["cmd"][1:3] == ["-m", "WebAPI.dev_agent.worker"]
+    assert captured["stdin"] is worker.subprocess.DEVNULL
     assert captured["start_new_session"] is True
     assert captured["env"]["CHAN_BACKEND_PID"] == "777"

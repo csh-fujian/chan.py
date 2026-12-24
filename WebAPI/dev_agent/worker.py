@@ -44,6 +44,7 @@ def ensure_worker(job_id: int | None = None, backend_pid: int | None = None) -> 
             [sys.executable, "-m", "WebAPI.dev_agent.worker"],
             cwd=str(root),
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,

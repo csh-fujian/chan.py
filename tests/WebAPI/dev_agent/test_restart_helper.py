@@ -135,5 +135,6 @@ def test_start_backend_uses_env_port_and_script(tmp_path, monkeypatch):
     assert captured["cmd"] == ["bash", "Script/start_backend.sh"]
     assert captured["cwd"] == str(tmp_path)
     assert captured["env"]["PORT"] == "8123"
+    assert captured["stdin"] is restart_helper.subprocess.DEVNULL
     assert captured["start_new_session"] is True
     assert (tmp_path / "Log").exists()
