@@ -91,12 +91,15 @@ def test_fallback_to_backend_pid_env(monkeypatch):
 
 
 def test_find_listener_pids_parses_lsof(monkeypatch):
-    monkeypatch.setattr(
-        restart_helper.subprocess,
-        "run",
-        lambda *a, **k: SimpleNamespace(returncode=0, stdout="12\n34\n12\n"),
-    )
+    captured = {}
+
+    def fake_run(cmd, *a, **k):
+        captured["cmd"] = cmd
+        return SimpleNamespace(returncode=0, stdout="12\n34\n12\n")
+
+    monkeypatch.setattr(restart_helper.subprocess, "run", fake_run)
     assert restart_helper.find_listener_pids(8001) == [12, 34]
+    assert "-sTCP:LISTEN" in captured["cmd"]
 
 
 def test_wait_health_uses_health_endpoint(monkeypatch):

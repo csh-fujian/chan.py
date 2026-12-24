@@ -40,7 +40,7 @@ def find_listener_pids(port: int) -> list[int]:
     """按端口查监听 PID；lsof 不可用或没有结果时返回空列表。"""
     try:
         result = subprocess.run(
-            ["lsof", "-ti", f"tcp:{int(port)}"],
+            ["lsof", "-nP", "-ti", f"tcp:{int(port)}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
             timeout=10,
