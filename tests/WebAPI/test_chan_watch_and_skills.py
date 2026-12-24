@@ -1280,11 +1280,16 @@ def test_wecom_always_routes_to_llm_and_binds_all_skills_tools(monkeypatch):
     from WebAPI.chan_watch import service, watch_store
     from WebAPI.wecom import handler
 
-    # 1) 验证所有 agent 在 enable_skills=True 时均绑定全部 25 个工具与全部 4 个 SKILL
-    assert len(SKILL_ACCESSIBLE_TOOLS) == 25
+    # 1) 验证所有 agent 在 enable_skills=True 时均绑定全部 31 个工具（超级管理员工具仅对授权者暴露）与全部 4 个 SKILL
+    assert len(SKILL_ACCESSIBLE_TOOLS) == 31
     for key, spec in AGENTS.items():
+        allowed_super = set(
+            runner._allowed_tool_names(spec, enable_skills=True, is_super_admin=True)
+        )
+        assert set(SKILL_ACCESSIBLE_TOOLS).issubset(allowed_super), f"{key} 缺少全量工具"
         allowed = set(runner._allowed_tool_names(spec, enable_skills=True))
-        assert set(SKILL_ACCESSIBLE_TOOLS).issubset(allowed), f"{key} 缺少全量工具"
+        assert not (allowed & set(runner.SUPER_ADMIN_TOOLS)), f"{key} 泄漏超级管理员工具"
+        assert (set(SKILL_ACCESSIBLE_TOOLS) - set(runner.SUPER_ADMIN_TOOLS)).issubset(allowed)
         msgs = context.build_messages(
             {}, [], "hi", spec, "2026-12-17", "viewer", include_skills=True
         )
@@ -1530,7 +1535,7 @@ def test_chart_renderer_png_max_100_bars_and_pattern_gating():
         o = price
         c = round(price + delta, 2)
         h = round(max(o, c) + 0.5, 2)
-        l = round(min(o, c) - 0.5, 2)
+        low = round(min(o, c) - 0.5, 2)
         price = c
         klus.append(
             CKLine_Unit(
@@ -1538,7 +1543,7 @@ def test_chart_renderer_png_max_100_bars_and_pattern_gating():
                     DATA_FIELD.FIELD_TIME: str_to_ctime(t.strftime("%Y-%m-%d %H:%M:%S")),
                     DATA_FIELD.FIELD_OPEN: o,
                     DATA_FIELD.FIELD_HIGH: h,
-                    DATA_FIELD.FIELD_LOW: l,
+                    DATA_FIELD.FIELD_LOW: low,
                     DATA_FIELD.FIELD_CLOSE: c,
                     DATA_FIELD.FIELD_VOLUME: 10000.0 + i * 50.0,
                 }

@@ -42,15 +42,32 @@ def _infer_prefix_code(digits: str) -> str:
     return f"sz.{digits}"
 
 
-def resolve_target(query: str) -> Optional[dict[str, str]]:
-    """把标的名称或代码解析为 ``{code, name, target_type}``。"""
+def _target_from_stock_item(item: dict) -> dict[str, str]:
+    code = str(item.get("code") or item.get("symbol") or "")
+    return {
+        "code": code,
+        "name": str(item.get("name") or code),
+        "target_type": "index" if is_index_code(code) else "stock",
+    }
+
+
+def resolve_target_strict(query: str) -> dict[str, Any]:
+    """严格解析标的：返回 ``{"ok": True, "target": {...}}`` 或
+    ``{"ok": False, "error": ..., "candidates": [{code, name}, ...]}``。
+
+    只在指数别名、完整代码、6 位代码或名称**精确匹配**时成功；
+    模糊命中多个（或仅模糊命中）不猜测，返回候选列表供调用方追问。
+    """
     text = (query or "").strip()
     if not text:
-        return None
+        return {"ok": False, "error": "请提供股票/指数名称或代码", "candidates": []}
 
     alias = _INDEX_ALIASES.get(text.lower()) or _INDEX_ALIASES.get(text)
     if alias is not None:
-        return {"code": alias[0], "name": alias[1], "target_type": "index"}
+        return {
+            "ok": True,
+            "target": {"code": alias[0], "name": alias[1], "target_type": "index"},
+        }
 
     full = _FULL_CODE_RE.match(text)
     if full:
@@ -62,40 +79,75 @@ def resolve_target(query: str) -> Optional[dict[str, str]]:
             info = None
         name = (info or {}).get("name") or code
         ttype = "index" if is_index_code(code) else "stock"
-        return {"code": code, "name": name, "target_type": ttype}
-
-    # 按 stock 表模糊查（先精确匹配名称，再退化取首条）
-    try:
-        res = stock_store.list_stocks(q=text, page=1, page_size=10)
-        items = res.get("items") or []
-        for item in items:
-            if (item.get("name") or "").strip() == text or item.get("code") == text:
-                code = item["code"]
-                return {
-                    "code": code,
-                    "name": item.get("name") or code,
-                    "target_type": "index" if is_index_code(code) else "stock",
-                }
-        if items:
-            first = items[0]
-            code = first["code"]
-            return {
-                "code": code,
-                "name": first.get("name") or code,
-                "target_type": "index" if is_index_code(code) else "stock",
-            }
-    except Exception:  # noqa: BLE001
-        pass
+        return {"ok": True, "target": {"code": code, "name": name, "target_type": ttype}}
 
     digits = _SIX_DIGITS_RE.match(text)
     if digits:
         code = _infer_prefix_code(digits.group(1))
+        info = None
+        try:
+            info = stock_store.get_stock(code)
+        except Exception:  # noqa: BLE001
+            info = None
+        name = (info or {}).get("name") or code
         return {
-            "code": code,
-            "name": code,
-            "target_type": "index" if is_index_code(code) else "stock",
+            "ok": True,
+            "target": {
+                "code": code,
+                "name": name,
+                "target_type": "index" if is_index_code(code) else "stock",
+            },
         }
-    return None
+
+    try:
+        res = stock_store.list_stocks(q=text, page=1, page_size=20)
+        items = [it for it in (res.get("items") or []) if isinstance(it, dict)]
+    except Exception:  # noqa: BLE001
+        items = []
+
+    exact = [
+        it
+        for it in items
+        if str(it.get("name") or "").strip() == text
+        or str(it.get("code") or "").strip().lower() == text.lower()
+    ]
+    if len(exact) == 1:
+        return {"ok": True, "target": _target_from_stock_item(exact[0])}
+    if len(exact) > 1:
+        candidates = [
+            {"code": str(it.get("code") or ""), "name": str(it.get("name") or "")}
+            for it in exact[:5]
+        ]
+        return {
+            "ok": False,
+            "error": f"「{text}」匹配到多个标的，请提供完整名称或代码，不要猜测。",
+            "candidates": candidates,
+        }
+
+    candidates = [
+        {"code": str(it.get("code") or ""), "name": str(it.get("name") or "")}
+        for it in items[:5]
+    ]
+    if candidates:
+        hint = "、".join(
+            f"{c['name']}（{c['code']}）" for c in candidates if c["code"]
+        )
+        return {
+            "ok": False,
+            "error": f"未找到精确匹配「{text}」的标的；候选：{hint}。请提供完整名称或代码。",
+            "candidates": candidates,
+        }
+    return {
+        "ok": False,
+        "error": f"未找到标的「{text}」，请提供准确股票/指数名称或 6 位代码。",
+        "candidates": [],
+    }
+
+
+def resolve_target(query: str) -> Optional[dict[str, str]]:
+    """兼容旧调用：严格解析成功返回 target，否则 None（不猜测模糊结果）。"""
+    result = resolve_target_strict(query)
+    return result.get("target") if result.get("ok") else None
 
 
 _SPLIT_RE = re.compile(r"[，,、；;\n\r|/]+|\s+(?:和|与|及|以及)\s+|\s+")
@@ -125,9 +177,14 @@ def bind_target(
     periods: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """为指定用户绑定个股或指数的缠论监测。"""
-    target = resolve_target(query)
-    if target is None:
-        return {"ok": False, "error": f"未找到标的「{query}」，请提供准确股票名称或 6 位代码。"}
+    resolved = resolve_target_strict(query)
+    if not resolved.get("ok"):
+        return {
+            "ok": False,
+            "error": str(resolved.get("error") or f"未找到标的「{query}」"),
+            "candidates": resolved.get("candidates") or [],
+        }
+    target = resolved["target"]
 
     watch_store.ensure_default_indices(user_id)
     sub = watch_store.upsert_subscription(
@@ -210,7 +267,6 @@ def unbind_targets(user_id: int, raw: str) -> dict[str, Any]:
         "succeeded": succeeded,
         "failed": failed,
     }
-    return {"ok": True, "code": code, "name": name}
 
 
 def list_targets(user_id: int) -> dict[str, Any]:

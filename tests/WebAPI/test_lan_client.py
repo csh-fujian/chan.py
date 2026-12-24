@@ -70,6 +70,21 @@ def test_discover_hosts_reads_gateway_udp_response():
     assert hosts[0]["pg_port"] == 5432
 
 
+def test_directed_broadcast_targets_are_valid_ipv4():
+    """默认发现除受限广播外还发各网卡的子网定向广播（绕开 Windows 丢弃 255.255.255.255）。"""
+    import socket
+
+    from WebAPI.lan_client import _directed_broadcast_targets
+
+    targets = _directed_broadcast_targets()
+    assert isinstance(targets, list)
+    for t in targets:
+        # 必须是合法 IPv4 且不是单播/环回地址
+        socket.inet_aton(t)
+        assert not t.startswith("127.")
+        assert not t.startswith("0.")
+
+
 def test_probe_duckdb_raises_on_unreachable_gateway():
     with pytest.raises(RuntimeError):
         probe_duckdb("http://127.0.0.1:1", token="x", timeout=0.5)

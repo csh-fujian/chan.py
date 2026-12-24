@@ -306,10 +306,43 @@ let initialLoadDone = false
 
 /** 副图指标 pane id 前缀 */
 const PANE_PREFIX = 'chan_sub_'
-/** 副图指标 pane 固定高度（创建与 KeepAlive 复活恢复共用） */
-const SUB_PANE_HEIGHT = 130
+/** 副图总占比：默认 2 个副图合计占可用高度 20%，主图占 80% */
+const SUB_PANE_TOTAL_RATIO = 0.2
+/** 副图基准个数：占比按 2 个副图分摊，超过 2 个时副图高度不变、只压缩主图 */
+const SUB_PANE_BASE_COUNT = 2
+/** 可用高度无法测量时的副图兜底高度 */
+const SUB_PANE_FALLBACK_HEIGHT = 130
 /** 当前已创建的副图指标 → paneId 映射 */
 const subPaneMap = new Map<string, string>()
+
+/**
+ * 计算单个副图 pane 高度：可用高度（容器 - X 轴 - 分隔线）的 10%。
+ * 基准 2 个副图合计 20%（主图 80%）；超过 2 个时每个副图保持 10%，主图相应减少。
+ */
+function calcSubPaneHeight(): number {
+  const c = chart as unknown as {
+    _xAxisPane?: { getAxisComponent?: () => { getAutoSize?: () => number } }
+    _separatorPanes?: Map<unknown, unknown>
+    _chartStore?: { getStyles?: () => { separator?: { size?: number } } }
+  } | null
+  const containerHeight = chartRef.value?.clientHeight ?? 0
+  if (containerHeight <= 0) return SUB_PANE_FALLBACK_HEIGHT
+  const xAxisHeight = c?._xAxisPane?.getAxisComponent?.()?.getAutoSize?.() ?? 0
+  const separatorSize = c?._chartStore?.getStyles?.()?.separator?.size ?? 0
+  const separatorCount = c?._separatorPanes?.size ?? 0
+  const usableHeight = containerHeight - xAxisHeight - separatorCount * separatorSize
+  if (usableHeight <= 0) return SUB_PANE_FALLBACK_HEIGHT
+  return Math.max(1, Math.floor((usableHeight * SUB_PANE_TOTAL_RATIO) / SUB_PANE_BASE_COUNT))
+}
+
+/** 按当前容器高度重设所有副图 pane 高度（保持 80/20 主副比例） */
+function applySubPaneHeights(): void {
+  if (!chart) return
+  const height = calcSubPaneHeight()
+  for (const paneId of subPaneMap.values()) {
+    chart.setPaneOptions({ id: paneId, height })
+  }
+}
 
 /** 红涨绿跌语义色走 palette（kline-chart-change 6.3，主题不变）；getChanPalette() 绘制时取 */
 
@@ -1738,7 +1771,7 @@ function addSubIndicator(name: string): void {
   if (!chart) return
   if (subPaneMap.has(name)) return
   const paneId = `${PANE_PREFIX}${name.toLowerCase()}`
-  chart.createIndicator(indicatorCreate(name), false, { id: paneId, height: SUB_PANE_HEIGHT })
+  chart.createIndicator(indicatorCreate(name), false, { id: paneId, height: calcSubPaneHeight() })
   subPaneMap.set(name, paneId)
   // BOLL 副图创建后挂 sub_candle 蜡烛柱（kline-chart-change 2.3）
   if (name === 'BOLL') syncSubCandle()
@@ -1785,6 +1818,7 @@ onMounted(() => {
       const rect = entries[0]?.contentRect
       if (!rect || rect.width === 0 || rect.height === 0) return
       chart?.resize()
+      applySubPaneHeights()
       scheduleVolBtnUpdate()
       // canvas 物理尺寸守护（见 fixCanvasBackingStore）：RO 回调时序竞争下
       // overlay canvas 的 backing store 可能停在旧尺寸，需延迟到 RO 交付后再校验
@@ -1841,14 +1875,12 @@ function fixCanvasBackingStore(): void {
   }
 }
 
-// 页面缓存复活（design.md D10）：按创建时的固定高度逐个断言副图 pane
-// （任何隐藏期测量路径把高度压扁后，这里都可恢复），再按当前可见尺寸整体重排
+// 页面缓存复活（design.md D10）：按当前可见尺寸重排，并重设副图 pane 高度
+// （隐藏期测量路径可能把高度压扁，这里一并恢复 80/20 主副比例）
 onActivated(() => {
   if (!chart) return
-  for (const paneId of subPaneMap.values()) {
-    chart.setPaneOptions({ id: paneId, height: SUB_PANE_HEIGHT })
-  }
   chart.resize()
+  applySubPaneHeights()
   scheduleVolBtnUpdate()
   scheduleCanvasGuard()
 })

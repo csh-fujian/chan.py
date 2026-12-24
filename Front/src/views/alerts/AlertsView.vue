@@ -336,6 +336,8 @@ async function onMarkAllRead() {
 const RULE_TYPE_LABELS: Record<string, string> = {
   price_above: '价格高于',
   price_below: '价格低于',
+  price_cross_below: '价格下破',
+  price_cross_above: '价格上破',
   pct_change: '涨跌幅',
   volume_ratio: '量比',
   ma_cross: '均线金叉',

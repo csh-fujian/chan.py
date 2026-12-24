@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import duckdb
-import pytest
 
 from Script import migrate_mairui_volume_unit as mig
 

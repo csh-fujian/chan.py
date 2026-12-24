@@ -336,6 +336,7 @@ def test_event_types_are_frozen():
         "prediction.sector_mainline",
         "prediction.sector_ebb",
         "prediction.sector_divergence",
+        "dev.job",
     )
 
 

@@ -152,6 +152,18 @@ def _ensure_tables() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_notification_unread "
                 "ON notification (user_id) WHERE read_at IS NULL"
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS alert_rule_state (
+                    rule_id      INTEGER NOT NULL,
+                    code         VARCHAR NOT NULL,
+                    last_price   DOUBLE PRECISION,
+                    last_side    VARCHAR(8) NOT NULL DEFAULT '',
+                    observed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (rule_id, code)
+                )
+                """
+            )
         conn.commit()
     finally:
         conn.close()
@@ -261,6 +273,10 @@ def build_condition(rule_type: str, params: dict | None) -> str:
         return f"价格上穿 {_price_text(params.get('threshold'))}"
     if rule_type == "price_below":
         return f"价格下穿 {_price_text(params.get('threshold'))}"
+    if rule_type == "price_cross_below":
+        return f"价格下破 {_price_text(params.get('threshold'))}"
+    if rule_type == "price_cross_above":
+        return f"价格上破 {_price_text(params.get('threshold'))}"
     if rule_type == "pct_change":
         threshold = _num(params.get("threshold"))
         relation = "≤" if threshold is not None and threshold < 0 else "≥"
@@ -543,6 +559,9 @@ def delete_rule(rule_id: int) -> bool:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM alert_rule WHERE id = %s", (int(rule_id),))
             deleted = cur.rowcount > 0
+            cur.execute(
+                "DELETE FROM alert_rule_state WHERE rule_id = %s", (int(rule_id),)
+            )
         conn.commit()
         return deleted
     finally:
@@ -621,6 +640,97 @@ def list_enabled_rules(rule_types: tuple[str, ...]) -> list[dict]:
     finally:
         conn.close()
     return [_rule_row(row, names.get(row[4])) for row in rows]
+
+
+# ---- 穿越规则观察状态 ----
+
+
+def record_rule_observation(
+    rule_id: int, code: str, price: float, side: str
+) -> dict | None:
+    """原子记录一次行情观察，返回上次所在侧；PG 不可用 / 并发异常返回 None。
+
+    首次观察插入基线并返回 ``{"baseline": True, "prev_side": None, ...}``；
+    已有状态则锁定该行、更新本次价格/所在侧，并返回更新前的侧与价格。
+    调用方据此判断是否穿越；状态先落库、触发通知后发。
+    """
+    key = (int(rule_id), str(code))
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO alert_rule_state (rule_id, code, last_price, last_side)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (rule_id, code) DO NOTHING
+                RETURNING last_price
+                """,
+                (*key, float(price), str(side)),
+            )
+            inserted = cur.fetchone()
+            if inserted is not None:
+                conn.commit()
+                return {
+                    "baseline": True,
+                    "prev_side": None,
+                    "prev_price": None,
+                }
+
+            cur.execute(
+                "SELECT last_side, last_price FROM alert_rule_state "
+                "WHERE rule_id = %s AND code = %s FOR UPDATE",
+                key,
+            )
+            row = cur.fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+            prev_side, prev_price = row
+            cur.execute(
+                "UPDATE alert_rule_state SET last_price = %s, last_side = %s, "
+                "observed_at = NOW() WHERE rule_id = %s AND code = %s",
+                (float(price), str(side), *key),
+            )
+        conn.commit()
+        return {
+            "baseline": False,
+            "prev_side": prev_side,
+            "prev_price": float(prev_price) if prev_price is not None else None,
+        }
+    except Exception as e:  # noqa: BLE001 - 状态存储降级不能拖垮整轮评估
+        conn.rollback()
+        log.warning("记录穿越规则观察状态失败 rule=%s code=%s: %s", key[0], key[1], e)
+        return None
+    finally:
+        conn.close()
+
+
+def get_rule_state(rule_id: int, code: str) -> dict | None:
+    """只读读取规则×代码的最后观察状态；PG 不可用返回 None。"""
+    _ensure_tables()
+    conn = _get_pg_conn()
+    if conn is None:
+        return None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT last_price, last_side, observed_at FROM alert_rule_state "
+                "WHERE rule_id = %s AND code = %s",
+                (int(rule_id), str(code)),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "last_price": float(row[0]) if row[0] is not None else None,
+            "last_side": str(row[1] or ""),
+            "observed_at": _ms_epoch(row[2]),
+        }
+    finally:
+        conn.close()
 
 
 # ---- 触发记录 ----

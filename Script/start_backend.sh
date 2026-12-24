@@ -70,6 +70,7 @@ export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8001}"
+export HOST PORT
 
 # 端口占用检测（bind 失败的直接成因）：占用方若已是本仓库后端，提示并退出
 if "$PY" -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)" "$PORT" >/dev/null 2>&1; then

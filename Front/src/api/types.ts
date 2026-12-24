@@ -1013,6 +1013,8 @@ export interface NotifyDeliveryQuery {
 export type AlertRuleType =
   | 'price_above'
   | 'price_below'
+  | 'price_cross_below'
+  | 'price_cross_above'
   | 'pct_change'
   | 'volume_ratio'
   | 'ma_cross'
@@ -1025,7 +1027,7 @@ export type AlertRuleType =
 
 /** 规则参数（按 rule_type 取用；后端 params 为自由 JSON） */
 export interface AlertRuleParams {
-  /** price_above/price_below/pct_change/volume_ratio/rsi_threshold/monitor_pnl */
+  /** price_above/price_below/price_cross_below/price_cross_above/pct_change/volume_ratio/rsi_threshold/monitor_pnl */
   threshold?: number
   /** ma_cross */
   fast?: number

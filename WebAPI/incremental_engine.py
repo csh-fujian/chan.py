@@ -223,15 +223,45 @@ def _compute_full(code: str, kl_type, autype: str) -> CChan | None:
     return chan
 
 
+def _snapshot_last_time(chan: CChan, kl_type) -> str | None:
+    """快照内该级别最后一根 K 线的时间（规范字符串）；快照为空返回 None。"""
+    try:
+        kl_list = chan[kl_type]
+    except (KeyError, IndexError):
+        return None
+    try:
+        last_klc = kl_list[-1]
+        last_klu = last_klc[-1]
+    except (IndexError, KeyError):
+        return None
+    return ctime_to_str(last_klu.time)
+
+
 def _compute_incremental(
     code: str, kl_type, autype: str, cursor: str, snapshot_bytes: bytes
 ) -> CChan:
-    """续算路径：pickle 恢复 → trigger_load(严格晚于 cursor 的新 K 线) → 只算未确认尾部。
+    """续算路径：pickle 恢复 → trigger_load(严格晚于游标的新 K 线) → 只算未确认尾部。
+
+    **游标与快照一致性校验**：游标落后于快照最后一根 K 线时（快照已含该 K 线），
+    续算起点抬到快照最后时间之后——否则已有 K 线会被再次喂给 CChan，触发
+    `kline time err, cur=..., last=...` 的时间单调性异常。游标超前于快照
+    （快照比游标旧，会漏算中间 K 线）则抛错，由调用方回退全量重算。
 
     快照损坏/续算异常由调用方捕获并回退全量（D3）。
     """
     chan = _load_pickle_chan(snapshot_bytes)
-    new_klus = [k for k in _load_klus(code, kl_type, autype, begin=cursor) if ctime_to_str(k.time) > cursor]
+    snap_last = _snapshot_last_time(chan, kl_type)
+    if snap_last is None:
+        raise RuntimeError("快照内该级别无 K 线，无法续算")
+    if snap_last < cursor:
+        raise RuntimeError(
+            f"快照落后于游标（snapshot_last={snap_last} < cursor={cursor}），回退全量重算"
+        )
+    effective_cursor = max(cursor, snap_last)
+    new_klus = [
+        k for k in _load_klus(code, kl_type, autype, begin=effective_cursor)
+        if ctime_to_str(k.time) > effective_cursor
+    ]
     if new_klus:
         chan.trigger_load({kl_type: new_klus})
     return chan
@@ -1103,6 +1133,12 @@ def recompute_stock(
     structure = _extract_structure(chan, kl_type)
     pickle_bytes = _dump_pickle_bytes(chan)
 
+    # 游标必须至少走到快照最后一根 K 线：src 在水位查询与本次计算之间若有新 K 线
+    # 落入 DuckDB，snapshot 会领先于 src；若游标仍写 src，下次续算就会把快照
+    # 已有的 K 线再喂一遍（kline time err）。取两者较大值可彻底消除该窗口。
+    snap_last = _snapshot_last_time(chan, kl_type)
+    processed_time = max(src, snap_last) if snap_last else src
+
     # 事务：近 1 年窗口内增量差异同步 + 结构/快照 upsert + 推进游标（D4 层 2+3）
     conn = psycopg2.connect(PG_DSN)
     try:
@@ -1115,7 +1151,7 @@ def recompute_stock(
             structure=structure,
             pickle_bytes=pickle_bytes,
             config_fingerprint=fp,
-            last_processed_time=src,
+            last_processed_time=processed_time,
             kl_type_db=kl_type_db,
             autype_db=autype_db,
             cutoff_date=cutoff,
@@ -1141,7 +1177,7 @@ def recompute_stock(
 
     log.info(
         "recompute %s %s mode=%s bsp_rows=%d cursor->%s",
-        code, canonical, mode, inserted, src,
+        code, canonical, mode, inserted, processed_time,
     )
     return {
         "code": code,
@@ -1149,7 +1185,7 @@ def recompute_stock(
         "autype": autype,
         "mode": mode,
         "bsp_rows": inserted,
-        "cursor": src,
+        "cursor": processed_time,
     }
 
 

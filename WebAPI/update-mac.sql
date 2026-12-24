@@ -586,3 +586,68 @@ UPDATE chan_watch_subscription
     SET periods = '["5m","15m","30m","60m"]'::jsonb,
         updated_at = NOW()
     WHERE periods = '["5m","15m","30m"]'::jsonb;
+
+-- 2026-12-23 价格穿越条件预警：按「规则 × 标的」持久化最后观察价与所在侧。
+-- 实际建表由 WebAPI/alerts/alert_store._ensure_tables() 惰性完成，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS alert_rule_state (
+    rule_id      INTEGER NOT NULL,
+    code         VARCHAR NOT NULL,
+    last_price   DOUBLE PRECISION,
+    last_side    VARCHAR(8) NOT NULL DEFAULT '',
+    observed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (rule_id, code)
+);
+
+-- 2026-12-23 企微超级管理员代码任务：提案/执行/审计与结果 outbox。
+-- 实际建表由 WebAPI/dev_agent/job_store.py 的惰性 DDL 完成，此处为变更记录（幂等）。
+CREATE TABLE IF NOT EXISTS dev_job (
+    id               SERIAL PRIMARY KEY,
+    kind             VARCHAR(16) NOT NULL DEFAULT 'code_change',
+    status           VARCHAR(16) NOT NULL DEFAULT 'proposed',
+    stage            VARCHAR(24) NOT NULL DEFAULT '',
+    user_id          INTEGER NOT NULL,
+    wecom_userid     VARCHAR NOT NULL DEFAULT '',
+    session_id       INTEGER,
+    channel          VARCHAR(16) NOT NULL DEFAULT 'wecom',
+    title            VARCHAR NOT NULL DEFAULT '',
+    request_text     TEXT NOT NULL DEFAULT '',
+    plan             TEXT NOT NULL DEFAULT '',
+    validation       TEXT NOT NULL DEFAULT '',
+    remote           VARCHAR(64) NOT NULL DEFAULT '',
+    base_branch      VARCHAR NOT NULL DEFAULT '',
+    base_sha         VARCHAR NOT NULL DEFAULT '',
+    branch           VARCHAR NOT NULL DEFAULT '',
+    worktree         VARCHAR NOT NULL DEFAULT '',
+    commit_sha       VARCHAR NOT NULL DEFAULT '',
+    result_summary   TEXT NOT NULL DEFAULT '',
+    error            TEXT NOT NULL DEFAULT '',
+    restart_status   VARCHAR(24) NOT NULL DEFAULT '',
+    heartbeat_at     TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    confirmed_at     TIMESTAMPTZ,
+    started_at       TIMESTAMPTZ,
+    finished_at      TIMESTAMPTZ,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_dev_job_status ON dev_job (status, id);
+CREATE INDEX IF NOT EXISTS idx_dev_job_user
+    ON dev_job (user_id, channel, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS dev_outbox (
+    id         SERIAL PRIMARY KEY,
+    job_id     INTEGER NOT NULL,
+    user_id    INTEGER NOT NULL,
+    event      VARCHAR(32) NOT NULL DEFAULT 'status',
+    title      VARCHAR NOT NULL DEFAULT '',
+    body       TEXT NOT NULL DEFAULT '',
+    status     VARCHAR(16) NOT NULL DEFAULT 'pending',
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    error      TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sent_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_dev_outbox_pending ON dev_outbox (status, id);
+
+INSERT INTO notify_route (event_type, channels, min_role, enabled)
+SELECT 'dev.job', '["wecom_bot","in_app"]'::jsonb, 'viewer', TRUE
+WHERE NOT EXISTS (SELECT 1 FROM notify_route WHERE event_type = 'dev.job');

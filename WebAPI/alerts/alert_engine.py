@@ -24,7 +24,7 @@ from datetime import datetime, time
 from ..notify import Message, notify
 from ..signals.kl_reader import daily_bars
 from . import alert_store, indicators
-from .indicators import evaluate_quote_rule
+from .indicators import evaluate_crossing, evaluate_quote_rule
 from .quotes import fetch_quotes
 
 log = logging.getLogger("alerts.engine")
@@ -47,16 +47,16 @@ _HISTORY_BARS = 60
 
 # ---- 盘中行情规则调度（app._alert_quote_loop 使用）----
 # ALERT_QUOTE_ENABLED=0/false/off/no 关闭盘中定时（回滚手段：关调度即可）；
-# ALERT_QUOTE_SECONDS 为 tick 间隔（默认 300 秒，只在 A 股交易时段真正评估）。
+# ALERT_QUOTE_SECONDS 为 tick 间隔（默认 60 秒，只在 A 股交易时段真正评估）。
 ALERT_QUOTE_ENABLED = os.environ.get(
     "ALERT_QUOTE_ENABLED", "1"
 ).strip().lower() not in ("0", "false", "off", "no")
 try:
     ALERT_QUOTE_SECONDS = max(
-        1, int(os.environ.get("ALERT_QUOTE_SECONDS", "300"))
+        1, int(os.environ.get("ALERT_QUOTE_SECONDS", "60"))
     )
 except ValueError:
-    ALERT_QUOTE_SECONDS = 300
+    ALERT_QUOTE_SECONDS = 60
 
 # A 股连续竞价时段（本地时间，周一至周五；首尾均含）。
 _TRADING_SESSIONS = (
@@ -372,6 +372,12 @@ def on_new_events(events: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- 行情类
 
 
+# 需要历史日线的行情规则（穿越类与纯阈值类只用现价，无需读日线）。
+_NEEDS_HISTORY_TYPES = frozenset(
+    {"volume_ratio", "ma_cross", "macd_cross", "rsi_threshold"}
+)
+
+
 def _evaluate_quote_rules(
     rules: list[dict],
     quotes: dict[str, dict],
@@ -397,6 +403,54 @@ def _evaluate_quote_rules(
                 quote = quotes.get(code)
                 if quote is None:
                     result["skipped"] += 1
+                    continue
+
+                if indicators.is_cross_rule(rule_type):
+                    surface = evaluate_crossing(rule_type, params, quote)
+                    if surface is None:
+                        # 现价缺失/≤0 或阈值非法：跳过，不改变持久化状态。
+                        result["skipped"] += 1
+                        continue
+                    _crossed_now, side, _note = surface
+                    price = _to_float(quote.get("price"))
+                    observed = alert_store.record_rule_observation(
+                        rule_id, code, price, side
+                    )
+                    if observed is None:
+                        # 状态存储不可用：本轮不判定，避免无状态重复或漏发。
+                        result["skipped"] += 1
+                        continue
+                    result["evaluated"] += 1
+                    if observed.get("baseline"):
+                        # 首次观察只建立基线，不触发。
+                        continue
+                    outcome = evaluate_crossing(
+                        rule_type,
+                        params,
+                        quote,
+                        observed.get("prev_side"),
+                        observed.get("prev_price"),
+                    )
+                    if outcome is None:
+                        result["skipped"] += 1
+                        continue
+                    crossed, _side, reason = outcome
+                    if not crossed:
+                        continue
+                    snapshot = dict(quote)
+                    snapshot["reason"] = reason
+                    snapshot["prev_side"] = observed.get("prev_side")
+                    snapshot["prev_price"] = observed.get("prev_price")
+                    row = _emit(
+                        rule,
+                        code,
+                        now,
+                        reason,
+                        snapshot,
+                        f"{rule_id}:{code}:{minute_key}",
+                    )
+                    if row is not None:
+                        result["triggered"].append(row)
                     continue
 
                 result["evaluated"] += 1
@@ -436,7 +490,7 @@ def _evaluate_quote_rules(
 
 
 def run_quote_rules(now: datetime | None = None) -> dict:
-    """盘中评估：实时行情 + 剔除当日的近 60 根日线。"""
+    """盘中评估：实时行情 + 剔除当日的近 60 根日线（仅需要历史的规则才读）。"""
     now = _now(now)
     rules = alert_store.list_enabled_rules(_QUOTE_TYPES)
     if not rules:
@@ -444,9 +498,17 @@ def run_quote_rules(now: datetime | None = None) -> dict:
 
     quotes = fetch_quotes(_unique_codes(rules))
     today = f"{now:%Y-%m-%d}"
-    # 只对有行情的代码读日线：无行情时整轮跳过，不产生无谓 IO。
+    history_codes = {
+        code
+        for rule in rules
+        if str(rule.get("rule_type") or "") in _NEEDS_HISTORY_TYPES
+        for code in _rule_codes(rule)
+    }
+    # 只对有行情且规则需要历史日线的代码读日线，避免穿越/阈值规则的多余 IO。
     histories = {
-        code: _history_bars(code, today) for code in quotes
+        code: _history_bars(code, today)
+        for code in quotes
+        if code in history_codes
     }
     return _evaluate_quote_rules(rules, quotes, histories, now)
 
@@ -640,6 +702,7 @@ def test_rule(rule_id, now: datetime | None = None) -> dict:
     first_reason: str | None = None
     first_quote: dict | None = None
     multiple = len(codes) > 1
+    is_cross = indicators.is_cross_rule(rule_type)
 
     for code in codes:
         quote = quotes.get(code)
@@ -649,6 +712,31 @@ def test_rule(rule_id, now: datetime | None = None) -> dict:
             continue
         if first_quote is None:
             first_quote = quote
+
+        if is_cross:
+            # 只读试算：读取已持久化的观察侧，假设本次行情会否穿越，绝不写状态。
+            state = alert_store.get_rule_state(rule_id, code)
+            if state is None:
+                if first_reason is None:
+                    first_reason = f"{code} 尚无观察基线，首次行情只建立基线、不触发"
+                continue
+            outcome = evaluate_crossing(
+                rule_type,
+                params,
+                quote,
+                state.get("last_side"),
+                state.get("last_price"),
+            )
+            if outcome is None:
+                if first_reason is None:
+                    first_reason = f"{code} 行情或阈值无效，无法判定"
+                continue
+            triggered, _side, reason = outcome
+            if triggered:
+                return {"triggered": True, "reason": reason, "quote": quote}
+            if first_reason is None:
+                first_reason = f"{code}：{reason}" if multiple else reason
+            continue
 
         outcome = evaluate_quote_rule(
             rule_type, params, quote, _history_bars(code, today)
