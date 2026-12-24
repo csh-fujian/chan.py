@@ -232,7 +232,7 @@ def _snapshot_last_time(chan: CChan, kl_type) -> str | None:
     try:
         last_klc = kl_list[-1]
         last_klu = last_klc[-1]
-    except (IndexError, KeyError):
+    except (IndexError, KeyError, TypeError):
         return None
     return ctime_to_str(last_klu.time)
 

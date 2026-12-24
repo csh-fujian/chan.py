@@ -172,6 +172,8 @@ def _venv_python(root: Path) -> str:
 
 def _checks_env(root: Path) -> dict[str, str]:
     env = dict(os.environ)
+    env.pop("MAIRUI_LICENCE", None)
+    env.pop("TEST_PG_DSN", None)
     for candidate in (root / ".venv" / "bin", root / ".venv" / "Scripts"):
         if candidate.exists():
             env["PATH"] = str(candidate) + os.pathsep + env.get("PATH", "")

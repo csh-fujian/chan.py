@@ -287,6 +287,8 @@ class CodingTools:
 
     def _venv_env(self) -> dict[str, str]:
         env = dict(os.environ)
+        env.pop("MAIRUI_LICENCE", None)
+        env.pop("TEST_PG_DSN", None)
         venv = self.root / ".venv"
         if not venv.exists():
             # 实际 venv 在主仓库；worker 会在调用前通过 python_exe 传入。
