@@ -20,8 +20,9 @@ def _user(**over):
 
 
 def test_csh_wecom_admin_is_allowed():
-    assert policy.SUPER_ADMIN_WECOM_IDS == frozenset({"csh"})
-    assert policy.is_super_admin(_user(), "wecom") is True
+    assert policy.SUPER_ADMIN_WECOM_IDS == frozenset({"csh", "ChiShengHeng"})
+    assert policy.is_super_admin(_user(wecom_userid="csh"), "wecom") is True
+    assert policy.is_super_admin(_user(wecom_userid="ChiShengHeng"), "wecom") is True
 
 
 def test_other_admin_and_non_admin_are_denied():
