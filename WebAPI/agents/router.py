@@ -222,6 +222,7 @@ _ROUTE_SYSTEM = """# Role: 企业微信股票问答主路由器
   历史胜率，证据链与分轴结论）；用户要「综合分析/全面分析/深挖/证据链」时选它；
 - market：全市场近期新出现的买卖点或形态信号、当前市场行情阶段（上升/震荡轮动/筑底/下跌）、主线板块与龙头、题材退潮期判断与应对；
 - monitor：自选股管理与**个人盘中缠论走势监测**（绑定/解绑/查看监测个股或指数）；
+- ops：系统操作（设置/查看/停用价格条件预警、改代码/推送代码提案等，具体工具权限由服务端判定）；
 - helper：系统怎么用、命令、能力与推送时点；
 - fallback：与上述无关的通用问题。
 
@@ -238,6 +239,7 @@ _ROUTE_SYSTEM = """# Role: 企业微信股票问答主路由器
 - 问某只股票「综合分析/全面分析/值不值得/证据链/把资金板块因子都看一遍」→ analysis；
 - 问「今天/最近全市场有哪些新信号」或「当前市场行情阶段/主线板块与龙头/题材退潮期怎么应对」→ market；
 - 问「自选/监控里有什么、加自选」或「绑定/解绑/查看XX的缠论监测」→ monitor；
+- 问「设个跌破/突破 X 提醒」「条件单」「查看/停用/删除我的提醒」「改代码/加功能/推送代码」→ ops；
 - 问「怎么用/有哪些命令/推送时间」→ helper；
 - 其他闲聊或无法归类 → fallback。"""
 
@@ -245,7 +247,7 @@ _JSON_INSTRUCTION = """
 
 ## 输出格式
 只输出一个 JSON 对象，不要 markdown 围栏、不要解释：
-{"agent_key": "structure|analysis|market|monitor|helper|fallback", "code": "600000", "period": "1d", "confidence": 0.9, "reply_if_unclear": ""}
+{"agent_key": "structure|analysis|market|monitor|ops|helper|fallback", "code": "600000", "period": "1d", "confidence": 0.9, "reply_if_unclear": ""}
 code/period 未提及时省略或给 null。"""
 
 _ROUTE_TOOL = {
@@ -362,7 +364,13 @@ def _keyword_fallback(
 ) -> RouteResult:
     """LLM 失败/输出不可解析时的确定性兜底（design §8.2 正则规则）。"""
     text = question or ""
-    if re.search(r"帮助|help", text, re.IGNORECASE):
+    if re.search(
+        r"预警|条件单|价格提醒|设.*提醒|跌破|突破.*提醒|改代码|修改代码|加个功能|加.*功能|推送代码|push|重启服务|删除.*规则|停用.*提醒",
+        text,
+        re.IGNORECASE,
+    ):
+        agent_key = "ops"
+    elif re.search(r"帮助|help", text, re.IGNORECASE):
         agent_key = "helper"
     elif re.search(r"绑定.*缠论|解绑.*缠论|取消.*缠论|缠论.*监测|监控|自选", text):
         agent_key = "monitor"

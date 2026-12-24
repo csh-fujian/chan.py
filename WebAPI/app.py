@@ -222,6 +222,20 @@ async def _alert_quote_loop() -> None:
             quote_log.exception("alert quote tick failed")
 
 
+async def _dev_outbox_loop() -> None:
+    """代码任务结果 outbox 补发循环：启动后立即扫一次，此后每 5 秒。"""
+    from .dev_agent import outbox as dev_outbox
+
+    while True:
+        try:
+            await asyncio.to_thread(dev_outbox.flush_outbox_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("dev outbox flush failed")
+        await asyncio.sleep(5)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     # 权限码种子：启动时补齐信号/预警/选股等新权限与默认角色授权（幂等）。
@@ -293,6 +307,11 @@ async def _lifespan(app: FastAPI):
     if not alert_engine.ALERT_QUOTE_ENABLED:
         quote_log.info("alert quote scheduler disabled (ALERT_QUOTE_ENABLED=0)")
     watchdog.register_loop(
+        "dev_outbox",
+        lambda: _dev_outbox_loop(),
+        lambda: True,
+    )
+    watchdog.register_loop(
         "eod_chain",
         lambda: eod_chain.eod_loop(),
         lambda: eod_chain.EOD_CHAIN_ENABLED,
@@ -314,6 +333,19 @@ async def _lifespan(app: FastAPI):
         lambda: chan_watch_scheduler.watch_loop(),
         lambda: chan_watch_scheduler.CHAN_WATCH_ENABLED,
     )
+
+    # 代码任务恢复：清理遗留 running、补拉起待执行任务的 worker
+    try:
+        from .dev_agent import job_store as dev_job_store
+        from .dev_agent import worker as dev_worker
+
+        cleaned = await asyncio.to_thread(dev_job_store.mark_stale_running_failed, 10)
+        if cleaned:
+            log.info("已将 %d 条心跳超时的代码任务标为 failed", cleaned)
+        if await asyncio.to_thread(dev_job_store.has_pending_jobs):
+            await asyncio.to_thread(dev_worker.ensure_worker, None, os.getpid())
+    except Exception:
+        log.exception("代码任务启动恢复失败，其余服务继续")
 
     await watchdog.start()
     app.state.watchdog = watchdog

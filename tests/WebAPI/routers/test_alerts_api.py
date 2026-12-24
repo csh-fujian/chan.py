@@ -70,6 +70,51 @@ async def test_create_rule_missing_threshold_returns_422(client, login):
     assert resp.status_code == 422
 
 
+@pytest.mark.parametrize("threshold", [0, -1, "abc", None])
+async def test_create_cross_rule_non_positive_threshold_returns_422(
+    client, login, threshold
+):
+    header = login(is_admin=True)
+    resp = await client.post(
+        "/api/alerts/rules",
+        json={
+            "rule_type": "price_cross_below",
+            "code": "sz.399006",
+            "params": {"threshold": threshold},
+        },
+        headers=header,
+    )
+    assert resp.status_code == 422
+    if threshold is not None:
+        assert "阈值" in resp.json()["detail"]
+
+
+async def test_create_cross_rule_accepts_positive_threshold(client, login, monkeypatch):
+    _patch_pg(monkeypatch)
+    captured: dict = {}
+
+    def fake_create(data):
+        captured.update(data)
+        return _rule(rule_type=data["rule_type"], params=data["params"])
+
+    monkeypatch.setattr(alert_store, "create_rule", fake_create)
+    header = login(id=42, **ALERT_WRITE)
+    resp = await client.post(
+        "/api/alerts/rules",
+        json={
+            "rule_type": "price_cross_above",
+            "code": "sz.399006",
+            "params": {"threshold": 2260},
+        },
+        headers=header,
+    )
+
+    assert resp.status_code == 200
+    assert captured["rule_type"] == "price_cross_above"
+    assert captured["params"]["threshold"] == 2260
+    assert captured["owner_user_id"] == 42
+
+
 async def test_create_rule_unknown_type_returns_422(client, login):
     header = login(is_admin=True)
     resp = await client.post(

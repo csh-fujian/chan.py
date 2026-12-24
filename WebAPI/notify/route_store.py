@@ -40,6 +40,8 @@ DEFAULT_ROUTES: dict[str, tuple[list[str], str]] = {
     "prediction.sector_mainline": (["in_app", "wecom_webhook"], "viewer"),
     "prediction.sector_ebb": (["in_app", "wecom_webhook"], "viewer"),
     "prediction.sector_divergence": (["in_app", "wecom_webhook"], "viewer"),
+    # 代码任务结果回推：按 outbox 行 owner_user_id 单播给发起人。
+    "dev.job": (["wecom_bot", "in_app"], "viewer"),
 }
 
 EVENT_TYPES = tuple(DEFAULT_ROUTES)

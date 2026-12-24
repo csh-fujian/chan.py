@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 
-import datetime
 import logging
 
 import pandas as pd
@@ -193,8 +192,12 @@ def test_get_calendar_prefers_pg_over_xshg_in_overlap(monkeypatch):
 
     assert cal.is_session(pd.Timestamp("2026-12-30")) is False   # PG 说了算
     assert cal.is_session(pd.Timestamp("2027-01-08")) is True    # PG 延伸的 2027
-    # PG 未覆盖的历史区间由 XSHG 补齐（否则 2025 年前的周线无法归一）
-    assert cal.first_session.date() == datetime.date(2006, 12, 13)
+    # PG 未覆盖的历史区间由 XSHG 补齐（否则 2025 年前的周线无法归一）。
+    # XSHG 起点随 exchange_calendars 版本不同（2006-12-13 / 2006-12-25），
+    # 这里比较「与当前库的 XSHG 起点一致」，而不是写死某一天。
+    import exchange_calendars as xc
+
+    assert cal.first_session == xc.get_calendar("XSHG").first_session
 
 
 def test_narrow_pg_calendar_keeps_historical_normalization(monkeypatch):

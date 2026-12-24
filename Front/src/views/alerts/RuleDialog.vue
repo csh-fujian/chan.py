@@ -218,6 +218,8 @@ const RULE_TYPE_GROUPS = [
     items: [
       { value: 'price_above', label: '价格高于阈值' },
       { value: 'price_below', label: '价格低于阈值' },
+      { value: 'price_cross_below', label: '价格下破阈值（穿越）' },
+      { value: 'price_cross_above', label: '价格上破阈值（穿越）' },
       { value: 'pct_change', label: '涨跌幅阈值' },
       { value: 'volume_ratio', label: '量比阈值' },
       { value: 'ma_cross', label: '均线金叉' },
@@ -242,6 +244,8 @@ const RULE_TYPE_GROUPS = [
 const QUOTE_RULE_TYPES = new Set([
   'price_above',
   'price_below',
+  'price_cross_below',
+  'price_cross_above',
   'pct_change',
   'volume_ratio',
   'ma_cross',
@@ -272,9 +276,16 @@ const BSP_TYPE_OPTIONS = [
 const isQuoteRule = computed(() => QUOTE_RULE_TYPES.has(form.rule_type))
 const isSignalRule = computed(() => SIGNAL_RULE_TYPES.has(form.rule_type))
 const hasThreshold = computed(() =>
-  ['price_above', 'price_below', 'pct_change', 'volume_ratio', 'rsi_threshold', 'monitor_pnl'].includes(
-    form.rule_type,
-  ),
+  [
+    'price_above',
+    'price_below',
+    'price_cross_below',
+    'price_cross_above',
+    'pct_change',
+    'volume_ratio',
+    'rsi_threshold',
+    'monitor_pnl',
+  ].includes(form.rule_type),
 )
 const hasParamFields = computed(
   () => hasThreshold.value || ['ma_cross', 'rsi_threshold', 'bsp_new', 'pattern_new', 'strategy_new'].includes(form.rule_type),
@@ -284,6 +295,8 @@ const thresholdLabel = computed(() => {
   switch (form.rule_type) {
     case 'price_above':
     case 'price_below':
+    case 'price_cross_below':
+    case 'price_cross_above':
       return '价格阈值'
     case 'pct_change':
       return '涨跌幅阈值（%，负数为跌幅）'
@@ -494,6 +507,13 @@ function buildParams(): AlertRuleParams {
 function validateParams(): boolean {
   if (hasThreshold.value && form.threshold == null) {
     ElMessage.warning('请填写规则阈值')
+    return false
+  }
+  if (
+    (form.rule_type === 'price_cross_below' || form.rule_type === 'price_cross_above') &&
+    !(Number(form.threshold) > 0)
+  ) {
+    ElMessage.warning('价格阈值必须为正数')
     return false
   }
   if (form.rule_type === 'ma_cross' && (!Number.isFinite(form.fast) || !Number.isFinite(form.slow))) {

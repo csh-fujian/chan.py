@@ -54,6 +54,58 @@ RULE_KEYS = {
 }
 
 
+def test_rule_state_observation_baseline_then_crossing(pg_conn, monkeypatch):
+    use_pg(monkeypatch, alert_store, pg_conn)
+    alert_store.ensure_tables()
+    alert_store.ensure_tables()  # 幂等
+
+    first = alert_store.record_rule_observation(
+        99, "sz.399006", 2263.74, "above"
+    )
+    assert first == {"baseline": True, "prev_side": None, "prev_price": None}
+    state = alert_store.get_rule_state(99, "sz.399006")
+    assert state["last_side"] == "above"
+    assert state["last_price"] == 2263.74
+    assert isinstance(state["observed_at"], int)
+
+    second = alert_store.record_rule_observation(
+        99, "sz.399006", 2259.80, "below"
+    )
+    assert second == {
+        "baseline": False,
+        "prev_side": "above",
+        "prev_price": 2263.74,
+    }
+    state = alert_store.get_rule_state(99, "sz.399006")
+    assert state["last_side"] == "below"
+    assert state["last_price"] == 2259.80
+
+    # 规则删除后状态一并清理
+    rule = alert_store.create_rule(
+        _rule_data(rule_type="price_cross_below", params={"threshold": 2260})
+    )
+    alert_store.record_rule_observation(rule["id"], "sz.399006", 2259.0, "below")
+    assert alert_store.delete_rule(rule["id"]) is True
+    assert alert_store.get_rule_state(rule["id"], "sz.399006") is None
+
+
+def test_rule_state_degrades_without_pg(monkeypatch):
+    monkeypatch.setattr(alert_store, "_get_pg_conn", lambda: None)
+    assert alert_store.record_rule_observation(1, "sz.000001", 10.0, "above") is None
+    assert alert_store.get_rule_state(1, "sz.000001") is None
+
+
+def test_build_condition_cross_texts():
+    assert (
+        alert_store.build_condition("price_cross_below", {"threshold": 2260})
+        == "价格下破 2260.00"
+    )
+    assert (
+        alert_store.build_condition("price_cross_above", {"threshold": 12.5})
+        == "价格上破 12.50"
+    )
+
+
 def test_create_rule_generates_condition_and_codes_fallback(pg_conn, monkeypatch):
     use_pg(monkeypatch, alert_store, pg_conn)
 

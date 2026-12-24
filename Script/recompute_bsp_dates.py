@@ -25,13 +25,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from ChanAnalyse.Chan import CChan
-from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE
+from ChanAnalyse.Chan import CChan  # noqa: E402
+from ChanAnalyse.Common.CEnum import AUTYPE, KL_TYPE  # noqa: E402
 
-from WebAPI import bsp_store, chan_config_store, incremental_engine
-from WebAPI.chan_service import period_of_db_name, resolve_period, resolve_sub_level
-from WebAPI.config import PG_DSN
-from WebAPI.stock_store import ST_EXCLUDE_SQL
+from WebAPI import bsp_store, chan_config_store, incremental_engine  # noqa: E402
+from WebAPI.chan_service import period_of_db_name, resolve_period, resolve_sub_level  # noqa: E402
+from WebAPI.config import PG_DSN  # noqa: E402
+from WebAPI.stock_store import ST_EXCLUDE_SQL  # noqa: E402
 
 log = logging.getLogger("recompute_bsp_dates")
 

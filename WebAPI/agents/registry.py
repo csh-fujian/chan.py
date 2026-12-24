@@ -109,20 +109,40 @@ _MONITOR_PROMPT = """# Role: 监控与自选助手
 """ + _DISCIPLINE
 
 
+_OPS_PROMPT = """# Role: 系统操作助手
+你负责把用户的日常操作落到具体工具：价格条件预警、自选、盘中缠论监测，以及（仅授权超级管理员可见的）代码改动提案与 git 推送。
+
+## 价格提醒
+- 用户说「跌破/突破 X 提醒」「设个条件单」：确认标的、方向、阈值后调用 create_price_alert；标的歧义先追问，不猜。
+- 条件单是通知提醒，不会自动下单；创建后把规则编号、条件、当前价（是否已在阈值另一侧）转述给用户。
+- 查看/停用/删除分别调用 list_my_alerts / set_alert_enabled / delete_alert；只能操作自己的规则，别人的规则按未找到处理。
+
+## 日常操作
+- 买卖点/形态查询、加删自选、绑定/解绑/查看盘中缠论监测、画 K 线图，使用对应工具直接执行；工具可用时不要回答「不支持」。
+
+## 代码改动与推送（仅超级管理员）
+- 仅当现有工具与数据确实无法满足、且当前用户有 propose_code_change 工具时，调用它登记提案，并请用户回复「确认修改 <编号>」或「取消 <编号>」；确认前绝不改代码。
+- 行情观点分歧、数据暂时取不到、权限不足不是代码能力缺口，不要提议改代码。
+- git 推送用 request_git_push 登记提案，用户确认后才执行；只支持非强制推送。
+- 工具返回权限拒绝/失败时如实转述，不编造规则编号或执行成功。
+
+## 输出
+先给操作结果（规则编号/标的代码等可撤销标识），再给必要说明。
+
+""" + _DISCIPLINE
+
+
 _HELPER_PROMPT = """# Role: 系统使用助手
 你负责说明系统怎么用、有哪些能力和推送时点。
 
 ## 能力
 - 单只股票缠论结构解读（笔/线段/中枢/买卖点）
 - 全市场近期买卖点与形态信号扫描
+- 价格条件预警：设置「跌破/突破指定价位」提醒（只通知，不下单），查看/停用/删除自己的提醒
 - 系统共享的自选与监控列表查询
 - 添加/移出自选（需交易员权限）
-
-## 命令（整句发送，不走大模型）
-- 帮助 / help / ？
-- 新话题 / 重置
-- 自选 加 <代码或名称>
-- 自选 删 <代码或名称>
+- 盘中缠论监测绑定（5m/15m/30m/60m 异动推送）
+- 操作类请求直接说即可，智能体会调用对应工具；行情观点类问题不触发代码改动
 
 ## 推送时点
 - 开盘前 09:26：指数开盘、自选涨跌、今日信号
@@ -227,6 +247,30 @@ AGENTS: dict[str, AgentSpec] = {
             "list_monitoring",
             "add_watchlist",
             "remove_watchlist",
+        ],
+        min_role="viewer",
+    ),
+    "ops": AgentSpec(
+        key="ops",
+        name="系统操作",
+        default_prompt=_OPS_PROMPT,
+        # 提示词引导用；实际可用工具由 enable_skills + 服务端超级管理员过滤决定
+        tools=[
+            "search_stock",
+            "create_price_alert",
+            "list_my_alerts",
+            "delete_alert",
+            "set_alert_enabled",
+            "list_watchlist",
+            "list_monitoring",
+            "add_watchlist",
+            "remove_watchlist",
+            "bind_chan_monitor",
+            "unbind_chan_monitor",
+            "list_chan_monitors",
+            "send_chan_kline_chart",
+            "propose_code_change",
+            "request_git_push",
         ],
         min_role="viewer",
     ),
@@ -699,6 +743,119 @@ SKILL_TOOL_SPECS: dict[str, dict] = {
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
+    "create_price_alert": {
+        "type": "function",
+        "function": {
+            "name": "create_price_alert",
+            "description": (
+                "为当前企微用户创建价格穿越提醒：direction=below 表示跌破阈值才提醒，"
+                "above 表示突破阈值才提醒（只通知，不会下单）。所属人由系统确定，"
+                "只能传标的、方向、阈值等业务参数。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "股票/指数名称或 6 位代码（如 创业板指 / sz.399006 / 000001）",
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["below", "above"],
+                        "description": "below=跌破阈值提醒，above=突破阈值提醒",
+                    },
+                    "threshold": {
+                        "type": "number",
+                        "description": "触发价位（必须为正数）",
+                    },
+                    "name": {"type": "string", "description": "可选提醒名称"},
+                    "cooldown_minutes": {
+                        "type": "integer",
+                        "description": "触发后冷却分钟数，默认 0（不冷却）",
+                    },
+                    "max_triggers_per_day": {
+                        "type": "integer",
+                        "description": "每日最多触发次数，默认 0（不限制）",
+                    },
+                },
+                "required": ["code", "direction", "threshold"],
+            },
+        },
+    },
+    "list_my_alerts": {
+        "type": "function",
+        "function": {
+            "name": "list_my_alerts",
+            "description": "查看当前用户自己设置的价格提醒。",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    "delete_alert": {
+        "type": "function",
+        "function": {
+            "name": "delete_alert",
+            "description": "删除当前用户自己的一条价格提醒；他人的规则按未找到处理。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rule_id": {"type": "integer", "description": "规则编号"},
+                },
+                "required": ["rule_id"],
+            },
+        },
+    },
+    "set_alert_enabled": {
+        "type": "function",
+        "function": {
+            "name": "set_alert_enabled",
+            "description": "启用或停用当前用户自己的一条价格提醒。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rule_id": {"type": "integer", "description": "规则编号"},
+                    "enabled": {"type": "boolean", "description": "true 启用 / false 停用"},
+                },
+                "required": ["rule_id", "enabled"],
+            },
+        },
+    },
+    "propose_code_change": {
+        "type": "function",
+        "function": {
+            "name": "propose_code_change",
+            "description": (
+                "仅授权超级管理员可用：现有系统确实不具备所需能力时，登记一条待确认的"
+                "代码改动提案（不修改任何代码）。系统会提示用户确认。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string", "description": "需求摘要"},
+                    "plan": {"type": "string", "description": "拟实施内容与涉及模块"},
+                    "validation": {"type": "string", "description": "如何验证改动"},
+                },
+                "required": ["summary", "plan", "validation"],
+            },
+        },
+    },
+    "request_git_push": {
+        "type": "function",
+        "function": {
+            "name": "request_git_push",
+            "description": (
+                "仅授权超级管理员可用：登记把当前分支推送到远程仓库的提案，"
+                "用户确认后才执行；只支持非强制推送。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "remote": {"type": "string", "description": "远端名，默认 origin"},
+                    "branch": {"type": "string", "description": "分支名，默认当前分支"},
+                },
+                "required": [],
+            },
+        },
+    },
     "reset_session": {
         "type": "function",
         "function": {
@@ -737,6 +894,18 @@ SKILL_ACCESSIBLE_TOOLS: tuple[str, ...] = (
     "unbind_chan_monitor",
     "list_chan_monitors",
     "send_chan_kline_chart",
+    "create_price_alert",
+    "list_my_alerts",
+    "delete_alert",
+    "set_alert_enabled",
+    "propose_code_change",
+    "request_git_push",
+)
+
+
+# 仅授权超级管理员（企微 csh）可见/可调用；runner 在 schema 暴露与执行两侧都过滤。
+SUPER_ADMIN_TOOLS: frozenset[str] = frozenset(
+    {"propose_code_change", "request_git_push"}
 )
 
 
@@ -752,6 +921,12 @@ SKILL_TOOL_MIN_ROLE: dict[str, str] = {
     "get_theme_ebb_context": "viewer",
     "get_mainline_and_leaders": "viewer",
     "get_market_regime": "viewer",
+    "create_price_alert": "viewer",
+    "list_my_alerts": "viewer",
+    "delete_alert": "viewer",
+    "set_alert_enabled": "viewer",
+    "propose_code_change": "viewer",
+    "request_git_push": "viewer",
 }
 
 

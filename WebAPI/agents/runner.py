@@ -26,11 +26,20 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from .. import llm_client
-from .registry import SKILL_ACCESSIBLE_TOOLS, SKILL_TOOL_SPECS, TOOL_MIN_ROLE, TOOL_SPECS, AgentSpec
+from .registry import (
+    SKILL_ACCESSIBLE_TOOLS,
+    SKILL_TOOL_SPECS,
+    SUPER_ADMIN_TOOLS,
+    TOOL_MIN_ROLE,
+    TOOL_SPECS,
+    AgentSpec,
+)
 from .tool_registry import default_registry
 from .tools import (
+    alert_tools,
     chan_structure,
     chan_watch_tools,
+    dev_tools,
     helper,
     market_scan,
     monitor,
@@ -65,6 +74,7 @@ _SECTION_TITLE_RE = re.compile(r"【[^】]{1,30}】")
 
 _PERMISSION_TEXT = "这个操作需要交易员权限，请联系管理员。"
 _TOOL_NOT_ALLOWED_TEXT = "工具「{name}」不在当前能力范围内，已拒绝调用。"
+_SUPER_ADMIN_TEXT = "这个操作只允许指定超级管理员（企微 csh）执行。"
 
 # 角色高低（admin 放行一切）
 _ROLE_RANK = {"viewer": 0, "trader": 1, "admin": 2}
@@ -96,6 +106,12 @@ TOOL_FUNCS: dict[str, Callable[..., Any]] = {
     "get_theme_ebb_context": skills_data.get_theme_ebb_context,
     "get_mainline_and_leaders": skills_data.get_mainline_and_leaders,
     "get_market_regime": skills_data.get_market_regime,
+    "create_price_alert": alert_tools.create_price_alert,
+    "list_my_alerts": alert_tools.list_my_alerts,
+    "delete_alert": alert_tools.delete_alert,
+    "set_alert_enabled": alert_tools.set_alert_enabled,
+    "propose_code_change": dev_tools.propose_code_change,
+    "request_git_push": dev_tools.request_git_push,
 }
 
 
@@ -120,7 +136,12 @@ def _sync_default_registry() -> None:
 _sync_default_registry()
 
 
-def _allowed_tool_names(spec: AgentSpec, *, enable_skills: bool = False) -> list[str]:
+def _allowed_tool_names(
+    spec: AgentSpec,
+    *,
+    enable_skills: bool = False,
+    is_super_admin: bool = False,
+) -> list[str]:
     names = list(spec.tools)
     if enable_skills:
         seen = set(names)
@@ -132,6 +153,8 @@ def _allowed_tool_names(spec: AgentSpec, *, enable_skills: bool = False) -> list
             if extra not in seen:
                 names.append(extra)
                 seen.add(extra)
+    if not is_super_admin:
+        names = [name for name in names if name not in SUPER_ADMIN_TOOLS]
     return names
 
 
@@ -262,6 +285,11 @@ def _call_tool(
     *,
     user_id: Optional[int] = None,
     enable_skills: bool = False,
+    channel: Optional[str] = None,
+    wecom_userid: Optional[str] = None,
+    session_id: Optional[int] = None,
+    is_super_admin: bool = False,
+    current_text: str = "",
 ) -> tuple[str, bool, bool]:
     """
     执行一个工具调用，返回 (结果文本, 是否成功, 是否系统异常)。
@@ -269,7 +297,13 @@ def _call_tool(
     白名单/角色拒绝属于策略失败（ok=False），不计入「同类工具异常」；
     JSON 解析失败与工具抛异常属于系统异常，计入连续错误统计。
     """
-    allowed_names = set(_allowed_tool_names(spec, enable_skills=enable_skills))
+    if name in SUPER_ADMIN_TOOLS and not is_super_admin:
+        return _SUPER_ADMIN_TEXT, False, False
+    allowed_names = set(
+        _allowed_tool_names(
+            spec, enable_skills=enable_skills, is_super_admin=is_super_admin
+        )
+    )
     has_schema = name in TOOL_SPECS or default_registry.has(name)
     if name not in allowed_names or not has_schema:
         return _TOOL_NOT_ALLOWED_TEXT.format(name=name), False, False
@@ -296,9 +330,17 @@ def _call_tool(
     except (TypeError, ValueError):
         signature = None
 
-    _server_only = {"user_role", "user_id"}
+    _server_only = {
+        "user_role",
+        "user_id",
+        "channel",
+        "wecom_userid",
+        "session_id",
+        "is_super_admin",
+        "current_text",
+    }
     if signature is None:
-        # 无法反射签名的可调用对象：仅传业务参数，绝不透传 LLM 伪造的 user_role / user_id
+        # 无法反射签名的可调用对象：仅传业务参数，绝不透传 LLM 伪造的服务端字段
         kwargs = {key: value for key, value in arguments.items() if key not in _server_only}
         try:
             return str(func(**kwargs)), True, False
@@ -319,9 +361,18 @@ def _call_tool(
             and key not in _server_only
         }
         kwargs = {key: value for key, value in arguments.items() if key in allowed}
-    # 只按函数签名注入，LLM 伪造的 user_role / user_id 已被上方过滤丢弃
-    if "user_role" in params:
-        kwargs["user_role"] = user_role
+    # 只按函数签名注入服务端身份/上下文，LLM 伪造的同名字段已被上方过滤丢弃
+    server_values = {
+        "user_role": user_role,
+        "channel": channel,
+        "wecom_userid": wecom_userid,
+        "session_id": session_id,
+        "is_super_admin": bool(is_super_admin),
+        "current_text": current_text,
+    }
+    for key, value in server_values.items():
+        if key in params:
+            kwargs[key] = value
     if "user_id" in params and user_id is not None:
         kwargs["user_id"] = int(user_id)
 
@@ -385,6 +436,11 @@ def run_agent(
     *,
     user_id: Optional[int] = None,
     enable_skills: bool = False,
+    channel: Optional[str] = None,
+    wecom_userid: Optional[str] = None,
+    session_id: Optional[int] = None,
+    is_super_admin: bool = False,
+    current_text: str = "",
 ) -> AgentRunResult:
     """
     跑完一个 agent 的工具循环。
@@ -404,7 +460,9 @@ def run_agent(
     error_tool: Optional[str] = None
     error_count = 0
 
-    tool_names = _allowed_tool_names(spec, enable_skills=enable_skills)
+    tool_names = _allowed_tool_names(
+        spec, enable_skills=enable_skills, is_super_admin=is_super_admin
+    )
     tool_specs = []
     for name in tool_names:
         schema = TOOL_SPECS.get(name) or SKILL_TOOL_SPECS.get(name) or default_registry.schema_for(name)
@@ -487,6 +545,11 @@ def run_agent(
                     user_role,
                     user_id=user_id,
                     enable_skills=enable_skills,
+                    channel=channel,
+                    wecom_userid=wecom_userid,
+                    session_id=session_id,
+                    is_super_admin=is_super_admin,
+                    current_text=current_text,
                 )
                 tool_timed_out = False
                 try:

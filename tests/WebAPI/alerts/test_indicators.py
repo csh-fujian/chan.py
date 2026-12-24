@@ -146,6 +146,102 @@ def test_zero_or_missing_price_returns_none():
         )
 
 
+# ---- 穿越类价格规则 ----
+
+
+def test_cross_below_triggers_only_from_above_to_below():
+    crossed, side, reason = indicators.evaluate_crossing(
+        "price_cross_below",
+        {"threshold": 2260},
+        _quote(price=2259.8),
+        prev_side="above",
+        prev_price=2263.74,
+    )
+
+    assert crossed is True
+    assert side == "below"
+    assert "下破" in reason
+    assert "2263.74" in reason and "2259.80" in reason and "2260.00" in reason
+
+
+def test_cross_below_does_not_trigger_when_still_above_or_already_below():
+    still_above = indicators.evaluate_crossing(
+        "price_cross_below",
+        {"threshold": 2260},
+        _quote(price=2261.2),
+        prev_side="above",
+    )
+    already_below = indicators.evaluate_crossing(
+        "price_cross_below",
+        {"threshold": 2260},
+        _quote(price=2258.0),
+        prev_side="below",
+    )
+
+    assert still_above[0] is False
+    assert already_below[0] is False
+
+
+def test_cross_above_mirrors_below():
+    crossed, side, reason = indicators.evaluate_crossing(
+        "price_cross_above",
+        {"threshold": 10},
+        _quote(price=10.1),
+        prev_side="below",
+        prev_price=9.9,
+    )
+
+    assert crossed is True
+    assert side == "above"
+    assert "上破" in reason
+
+
+def test_cross_first_observation_returns_baseline_without_trigger():
+    crossed, side, _reason = indicators.evaluate_crossing(
+        "price_cross_below",
+        {"threshold": 2260},
+        _quote(price=2250.0),
+        prev_side=None,
+    )
+
+    assert crossed is False
+    assert side == "below"
+
+
+def test_cross_equality_counts_as_crossed_for_below_and_above():
+    below_crossed, below_side, _ = indicators.evaluate_crossing(
+        "price_cross_below",
+        {"threshold": 10},
+        _quote(price=10.0),
+        prev_side="above",
+    )
+    above_crossed, above_side, _ = indicators.evaluate_crossing(
+        "price_cross_above",
+        {"threshold": 10},
+        _quote(price=10.0),
+        prev_side="below",
+    )
+
+    assert below_crossed is True and below_side == "below"
+    assert above_crossed is True and above_side == "above"
+
+
+def test_cross_invalid_threshold_or_price_returns_none():
+    assert (
+        indicators.evaluate_crossing(
+            "price_cross_below", {"threshold": 0}, _quote(price=9), prev_side="above"
+        )
+        is None
+    )
+    assert (
+        indicators.evaluate_crossing(
+            "price_cross_below", {"threshold": 10}, _quote(price=0), prev_side="above"
+        )
+        is None
+    )
+
+
+
 # ---- 量比 ----
 
 

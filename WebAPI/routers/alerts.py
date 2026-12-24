@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -32,6 +33,8 @@ _WRITE = require_perm("alert:manage")
 _REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {
     "price_above": ("threshold",),
     "price_below": ("threshold",),
+    "price_cross_below": ("threshold",),
+    "price_cross_above": ("threshold",),
     "pct_change": ("threshold",),
     "volume_ratio": ("threshold",),
     "ma_cross": ("fast", "slow"),
@@ -86,6 +89,14 @@ def _validate_rule(data: dict) -> None:
             raise HTTPException(
                 status_code=422, detail=f"params 缺少必填键：{key}"
             )
+
+    if rule_type in ("price_cross_below", "price_cross_above"):
+        try:
+            threshold = float(params.get("threshold"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="阈值必须为正数") from None
+        if not math.isfinite(threshold) or threshold <= 0:
+            raise HTTPException(status_code=422, detail="阈值必须为正数")
 
     if rule_type in QUOTE_RULES:
         codes = data.get("codes")

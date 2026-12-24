@@ -24,19 +24,75 @@ DISCOVERY_PORT_DEFAULT = 8013
 DISCOVERY_PAYLOAD = b"CHAN_LAN_DISCOVER"
 
 
+def _directed_broadcast_targets() -> list[str]:
+    """本机各 IPv4 网卡的子网定向广播地址（如 192.168.10.255）。
+
+    Windows 上发往 255.255.255.255 的受限广播常被系统路由/防火墙丢掉
+    （同一 Wi-Fi 下也收不到 Mac 的应答），而发往本网段的定向广播能到达。
+    优先用 psutil 取精确掩码；不可用时退回「按本机出口 IP 假设 /24」。
+    """
+    pairs: list[tuple[str, str]] = []
+    try:
+        import psutil
+
+        for addrs in psutil.net_if_addrs().values():
+            for a in addrs:
+                if getattr(a, "family", None) == socket.AF_INET and a.address and a.netmask:
+                    pairs.append((a.address, a.netmask))
+    except Exception:  # noqa: BLE001 - 仅做尽力而为的发现，失败退回 /24
+        pairs = []
+
+    if not pairs:
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.connect(("8.8.8.8", 80))
+                local_ip = probe.getsockname()[0]
+            finally:
+                probe.close()
+            pairs = [(local_ip, "255.255.255.0")]
+        except OSError:
+            pairs = []
+
+    targets: list[str] = []
+    for ip, netmask in pairs:
+        try:
+            ip_int = int.from_bytes(socket.inet_aton(ip), "big")
+            mask_int = int.from_bytes(socket.inet_aton(netmask), "big")
+        except OSError:
+            continue
+        if ip.startswith("127.") or ip.startswith("169.254."):
+            continue
+        broadcast = (ip_int & mask_int) | (~mask_int & 0xFFFFFFFF)
+        bcast = socket.inet_ntoa(broadcast.to_bytes(4, "big"))
+        if bcast not in targets:
+            targets.append(bcast)
+    return targets
+
+
 def discover_hosts(
     port: int = DISCOVERY_PORT_DEFAULT,
     timeout: float = 2.0,
     targets: tuple[str, ...] = ("255.255.255.255",),
 ) -> list[dict]:
-    """UDP 广播发现局域网内运行中的 Mac DuckDB 网关。"""
+    """UDP 广播发现局域网内运行中的 Mac DuckDB 网关。
+
+    默认除受限广播 255.255.255.255 外，还向各网卡的子网定向广播地址各发一份，
+    以绕开 Windows 丢弃受限广播的问题。
+    """
+    send_targets = list(targets)
+    if "255.255.255.255" in send_targets:
+        for extra in _directed_broadcast_targets():
+            if extra not in send_targets:
+                send_targets.append(extra)
+
     found: list[dict] = []
     seen: set[tuple] = set()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.settimeout(0.2)
-        for target in targets:
+        for target in send_targets:
             try:
                 sock.sendto(DISCOVERY_PAYLOAD, (target, int(port)))
             except OSError:

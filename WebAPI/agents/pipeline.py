@@ -24,6 +24,9 @@ from typing import Any, Awaitable, Callable, Optional
 
 from ..wecom import session_store
 from ..wecom import settings as wecom_settings
+from ..dev_agent import flow as dev_flow
+from ..dev_agent import job_store
+from ..dev_agent import policy as dev_policy
 from . import context, skill_loader
 from .registry import effective_agents
 from .router import RouteResult, route
@@ -241,11 +244,45 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
     user_id = user.get("id") or session.get("user_id")
     channel = session.get("channel") or "wecom"
     role = str(user.get("role") or "viewer")
+    is_super_admin = dev_policy.is_super_admin(user, channel)
 
     def elapsed_ms() -> int:
         return int(round((time.monotonic() - started) * 1000))
 
     history = await asyncio.to_thread(_load_history_sync, session_id, text)
+
+    # ---- 确定性确认拦截（仅企微超级管理员）----
+    # 必须在路由/大模型之前：确认/取消不交给模型猜。
+    try:
+        dev_result = await asyncio.to_thread(
+            dev_flow.maybe_handle_confirmation, user, session, text
+        )
+    except Exception:
+        log.exception("代码任务确认拦截异常 session=%s", session_id)
+        dev_result = None
+    if dev_result:
+        content = str(dev_result.get("content") or "")
+        route_result = RouteResult(agent_key="dev", confidence=1.0)
+        message = await asyncio.to_thread(
+            _persist,
+            session_id,
+            user_id,
+            channel,
+            content=content,
+            agent=dev_result.get("agent") or "dev",
+            intent=dev_result.get("intent") or "dev_confirm",
+            confidence=1.0,
+            entities=_entities(route_result),
+            tool_calls=None,
+            tokens_in=None,
+            tokens_out=None,
+            latency_ms=elapsed_ms(),
+            status=str(dev_result.get("status") or "ok"),
+            error=None,
+        )
+        await _emit_final(on_delta, content)
+        await asyncio.to_thread(_touch, session_id, route_result)
+        return {"message": message, "route": route_result}
 
     # ---- 路由 ----
     try:
@@ -396,6 +433,11 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
                         timeout,
                         user_id=user_id,
                         enable_skills=True,
+                        channel=channel,
+                        wecom_userid=user.get("wecom_userid"),
+                        session_id=session_id,
+                        is_super_admin=is_super_admin,
+                        current_text=text,
                     )
                 ),
                 timeout=timeout + 5,
@@ -430,6 +472,34 @@ async def run(user: dict, session: dict, text: str, on_delta: AsyncOnDelta) -> d
             await consumer
         except Exception:
             log.exception("增量消费任务异常")
+
+    # 本次回答产生了新提案但模型没写确认提示时，补一行固定提示（确定性）。
+    proposal_created = any(
+        isinstance(tc, dict)
+        and tc.get("name") in ("propose_code_change", "request_git_push")
+        and tc.get("ok")
+        for tc in (run_result.tool_calls or [])
+    )
+    if proposal_created and user_id is not None:
+        try:
+            active = await asyncio.to_thread(
+                lambda: job_store.list_active_proposals(
+                    user_id=int(user_id),
+                    channel=channel,
+                    session_id=session_id,
+                    ttl_minutes=dev_flow.proposal_ttl_minutes(),
+                )
+            )
+        except Exception:
+            log.exception("读取刚创建的提案失败 session=%s", session_id)
+            active = []
+        if active:
+            pid = str(active[0].get("id") or "")
+            content_now = run_result.content or ""
+            if pid and (str(pid) not in content_now or "确认修改" not in content_now):
+                footer = f"\n\n请回复「确认修改 {pid}」或「取消 {pid}」。"
+                run_result.content = content_now + footer
+                await _emit_final(on_delta, footer)
 
     message = await asyncio.to_thread(
         _persist,

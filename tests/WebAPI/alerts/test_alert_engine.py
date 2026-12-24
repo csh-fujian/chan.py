@@ -449,7 +449,209 @@ def test_run_eod_skips_monitor_without_close(monkeypatch):
     assert result["triggered"] == []
 
 
+# ---------------------------------------------------------------- 穿越规则
+
+
+def test_crossing_rule_baseline_then_crossing_and_repeat(monkeypatch):
+    rule = _rule(
+        id=7,
+        rule_type="price_cross_below",
+        params={"threshold": 2260},
+        code="sz.399006",
+        codes=[],
+        condition="价格下破 2260.00",
+    )
+    state: dict[tuple[int, str], tuple[float, str]] = {}
+
+    def _observe(rule_id, code, price, side):
+        key = (rule_id, code)
+        if key not in state:
+            state[key] = (price, side)
+            return {"baseline": True, "prev_side": None, "prev_price": None}
+        prev_price, prev_side = state[key]
+        state[key] = (price, side)
+        return {
+            "baseline": False,
+            "prev_side": prev_side,
+            "prev_price": prev_price,
+        }
+
+    quotes = {"sz.399006": {"code": "sz.399006", "price": 2263.74}}
+    monkeypatch.setattr(alert_engine.alert_store, "record_rule_observation", _observe)
+    monkeypatch.setattr(
+        alert_engine.alert_store,
+        "list_enabled_rules",
+        lambda types: [rule] if "price_cross_below" in types else [],
+    )
+    monkeypatch.setattr(alert_engine, "fetch_quotes", lambda codes: dict(quotes))
+    monkeypatch.setattr(
+        alert_engine,
+        "daily_bars",
+        lambda code: pytest.fail("穿越规则不应读取历史日线"),
+    )
+    recorded: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        alert_engine.alert_store,
+        "record_trigger",
+        lambda r, code, snapshot, message, dedup_key: recorded.append(
+            (code, snapshot)
+        )
+        or _trigger_row(r["id"], code, dedup_key),
+    )
+    monkeypatch.setattr(alert_engine, "notify", lambda msg: [])
+
+    first = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 0))
+    assert first["triggered"] == []
+    assert state[(7, "sz.399006")] == (2263.74, "above")
+
+    quotes["sz.399006"]["price"] = 2259.8
+    second = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 1))
+    assert len(second["triggered"]) == 1
+    assert len(recorded) == 1
+    assert recorded[0][0] == "sz.399006"
+    assert "下破" in recorded[0][1]["reason"]
+    assert recorded[0][1]["prev_price"] == 2263.74
+
+    # 同侧继续下行不重复触发；回到上方再下破才再次触发。
+    quotes["sz.399006"]["price"] = 2258.0
+    third = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 2))
+    assert third["triggered"] == []
+
+    quotes["sz.399006"]["price"] = 2261.0
+    fourth = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 3))
+    assert fourth["triggered"] == []
+
+    quotes["sz.399006"]["price"] = 2259.0
+    fifth = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 4))
+    assert len(fifth["triggered"]) == 1
+    assert len(recorded) == 2
+
+
+def test_crossing_rule_missing_quote_leaves_state_untouched(monkeypatch):
+    rule = _rule(
+        id=8,
+        rule_type="price_cross_above",
+        params={"threshold": 10},
+        code="sz.399006",
+        codes=[],
+    )
+    called: list = []
+    monkeypatch.setattr(
+        alert_engine.alert_store,
+        "record_rule_observation",
+        lambda *args: called.append(args) or {"baseline": False},
+    )
+    monkeypatch.setattr(
+        alert_engine.alert_store, "list_enabled_rules", lambda types: [rule]
+    )
+    monkeypatch.setattr(alert_engine, "fetch_quotes", lambda codes: {})
+
+    result = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 0))
+
+    assert called == []
+    assert result["triggered"] == []
+    assert result["skipped"] == 1
+
+
+def test_crossing_state_restart_resumes_from_persisted_side(monkeypatch):
+    """新进程从 PG 读到的「上方」侧继续比较：首次行情在下方即按穿越触发。"""
+    rule = _rule(
+        id=9,
+        rule_type="price_cross_below",
+        params={"threshold": 2260},
+        code="sz.399006",
+        codes=[],
+    )
+    observed: list = []
+
+    def _observe(rule_id, code, price, side):
+        observed.append((price, side))
+        return {"baseline": False, "prev_side": "above", "prev_price": 2264.0}
+
+    monkeypatch.setattr(alert_engine.alert_store, "record_rule_observation", _observe)
+    monkeypatch.setattr(
+        alert_engine.alert_store, "list_enabled_rules", lambda types: [rule]
+    )
+    monkeypatch.setattr(
+        alert_engine,
+        "fetch_quotes",
+        lambda codes: {"sz.399006": {"code": "sz.399006", "price": 2259.0}},
+    )
+    monkeypatch.setattr(alert_engine.alert_store, "record_trigger",
+                        lambda r, code, snapshot, message, dedup_key: _trigger_row(
+                            r["id"], code, dedup_key
+                        ))
+    monkeypatch.setattr(alert_engine, "notify", lambda msg: [])
+
+    result = alert_engine.run_quote_rules(datetime(2026, 12, 5, 10, 0))
+
+    assert observed == [(2259.0, "below")]
+    assert len(result["triggered"]) == 1
+    assert result["triggered"][0]["rule_id"] == 9
+
+
 # ---------------------------------------------------------------- 试算
+
+
+def test_test_rule_crossing_uses_state_without_writing(monkeypatch):
+    rule = _rule(
+        id=10,
+        rule_type="price_cross_below",
+        params={"threshold": 2260},
+        code="sz.399006",
+        codes=[],
+    )
+    monkeypatch.setattr(alert_engine.alert_store, "get_rule", lambda rule_id: rule)
+    monkeypatch.setattr(
+        alert_engine.alert_store,
+        "get_rule_state",
+        lambda rule_id, code: {"last_price": 2263.74, "last_side": "above"},
+    )
+    monkeypatch.setattr(
+        alert_engine,
+        "fetch_quotes",
+        lambda codes: {"sz.399006": {"code": "sz.399006", "price": 2259.8}},
+    )
+    monkeypatch.setattr(
+        alert_engine.alert_store,
+        "record_rule_observation",
+        lambda *args: pytest.fail("试算不应写状态"),
+    )
+    monkeypatch.setattr(
+        alert_engine.alert_store,
+        "record_trigger",
+        lambda *args: pytest.fail("试算不应写触发记录"),
+    )
+    monkeypatch.setattr(
+        alert_engine, "notify", lambda msg: pytest.fail("试算不应发通知")
+    )
+
+    result = alert_engine.test_rule(10, datetime(2026, 12, 5, 10, 0))
+
+    assert result["triggered"] is True
+    assert "下破" in result["reason"]
+
+
+def test_test_rule_crossing_without_baseline_reports_it(monkeypatch):
+    rule = _rule(
+        id=11,
+        rule_type="price_cross_below",
+        params={"threshold": 2260},
+        code="sz.399006",
+        codes=[],
+    )
+    monkeypatch.setattr(alert_engine.alert_store, "get_rule", lambda rule_id: rule)
+    monkeypatch.setattr(alert_engine.alert_store, "get_rule_state", lambda r, c: None)
+    monkeypatch.setattr(
+        alert_engine,
+        "fetch_quotes",
+        lambda codes: {"sz.399006": {"code": "sz.399006", "price": 2259.8}},
+    )
+
+    result = alert_engine.test_rule(11, datetime(2026, 12, 5, 10, 0))
+
+    assert result["triggered"] is False
+    assert "观察基线" in result["reason"]
 
 
 def test_test_rule_writes_nothing_and_returns_quote(monkeypatch):

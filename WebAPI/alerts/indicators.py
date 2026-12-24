@@ -21,6 +21,8 @@ import pandas as pd
 RULE_TYPES = (
     "price_above",
     "price_below",
+    "price_cross_below",
+    "price_cross_above",
     "pct_change",
     "volume_ratio",
     "ma_cross",
@@ -32,8 +34,20 @@ RULE_TYPES = (
     "monitor_pnl",
 )
 
-# 实时行情类规则（「前 7 项」）。
-QUOTE_RULES = RULE_TYPES[:7]
+# 实时行情类规则（「前 7 项」+ 穿越类）。
+QUOTE_RULES = (
+    "price_above",
+    "price_below",
+    "price_cross_below",
+    "price_cross_above",
+    "pct_change",
+    "volume_ratio",
+    "ma_cross",
+    "macd_cross",
+    "rsi_threshold",
+)
+# 穿越类：触发依赖上次观察的所在侧，由 alert_engine 结合 alert_rule_state 判定。
+CROSS_RULES = ("price_cross_below", "price_cross_above")
 # 信号类规则（事件驱动，不走行情判定）。
 SIGNAL_RULES = ("bsp_new", "pattern_new", "strategy_new")
 
@@ -56,6 +70,66 @@ def _to_float(value) -> float | None:
 
 def _series(closes) -> pd.Series:
     return pd.Series([float(v) for v in closes], dtype="float64")
+
+
+def is_cross_rule(rule_type: str) -> bool:
+    """是否穿越类价格规则（依赖上次观察状态）。"""
+    return str(rule_type or "") in CROSS_RULES
+
+
+def price_side(price: float, threshold: float, rule_type: str) -> str:
+    """当前价相对阈值所在侧（规则语义内的 above / below）。
+
+    - 下破规则：``price <= threshold`` 记 below（恰好等于阈值已算跌破）；
+    - 上破规则：``price >= threshold`` 记 above（恰好等于阈值已算突破）。
+    因此同一状态字段在不同规则类型下对等号的归属不同，调用方必须带上 rule_type。
+    """
+    if rule_type == "price_cross_below":
+        return "below" if price <= threshold else "above"
+    return "above" if price >= threshold else "below"
+
+
+def evaluate_crossing(
+    rule_type: str,
+    params: dict,
+    quote: dict,
+    prev_side: str | None = None,
+    prev_price: float | None = None,
+) -> tuple[bool, str, str] | None:
+    """穿越规则纯计算：返回 ``(是否穿越, 本次所在侧, 人读原因)``。
+
+    首次观察（``prev_side`` 为空）只返回本次所在侧，不判定穿越；
+    现价缺失/≤0 或阈值非正返回 ``None``（跳过，不改变状态）。
+    """
+    if rule_type not in CROSS_RULES:
+        return None
+    params = params or {}
+    quote = quote or {}
+    price = _to_float(quote.get("price"))
+    threshold = _to_float(params.get("threshold"))
+    if price is None or price <= 0 or threshold is None or threshold <= 0:
+        return None
+
+    side = price_side(price, threshold, rule_type)
+    if not prev_side:
+        return False, side, f"首次观察：价格 {price:.2f}，阈值 {threshold:.2f}"
+
+    crossed = (
+        rule_type == "price_cross_below"
+        and prev_side == "above"
+        and side == "below"
+    ) or (
+        rule_type == "price_cross_above"
+        and prev_side == "below"
+        and side == "above"
+    )
+    verb = "下破" if rule_type == "price_cross_below" else "上破"
+    prev_text = f"{prev_price:.2f}" if prev_price is not None else "—"
+    reason = (
+        f"价格 {price:.2f} {verb}阈值 {threshold:.2f}"
+        f"（上一观察 {prev_text}）"
+    )
+    return crossed, side, reason
 
 
 def ma(closes: list[float], n: int) -> list[float]:

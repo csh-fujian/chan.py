@@ -278,6 +278,21 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
   - 形态的 `predict` / `outcome` 字段是可选项（基线数据源可能缺这两列），读取一律用 `.get()` 兼容。
   - 前端目录名是 `Front/`（大写 F），Linux/macOS 大小写敏感。
 
+## 企微操作与代码任务（2026-12）
+
+- **价格穿越预警**：`alerts` 新增 `price_cross_below` / `price_cross_above`（跌破/突破阈值才触发），`alert_rule_state(rule_id, code, last_price, last_side, observed_at)` 持久化「规则 × 标的」最后观察侧；首次观察只建基线不触发，状态先落后 `_emit`；`ALERT_QUOTE_SECONDS` 默认 **60** 秒。`alert_engine.test_rule` 对穿越规则只读试算（无基线报「尚无观察基线」）。对话工具在 `WebAPI/agents/tools/alert_tools.py`：`create_price_alert` / `list_my_alerts` / `delete_alert` / `set_alert_enabled`，owner 只取服务端注入的 `user_id`，只能看/改自己的规则。
+- **企微操作入口**：新增 `ops` agent（`registry.AGENTS["ops"]`），路由提示词/关键词兜底覆盖「价格提醒/条件单、自选、监测、改代码、推送」；`runner._call_tool` 只由服务端注入 `channel`、`wecom_userid`、`session_id`、`is_super_admin`、`current_text`，LLM 传入的同名字段一律丢弃。
+- **代码任务写死权限**：`WebAPI/dev_agent/policy.py` 的 `SUPER_ADMIN_WECOM_IDS = frozenset({"csh"})` 写死在代码中（无设置/接口可改）；`is_super_admin(user, channel)` 要求 `channel == "wecom"` + `wecom_userid == csh` + 账号启用 + 未封禁 + 管理员。Web 渠道、其他管理员均拒绝；`propose_code_change` / `request_git_push` 的 schema 对非授权者不暴露，调用再拒一次；worker 执行前按 `wecom_userid` 重新读身份复核。
+- **提案 → 确认**：`propose_code_change`（仅登记，不改代码）与 `request_git_push` 写 `dev_job`（`status=proposed`）；`pipeline.run` 在路由前用确定性正则拦截企微消息 `确认修改 [编号]` / `取消 [编号]`（仅一条有效待确认提案时允许省略编号），校验同一用户/渠道/会话与 TTL（`DEV_PROPOSAL_TTL_MINUTES`，默认 30 分钟），`proposed→confirmed/cancelled/expired` 均为带原状态条件的原子 UPDATE；重复确认只返回当前状态。提案阶段旧提案被新提案置 `expired`。
+- **独立 worker**：确认后 API 用 `subprocess.Popen(..., start_new_session=True)` 拉起 `python -m WebAPI.dev_agent.worker`（日志 `Log/dev_worker_<id>.log`），PostgreSQL advisory lock 保证单实例；`dev_job` 记录分支/base/提交/心跳/结果，API 启动时把心跳超时（>10 分钟）的 `running` 标 `failed`，并补拉起待执行队列。worker 不随服务重启而中断。
+- **隔离实现与测试门**：`git_ops` 创建 `.worktrees/dev-<id>` 与分支 `dev/wecom-<id>`（基于确认时的 `base_sha`）；编码循环 `coder.py` 用现有 `llm_client.chat_stream`（`scene="dev_agent"`，可用 `DEV_AGENT_LLM_*` 覆盖模型），工具只有 `coding_tools.py` 的受限文件/`run_checks`（compile/ruff/pytest/ci_gate），不提供任意 shell；完成后 worker 强制在 worktree 跑 `bash Script/ci_gate.sh`，通过后才提交。合并门要求部署分支未移动、`HEAD == base_sha`、已跟踪文件无未提交改动，再 `git merge --ff-only`；否则停在合并前并报告（保留分支/工作树）。
+- **自重启与回滚**：`Script/start_backend.sh` 只新增 `export HOST PORT`；`restart_helper.py` 用 `lsof -ti tcp:<port>` 找监听进程（回退 `CHAN_BACKEND_PID`），多监听进程（`--reload`）拒绝强杀，TERM 等退出后以同环境执行启动脚本并轮询 `/api/health`（`DEV_RESTART_HEALTH_TIMEOUT_SECONDS`，默认 60）。健康失败则 worker 在确认主工作区干净时 `git reset --hard base_sha` 并重启旧版本，任务标 failed、分支保留。
+- **结果回推**：`dev_outbox` 由 worker 写入；`notify/route_store` 新增 `dev.job`（默认 `wecom_bot + in_app`，按 `owner_user_id` 单播）；`app.py` 的 `_dev_outbox_loop` 每 5 秒补发，发送成功置 `sent`，失败保留 `failed` + attempts（最多 5 次，之后不再自动重试但保留审计）。服务重启后 pending/failed 行由新进程继续处理。
+- **git 推送**：`request_git_push` 经确认后由 worker 执行非强制 push（默认 `origin` 当前分支）；工作区不干净、分支落后远端、非当前分支或含 force 一律拒绝。
+- **环境变量**：`DEV_PROPOSAL_TTL_MINUTES`、`DEV_AGENT_MAX_STEPS`、`DEV_AGENT_TIMEOUT_SECONDS`、`DEV_CI_GATE_TIMEOUT_SECONDS`、`DEV_RESTART_HEALTH_TIMEOUT_SECONDS`、`DEV_AGENT_LLM_BASE_URL` / `DEV_AGENT_LLM_API_KEY` / `DEV_AGENT_LLM_MODEL`（可选编码模型覆盖）。
+- **测试口径**：`tests/WebAPI/dev_agent/` 覆盖授权、job 原子迁移、确认解析、worktree 合并门（临时 git 仓库）、编码工具路径/敏感文件/脱敏、重启 helper、outbox；`tests/WebAPI/alerts` 覆盖穿越状态机与条件规则文案。真实企微投递、真实后端重启与外部模型调用仍需在目标 Mac 环境手工验收。
+- **已知限制**：自重启只适配直接运行 `Script/start_backend.sh`（`--reload` 拒绝）；主工作区有未提交改动会停在合并门（不自动 stash）；不自动 push，需用户明确请求并确认。
+
 ## 平台后台作业（信号 / 预警 / 通知 / 任务）
 
 信号触达与闭环的后台部分全部在 `WebAPI/` 进程内运行，沿用现有 `*_store.py`「惰性 DDL + psycopg2 直连」风格；PG 不可用时查询降级为空、写入降级为空结果，绝不抛出。
@@ -292,8 +307,8 @@ Vue3 + Vite + TypeScript + Element Plus + ECharts + KLineChart + Pinia，暗色�
 - **日终链路顺序**（`WebAPI/tasks/eod.py`，由 `_lifespan` 启停）：`KL_INGEST_AT` 自动灌数（`task_manager.record("kl_ingest", …)`）→ `EOD_POST_AT` 检查当日日线水位 → 无日线则记一条 `eod_post` `skipped`；有日线则顺序执行 `signal_sync` → `outcome_eval` → `alert_eod`。单步失败只记日志并发 `task.failed` 通知（无 owner），后续步骤继续。
   - 自动灌数默认开启，不要求手工配置：从 DuckDB `kline` 取 `DISTINCT code`（`K_DAY`/`QFQ`）生成临时 JSON（`db_path` + 每股票 `kl_types:["K_DAY"]`、`autypes:["QFQ"]` + 限频/会话键），以子进程 `python Data/download_kl.py --config <临时文件>` 执行，`finally` 删除临时文件。配置 `KL_INGEST_CONFIG` 时直接用它覆盖自动生成逻辑。
   - 定时摘要（`wecom/push_scheduler`）除写 `push_log` 外，还会写一条 `notify_delivery`（`event_type="push.<key>"`）；台账失败只告警，不影响推送。
-- **环境变量**：`EOD_CHAIN_ENABLED=1`（整条日终链路开关）、`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（默认自动灌数；配置则覆盖）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`、`ALERT_QUOTE_ENABLED=1`、`ALERT_QUOTE_SECONDS=300`、`OUTCOME_EVAL_BUDGET_SECONDS=900`、`WATCHDOG_ENABLED=1`、`WATCHDOG_STARTUP_DELAY_SECONDS=5`、`WATCHDOG_INTERVAL_SECONDS=300`、`WATCHDOG_RETRY_COOLDOWN_SECONDS=1800`、`WATCHDOG_MAX_RETRIES_PER_DAY=3`、`WATCHDOG_META_SYNC_ENABLED=1`；`BSP_EOD_AT` / `BSP_CATCHUP_*`、`STRATEGY_SCAN_ENABLED` 仍各自独立。
-- **新增表**（惰性 DDL 才是 schema 契约，`WebAPI/update-win.sql` / `update-mac.sql` 只是变更记录）：`signal_event`、`signal_sync_state`、`signal_outcome`、`alert_rule`、`alert_trigger`、`notification`、`notify_route`、`notify_delivery`、`task_run`。
+- **环境变量**：`EOD_CHAIN_ENABLED=1`（整条日终链路开关）、`KL_INGEST_AT=15:35`、`KL_INGEST_CONFIG=`（默认自动灌数；配置则覆盖）、`KL_INGEST_TIMEOUT_SECONDS=1800`、`EOD_POST_AT=17:00`、`SIGNAL_SYNC_ENABLED=1`、`SIGNAL_SYNC_SECONDS=60`、`ALERT_QUOTE_ENABLED=1`、`ALERT_QUOTE_SECONDS=60`、`OUTCOME_EVAL_BUDGET_SECONDS=900`、`WATCHDOG_ENABLED=1`、`WATCHDOG_STARTUP_DELAY_SECONDS=5`、`WATCHDOG_INTERVAL_SECONDS=300`、`WATCHDOG_RETRY_COOLDOWN_SECONDS=1800`、`WATCHDOG_MAX_RETRIES_PER_DAY=3`、`WATCHDOG_META_SYNC_ENABLED=1`；`BSP_EOD_AT` / `BSP_CATCHUP_*`、`STRATEGY_SCAN_ENABLED` 仍各自独立。
+- **新增表**（惰性 DDL 才是 schema 契约，`WebAPI/update-win.sql` / `update-mac.sql` 只是变更记录）：`signal_event`、`signal_sync_state`、`signal_outcome`、`alert_rule`、`alert_trigger`、`notification`、`notify_route`、`notify_delivery`、`task_run`、`alert_rule_state`、`dev_job`、`dev_outbox`。
 - **测试口径**：日终链路与推送投递测试一律 monkeypatch 子进程/发送/存储，不触网、不连 PG；`TEST_PG_DSN` 只用于显式 PG 用例。
 
 ## Spec-driven 开发（openspec）
