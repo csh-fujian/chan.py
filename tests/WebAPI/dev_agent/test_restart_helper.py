@@ -50,7 +50,13 @@ def test_multiple_listeners_refuse_to_kill(monkeypatch):
 
 
 def test_health_timeout_reports_failure(monkeypatch):
+    monkeypatch.delenv("CHAN_BACKEND_PID", raising=False)
     monkeypatch.setattr(restart_helper, "find_listener_pids", lambda port: [])
+    monkeypatch.setattr(
+        restart_helper,
+        "stop_pid",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("无监听进程时不应强杀")),
+    )
     monkeypatch.setattr(restart_helper, "wait_port_free", lambda port, timeout=30: True)
     monkeypatch.setattr(restart_helper, "start_backend", lambda root, port: _Proc())
     monkeypatch.setattr(restart_helper, "wait_health", lambda port, timeout: False)

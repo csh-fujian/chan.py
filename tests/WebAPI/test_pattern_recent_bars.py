@@ -221,10 +221,13 @@ def test_early_bi_endpoints_do_not_leak_into_recent_window():
 def test_real_duckdb_parity_with_full_detection():
     from ChanAnalyse.Common.CEnum import KL_TYPE
     from ChanAnalyse.DataAPI.KLineStore import DEFAULT_DB_PATH, path_available
-    from WebAPI.chan_service import _compute_chan, _resolve_data_src
+    from WebAPI.chan_service import _compute_chan, _resolve_data_src, kline_available
 
     if not path_available(DEFAULT_DB_PATH):
         pytest.skip("DuckDB 不存在，跳过真实数据一致性测试")
+    ok, bar_cnt = kline_available("sz.000001", KL_TYPE.K_DAY, min_bars=200)
+    if not ok or bar_cnt < 200:
+        pytest.skip(f"sz.000001 日线数据不足（{bar_cnt} 行），跳过真实数据一致性测试")
 
     chan = _compute_chan("sz.000001", KL_TYPE.K_DAY, _resolve_data_src("1d"))
     kl_list = chan[KL_TYPE.K_DAY]

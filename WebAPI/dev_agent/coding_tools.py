@@ -287,12 +287,23 @@ class CodingTools:
 
     def _venv_env(self) -> dict[str, str]:
         env = dict(os.environ)
-        env.pop("MAIRUI_LICENCE", None)
-        env.pop("TEST_PG_DSN", None)
+        for key in (
+            "CHAN_BACKEND_PID",
+            "PORT",
+            "PG_DSN",
+            "TEST_PG_DSN",
+            "MAIRUI_LICENCE",
+            "WECOM_BOT_ID",
+            "WECOM_BOT_SECRET",
+            "WECOM_GROUP_WEBHOOK",
+            "CHAN_JWT_SECRET",
+        ):
+            env.pop(key, None)
         venv = self.root / ".venv"
         if not venv.exists():
             # 实际 venv 在主仓库；worker 会在调用前通过 python_exe 传入。
-            venv_bin = Path(self.python_exe).resolve().parent
+            # 不能 .resolve()，否则 macOS/Linux 上软链接会被解引用到系统 Python。
+            venv_bin = Path(self.python_exe).parent
             if venv_bin.exists():
                 env["PATH"] = str(venv_bin) + os.pathsep + env.get("PATH", "")
         else:

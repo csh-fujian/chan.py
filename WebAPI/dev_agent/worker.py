@@ -173,8 +173,18 @@ def _venv_python(root: Path) -> str:
 
 def _checks_env(root: Path) -> dict[str, str]:
     env = dict(os.environ)
-    env.pop("MAIRUI_LICENCE", None)
-    env.pop("TEST_PG_DSN", None)
+    for key in (
+        "CHAN_BACKEND_PID",
+        "PORT",
+        "PG_DSN",
+        "TEST_PG_DSN",
+        "MAIRUI_LICENCE",
+        "WECOM_BOT_ID",
+        "WECOM_BOT_SECRET",
+        "WECOM_GROUP_WEBHOOK",
+        "CHAN_JWT_SECRET",
+    ):
+        env.pop(key, None)
     for candidate in (root / ".venv" / "bin", root / ".venv" / "Scripts"):
         if candidate.exists():
             env["PATH"] = str(candidate) + os.pathsep + env.get("PATH", "")
